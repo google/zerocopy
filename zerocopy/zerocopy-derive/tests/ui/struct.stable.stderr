@@ -88,46 +88,78 @@ error: this conflicts with another representation hint
 351 | #[repr(C, packed(2))]
     |        ^
 
-error: `crate` attribute requires a path as the value
-   --> $DIR/struct.rs:369:20
+error: must have #[repr(transparent)] in order to guarantee the null pointer optimization
+   --> $DIR/struct.rs:372:10
     |
-369 | #[zerocopy(crate = "zerocopy_renamed"typo)]
+372 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: must have #[repr(transparent)] in order to guarantee the null pointer optimization
+   --> $DIR/struct.rs:378:10
+    |
+378 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: must have exactly one field
+   --> $DIR/struct.rs:384:10
+    |
+384 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: must have exactly one field
+   --> $DIR/struct.rs:390:10
+    |
+390 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `crate` attribute requires a path as the value
+   --> $DIR/struct.rs:418:20
+    |
+418 | #[zerocopy(crate = "zerocopy_renamed"typo)]
     |                    ^^^^^^^^^^^^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:375:20
+   --> $DIR/struct.rs:424:20
     |
-375 | #[zerocopy(crate = "Self::foo")]
+424 | #[zerocopy(crate = "Self::foo")]
     |                    ^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:381:20
+   --> $DIR/struct.rs:430:20
     |
-381 | #[zerocopy(crate = "::crate::foo")]
+430 | #[zerocopy(crate = "::crate::foo")]
     |                    ^^^^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:387:20
+   --> $DIR/struct.rs:436:20
     |
-387 | #[zerocopy(crate = "foo::crate::bar")]
+436 | #[zerocopy(crate = "foo::crate::bar")]
     |                    ^^^^^^^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:393:20
+   --> $DIR/struct.rs:442:20
     |
-393 | #[zerocopy(crate = "foo::super::bar")]
+442 | #[zerocopy(crate = "foo::super::bar")]
     |                    ^^^^^^^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:399:20
+   --> $DIR/struct.rs:448:20
     |
-399 | #[zerocopy(crate = "foo::Self::bar")]
+448 | #[zerocopy(crate = "foo::Self::bar")]
     |                    ^^^^^^^^^^^^^^^^
 
 error: `crate` attribute requires a valid module path
-   --> $DIR/struct.rs:405:20
+   --> $DIR/struct.rs:454:20
     |
-405 | #[zerocopy(crate = "foo::self")]
+454 | #[zerocopy(crate = "foo::self")]
     |                    ^^^^^^^^^^^
 
 warning: `#[repr(..)]` attribute is specified more than once
@@ -254,9 +286,9 @@ error: packed type cannot transitively contain a `#[repr(align)]` type
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: `AU16` has a `#[repr(align)]` attribute
-  --> $DIR/../include.rs:64:5
+  --> $DIR/../include.rs:65:5
    |
-64 |     pub struct AU16(pub u16);
+65 |     pub struct AU16(pub u16);
    |     ^^^^^^^^^^^^^^^
    = note: `#[deny(aligned_fields_in_packed)]` on by default
 
@@ -267,9 +299,9 @@ error: packed type cannot transitively contain a `#[repr(align)]` type
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
 note: `AU16` has a `#[repr(align)]` attribute
-   --> $DIR/../include.rs:64:5
+   --> $DIR/../include.rs:65:5
     |
- 64 |     pub struct AU16(pub u16);
+ 65 |     pub struct AU16(pub u16);
     |     ^^^^^^^^^^^^^^^
 
 error[E0277]: the trait bound `AU16: zerocopy_renamed::Unaligned` is not satisfied
@@ -279,9 +311,9 @@ error[E0277]: the trait bound `AU16: zerocopy_renamed::Unaligned` is not satisfi
     |          ^^^^^^^^^ unsatisfied trait bound
     |
 help: the trait `zerocopy_renamed::Unaligned` is not implemented for `AU16`
-   --> $DIR/../include.rs:64:5
+   --> $DIR/../include.rs:65:5
     |
- 64 |     pub struct AU16(pub u16);
+ 65 |     pub struct AU16(pub u16);
     |     ^^^^^^^^^^^^^^^
     = note: Consider adding `#[derive(Unaligned)]` to `AU16`
     = help: the following other types implement trait `zerocopy_renamed::Unaligned`:
@@ -453,6 +485,43 @@ help: the following other types implement trait `SplitAt`
     = note: `ManuallyDrop<T>`
     = note: this error originates in the derive macro `SplitAt` (in Nightly builds, run with -Z macro-backtrace for more info)
 
+error[E0277]: the trait bound `u8: HasNullPointerOptimization` is not satisfied
+   --> $DIR/struct.rs:396:10
+    |
+396 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `HasNullPointerOptimization` is not implemented for `u8`
+    |
+    = note: Consider adding `#[derive(HasNullPointerOptimization)]` to `u8`
+    = help: the following other types implement trait `HasNullPointerOptimization`:
+              $IMPLEMENTATION_SAMPLES
+            and $OTHER_TYPES others
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `&'static [u8]: HasNullPointerOptimization` is not satisfied
+   --> $DIR/struct.rs:404:10
+    |
+404 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Sized` is not implemented for `[u8]`
+    |
+    = note: Consider adding `#[derive(HasNullPointerOptimization)]` to `&'static [u8]`
+    = help: the following other types implement trait `HasNullPointerOptimization`:
+              $IMPLEMENTATION_SAMPLES
+            and $OTHER_TYPES others
+    = note: required for `&'static [u8]` to implement `HasNullPointerOptimization`
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Option<&'static u8>: HasNullPointerOptimization` is not satisfied
+   --> $DIR/struct.rs:411:10
+    |
+411 | #[derive(HasNullPointerOptimization)]
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `HasNullPointerOptimization` is not implemented for `Option<&'static u8>`
+    |
+    = note: Consider adding `#[derive(HasNullPointerOptimization)]` to `Option<&'static u8>`
+    = help: the following other types implement trait `HasNullPointerOptimization`:
+              $IMPLEMENTATION_SAMPLES
+            and $OTHER_TYPES others
+    = note: this error originates in the derive macro `HasNullPointerOptimization` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error[E0277]: the trait bound `AU16: zerocopy_renamed::Unaligned` is not satisfied
    --> $DIR/struct.rs:242:28
     |
@@ -460,9 +529,9 @@ error[E0277]: the trait bound `AU16: zerocopy_renamed::Unaligned` is not satisfi
     |                            ^^^^^^^^^^^^^^^^^ unsatisfied trait bound
     |
 help: the trait `zerocopy_renamed::Unaligned` is not implemented for `AU16`
-   --> $DIR/../include.rs:64:5
+   --> $DIR/../include.rs:65:5
     |
- 64 |     pub struct AU16(pub u16);
+ 65 |     pub struct AU16(pub u16);
     |     ^^^^^^^^^^^^^^^
     = note: Consider adding `#[derive(Unaligned)]` to `AU16`
     = help: the following other types implement trait `zerocopy_renamed::Unaligned`:
@@ -480,7 +549,7 @@ note: required by a bound in `is_into_bytes_11`
     |                        ^^^^^^^^^ required by this bound in `is_into_bytes_11`
     = note: this error originates in the derive macro `IntoBytes` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error: aborting due to 42 previous errors; 2 warnings emitted
+error: aborting due to 49 previous errors; 2 warnings emitted
 
 Some errors have detailed explanations: E0277, E0587, E0692.
 For more information about an error, try `rustc --explain E0277`.
