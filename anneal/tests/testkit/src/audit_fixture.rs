@@ -608,5 +608,161 @@ fn path_to_utf8(path: &Path, label: &str) -> TestResult<String> {
         .ok_or_else(|| format!("{label} is not valid UTF-8: {}", path.display()))
 }
 
+/// Synthetic Lean `v4.35.0` sysroot bundling stub `lean`, `leanexport`,
+/// `nanoda_bin`, and `con-ron` executables for testing the NDJSON comparator
+/// route across `Checker::run_target` and `cargo-anneal verify`.
+#[cfg(unix)]
+pub struct SyntheticNdjsonSysroot {
+    lean_bin: PathBuf,
+    case_spec: PathBuf,
+    kernel_log: PathBuf,
+}
+
+#[cfg(unix)]
+impl SyntheticNdjsonSysroot {
+    /// Materialize the synthetic `v4.35.0` sysroot inside `base_dir`.
+    pub fn new(
+        base_dir: &Path,
+        prims: &[&str],
+        axioms: &[&str],
+        platform: &[&str],
+    ) -> TestResult<Self> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let sysroot = base_dir.join("ndjson-sysroot");
+        let bin_dir = sysroot.join("bin");
+        fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(sysroot.join("lib/lean/Init")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(sysroot.join("src/lean/Init")).map_err(|e| e.to_string())?;
+        for m in ["Coe", "Core", "Notation", "Prelude", "SizeOf", "Tactics"] {
+            fs::write(sysroot.join(format!("lib/lean/Init/{m}.olean")), b"olean\x02\x00\x00")
+                .map_err(|e| e.to_string())?;
+            fs::write(sysroot.join(format!("src/lean/Init/{m}.lean")), b"prelude\n")
+                .map_err(|e| e.to_string())?;
+        }
+
+        let case_spec = base_dir.join("ndjson_case.json");
+        let cfg_path = base_dir.join("ndjson_export_cfg.json");
+        let cfg = serde_json::json!({
+            "prims": prims,
+            "axioms": axioms,
+            "platform": platform,
+            "case": case_spec,
+            "sysroot": sysroot,
+        });
+        fs::write(&cfg_path, serde_json::to_vec(&cfg).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+        let driver = format!(
+            r#"#!/usr/bin/env python3
+import json, pathlib, sys
+cfg = json.loads(pathlib.Path({cfg:?}).read_text())
+prog, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+if prog == "lean":
+    if args == ["--version"]:
+        print("Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit " + "0" * 40 + ", Release)")
+    elif args == ["--print-prefix"]:
+        print(cfg["sysroot"])
+    elif "--run" in args:
+        i = args.index("--run")
+        req = json.loads(pathlib.Path(args[i + 2]).read_text())
+        m = req["mode"]
+        edge = lambda d: {{"module": d, "isMeta": False, "importAll": False, "isExported": True}}
+        fnd = ("Init.Prelude", "Init.Coe", "Init.Notation", "Init.SizeOf", "Init.Tactics")
+        lst = {{"Trusted.MirSemantics": ["Trusted.MirSemantics.Crate.mk", "Trusted.MirSemantics.UnitTheorem"],
+               "Captured": ["Captured.program"], "Spec": ["Spec.specs"], "Expected": ["Expected.claim"]}}
+        res = ({{"headers": [{{"module": k, "imports": [], "isModule": False}} for k, _ in req["sources"]]}} if m == "headers" else
+               {{"graph": {{**{{k: ([edge("Init.Prelude")] if k != "Init.Prelude" else []) for k in fnd}}, "Init.Core": [edge(k) for k in fnd]}}}} if m == "resolve-imports" else
+               {{"checked": [k for k, _ in req["sources"]]}} if m == "spec-preflight" else
+               {{"sysrootConsts": [["Init.Core", ["Classical.choice", "Quot.sound", "propext"]]]}} if m == "sysroot-consts" else
+               {{"targetConsts": [[k, lst.get(k, []), [], []] for k, _ in req["targets"]]}})
+        pathlib.Path(args[i + 3]).write_text(json.dumps({{"ok": True, "result": res}}))
+    elif "-o" in args:
+        pathlib.Path(args[args.index("-o") + 1]).write_bytes(b"olean\x02\x00\x00")
+else:
+    jd = lambda o: json.dumps(o, separators=(",", ":"))
+    meta = jd({{"meta": {{"exporter": {{"name": "lean4export", "version": "3.1.0"}}, "format": {{"version": "3.1.0"}}, "lean": {{"githash": "0" * 40, "version": "4.35.0"}}}}}})
+    if args and args[0] == "Init":
+        lines, names, nid = [meta, '{{"ie":0,"sort":0}}', '{{"il":1,"succ":0}}', '{{"ie":1,"sort":1}}'], {{}}, 0
+        def intern(d):
+            global nid
+            cur, pref = 0, ""
+            for s in d.split("."):
+                pref = f"{{pref}}.{{s}}" if pref else s
+                if pref not in names:
+                    nid += 1
+                    lines.append(jd({{"in": nid, "str": {{"pre": cur, "str": s}}}}))
+                    names[pref] = nid
+                cur = names[pref]
+            return cur
+        q = {{"Quot": "type", "Quot.mk": "ctor", "Quot.lift": "lift", "Quot.ind": "ind"}}
+        for p in cfg["prims"]:
+            i = intern(p)
+            lines.append(jd({{"quot": {{"kind": q[p], "levelParams": [], "name": i, "type": 1}}}} if p in q else {{"def": {{"all": [i], "hints": "abbrev", "levelParams": [], "name": i, "safety": "safe", "type": 1, "value": 0}}}}))
+        for a in cfg["axioms"]:
+            lines.append(jd({{"axiom": {{"isUnsafe": False, "levelParams": [], "name": intern(a), "type": 0}}}}))
+        for d in cfg["platform"]:
+            i = intern(d)
+            lines.append(jd({{"opaque": {{"all": [i], "isUnsafe": False, "levelParams": [], "name": i, "type": 1, "value": 0}}}} if d.endswith("getNumBits") else {{"def": {{"all": [i], "hints": "abbrev", "levelParams": [], "name": i, "safety": "safe", "type": 1, "value": 0}}}}))
+        sys.stdout.write("\n".join(lines) + "\n")
+    else:
+        exp = [meta] + [jd({{"in": k, "str": {{"pre": pre, "str": s}}}}) for k, pre, s in (
+            (10, 0, "Trusted"), (11, 10, "MirSemantics"), (12, 11, "UnitTheorem"), (13, 11, "Crate"), (14, 13, "mk"),
+            (15, 0, "Captured"), (16, 15, "program"), (17, 0, "Spec"), (18, 17, "specs"), (19, 0, "Expected"), (20, 19, "claim"))]
+        exp += ['{{"ie":10,"sort":0}}'] + [jd({{"ie": e, "const": {{"name": n, "us": []}}}}) for e, n in ((11, 12), (12, 14), (13, 16), (14, 18))]
+        exp += ['{{"ie":15,"app":{{"arg":13,"fn":12}}}}', '{{"ie":16,"app":{{"arg":14,"fn":15}}}}', '{{"ie":17,"app":{{"arg":16,"fn":11}}}}']
+        exp += [jd({{"def": {{"all": [i], "hints": "abbrev", "levelParams": [], "name": i, "safety": "safe", "type": 10, "value": 17 if i == 20 else 10}}}}) for i in (12, 14, 16, 18, 20)]
+        if "Proof.verify" in args:
+            case = json.loads(pathlib.Path(cfg["case"]).read_text())
+            exp += ['{{"in":21,"str":{{"pre":0,"str":"Proof"}}}}', '{{"in":22,"str":{{"pre":21,"str":"verify"}}}}',
+                    '{{"ie":20,"const":{{"name":20,"us":[]}}}}', '{{"thm":{{"all":[22],"levelParams":[],"name":22,"type":20,"value":10}}}}']
+            exp += [jd({{"in": 1000 + k, "str": {{"pre": 0 if k == 0 else 999 + k, "str": case["seg"]}}}}) for k in range(case["depth"])]
+        sys.stdout.write("\n".join(exp) + "\n")
+"#,
+            cfg = cfg_path.to_string_lossy()
+        );
+        for tool in ["lean", "leanexport"] {
+            let p = bin_dir.join(tool);
+            fs::write(&p, &driver).map_err(|e| e.to_string())?;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
+
+        let kernel_log = base_dir.join("ndjson_kernels.log");
+        for tool in ["nanoda_bin", "con-ron"] {
+            let p = bin_dir.join(tool);
+            let body = format!(
+                "#!/usr/bin/env python3\nopen({:?}, 'a').write({tool:?} + '\\n')\n",
+                kernel_log.to_string_lossy()
+            );
+            fs::write(&p, body).map_err(|e| e.to_string())?;
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        }
+
+        let this = Self { lean_bin: bin_dir.join("lean"), case_spec, kernel_log };
+        this.set_name_chain(0, "")?;
+        Ok(this)
+    }
+
+    /// Path to the synthetic `lean` executable.
+    pub fn lean_bin(&self) -> &Path {
+        &self.lean_bin
+    }
+
+    /// Configure the extra chained `Name.str` records appended to `proof_full`
+    /// on the next `leanexport` invocation and clear the kernel invocation log.
+    pub fn set_name_chain(&self, depth: usize, seg: &str) -> TestResult {
+        let _ = fs::remove_file(&self.kernel_log);
+        let bytes = serde_json::to_vec(&serde_json::json!({"depth": depth, "seg": seg}))
+            .map_err(|e| e.to_string())?;
+        fs::write(&self.case_spec, bytes).map_err(|e| e.to_string())
+    }
+
+    /// Return whether `nanoda_bin` or `con-ron` executed since
+    /// [`Self::set_name_chain`].
+    pub fn kernels_ran(&self) -> bool {
+        self.kernel_log.exists()
+    }
+}
+
 #[cfg(test)]
 mod tests;

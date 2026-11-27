@@ -37,6 +37,8 @@ pub use audit_fixture::{
     DEFAULT_VETTED_HEADER, LeanAuditFixture, OleanCachePolicy,
     SharedOleanCache,
 };
+#[cfg(unix)]
+pub use audit_fixture::SyntheticNdjsonSysroot;
 pub use case_runner::{CaseDirectory, RunDirectory, select_cases};
 pub use corpora::{
     BlessPatch, CaseExpectationResult, CaseOutcome, DirectiveParser,
