@@ -69,7 +69,10 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   unfolds gaining the `.vec`/`.box` arms (+2).
 /// - `275 -> 277`: the diagonal `MirTy.struct_` arm of `mirTyEqExact` (+1)
 ///   and the default-`false` wildcard of `MirWp.isCallTerminatorV2` (+1).
-const MAX_SPARSE_CASES_ON: usize = 277;
+/// - `277 -> 279`: `Anneal.LoopInvV2.isFrameLocalTerminatorV2` and
+///   `Anneal.WlpStepV2.SwitchTargetV2`, whose wildcard arms make new
+///   `TerminatorKind` and `Val` constructors fail closed.
+const MAX_SPARSE_CASES_ON: usize = 279;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
