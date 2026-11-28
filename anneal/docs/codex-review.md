@@ -287,7 +287,8 @@ gate whenever the identity changes:
        `CLAUDE.md`, or `GEMINI.md`, `.gemini/styleguide.md` files, `skills/`
        and `.github/` trees, this document, `review-policy-design.md`,
        `rustc-workarounds.md`, `trust-model.md`, the principles and threat
-       model docs, or `ci/codex_review.py`) or any file the PR touches, except
+       model docs, `ci/codex_review.py`, or the `ci/codex_review_lib/` tree)
+       or any file the PR touches, except
        `anneal/trusted/root-manifest.sha256`, whose lines each name their
        file and digest: if the base changed it, only its blob may differ.
 
