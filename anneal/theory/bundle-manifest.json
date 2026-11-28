@@ -63,7 +63,7 @@
     },
     {
       "path": "theory/Anneal/Firewall.lean",
-      "sha256": "57e7f5b9ff25fe9a28045643da947c761e8ba55a32d67004f4e62a831dc4bd58"
+      "sha256": "e9a60b586f337fd4a33f32492c4a61f556b3c892b55b08053f3e63871d70cd84"
     },
     {
       "path": "theory/Anneal/Framework.lean",
@@ -119,11 +119,11 @@
     },
     {
       "path": "theory/Anneal/MirTotal/Ops.lean",
-      "sha256": "fa72bc6dc63435e6b33253bd30eff690885929c89e0ed41c90617b55c66abda8"
+      "sha256": "16176221c2e287ba9c56f67fb46e92c4b7c1e15edf78157b11c57c2e446f0bd8"
     },
     {
       "path": "theory/Anneal/MirTotal/StepCore.lean",
-      "sha256": "edad0376d1be522d1960deda09382a1bad9cfa58e441d01303157d2d0200207f"
+      "sha256": "4230583889d202c969f346f5579970b64b6c341644eaa53865e04400bb7aba4c"
     },
     {
       "path": "theory/Anneal/MirWp.lean",
