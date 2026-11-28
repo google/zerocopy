@@ -23,6 +23,7 @@ runs:
   using: composite
   steps:
     - name: Publish notes for the source tag
+      id: tag_and_classify
       shell: bash
       env:
         GH_REPO: ${{ github.repository }}
@@ -59,16 +60,74 @@ runs:
           exit 1
         fi
 
-        args=(--verify-tag --title "$RELEASE_TAG" --notes-file "$NOTES_FILE")
-        if [[ "$prerelease" == true ]]; then
-          args+=(--prerelease --latest=false)
-        else
-          args+=(--latest)
-        fi
+        echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
 
-        if existing="$(gh release view --json isDraft,isPrerelease -- "$RELEASE_TAG")"; then
-          jq -e --argjson prerelease "$prerelease" \
-            '.isDraft == false and .isPrerelease == $prerelease' <<< "$existing"
-        else
-          gh release create "${args[@]}" -- "$RELEASE_TAG"
-        fi
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+
+    - name: Clean up prior staged artifacts in OSS Exit Gate repository
+      shell: bash
+      run: |
+        set -euo pipefail
+        EXISTING_PKGS="$(gcloud artifacts packages list \
+          --project=oss-exit-gate-prod \
+          --location=us \
+          --repository=zerocopy--githubreleases \
+          --format='value(name)' 2>/dev/null || true)"
+        for pkg in ${EXISTING_PKGS}; do
+          gcloud artifacts packages delete "${pkg}" \
+            --project=oss-exit-gate-prod \
+            --location=us \
+            --repository=zerocopy--githubreleases \
+            --quiet || true
+        done
+
+    - name: Stage release metadata and trigger OSS Exit Gate
+      shell: bash
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        RELEASE_COMMIT: ${{ inputs.commit }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+        IS_PRERELEASE: ${{ steps.tag_and_classify.outputs.prerelease }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        STAGE_DIR="$(mktemp -d "${RUNNER_TEMP}/exit-gate-stage.XXXXXX")"
+        trap 'rm -rf "${STAGE_DIR}"' EXIT
+        cp "${NOTES_FILE}" "${STAGE_DIR}/release-notes.md"
+        git archive --format=tar.gz -o "${STAGE_DIR}/zerocopy-${RELEASE_TAG}.tar.gz" "${RELEASE_COMMIT}"
+        PKG_VERSION="$(printf '%s' "${RELEASE_TAG#v}" | tr '[:upper:]/+' '[:lower:]--' | sed 's/^[^a-z0-9]*//; s/[^a-z0-9._-]/-/g; s/[^a-z0-9]*$//')"
+        PKG_VERSION="${PKG_VERSION:-0.0.0}"
+        gcloud artifacts generic upload \
+          --project=oss-exit-gate-prod \
+          --repository=zerocopy--githubreleases \
+          --location=us \
+          --package=zerocopy \
+          --version="${PKG_VERSION}" \
+          --source-directory="${STAGE_DIR}"
+        python3 - <<'PY' > manifest.json
+        import json, os
+        is_pre = os.environ['IS_PRERELEASE'].lower() == 'true'
+        manifest = {
+            'publish_all': True,
+            'registry_config': {
+                'github_releases': {
+                    'name': os.environ['RELEASE_TAG'],
+                    'tag': os.environ['RELEASE_TAG'],
+                    'commit': os.environ['RELEASE_COMMIT'],
+                    'is_latest': not is_pre,
+                    'is_draft': False,
+                    'is_prerelease': is_pre,
+                }
+            }
+        }
+        print(json.dumps(manifest, indent=2))
+        PY
+        gcloud storage cp manifest.json \
+          "gs://oss-exit-gate-prod-projects-bucket/zerocopy/githubreleases/manifests/manifest-${RUN_ID}-${RUN_ATTEMPT}.json"
