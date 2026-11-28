@@ -3382,6 +3382,139 @@ fn match_guards_are_checked_strictly() {
 }
 
 #[test]
+fn matches_macro_lowers_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    let sig = "fn f(a: u8, c: bool) -> u8";
+    // `matches!` is the condition of its pattern, over the scrutinee bound
+    // once.
+    has(
+        &lean("requires(matches!(a, b'0'..=b'9' | b'a'..=b'f'))", sig),
+        "(let «match» : Int := (specInt (specArg q 0)); (((48 : Int) ≤ «match» ∧ «match» ≤ \
+         (57 : Int)) ∨ ((97 : Int) ≤ «match» ∧ «match» ≤ (102 : Int))))",
+    );
+    // A guard sees the `@` binding, which binds nowhere else.
+    has(
+        &lean("requires(matches!(a, x @ 1..=10 if x != 5u8))", sig),
+        "(let «match» : Int := (specInt (specArg q 0)); (((1 : Int) ≤ «match» ∧ «match» ≤ \
+         (10 : Int)) ∧ (let «x» : Int := «match»; («x» ≠ (5 : Int)))))",
+    );
+    has(
+        &lean("requires(!matches!(a, 0,))", sig),
+        "(¬ (let «match» : Int := (specInt (specArg q 0)); («match» = (0 : Int))))",
+    );
+    has(&lean("requires(matches!(c, true))", sig), "(let «match» : Prop := ");
+    // It is a decidable `bool` wherever a `bool` may appear.
+    for clause in [
+        "ensures(|r| r == if matches!(a, 0..=9) { 1u8 } else { 0u8 })",
+        "requires({ let ok = matches!(a, 1 | 2); ok })",
+        "requires(matches!(a, 1) || matches!(math(a) + 1, 3..=4))",
+        "requires(matches!(a, x if x > 3u8 && x < 9u8))",
+    ] {
+        lean(clause, sig);
+    }
+    has(
+        &lean("max_steps = if matches!(n, 0..=9) { 1 } else { 2 }", "fn f(n: u32)"),
+        "(if (let «match» : Int := (specInt (specArg q 0)); ((0 : Int) ≤ «match» ∧ «match» ≤ \
+         (9 : Int))) then (1 : Nat) else (2 : Nat))",
+    );
+}
+
+#[test]
+fn matches_macro_carries_facts_soundly() {
+    let sig = "fn f(n: u8, d: u8, i: i8, c: bool) -> u32";
+    for clause in [
+        "ensures(|r| matches!(d, 1..=255) ==> math(r) == math(n / d))",
+        "ensures(|r| !matches!(d, 0) ==> math(r) == math(n / d))",
+        "ensures(|r| matches!(d, _ if d != 0u8) ==> math(r) == math(n / d))",
+        "ensures(|r| matches!(i, 1..=i8::MAX) ==> r == i.ilog2())",
+        "ensures(|r| matches!(n, 0..=128) ==> math(r) == math(n.next_power_of_two()))",
+        "ensures(|r| if matches!(d, 0) { r == 0u32 } else { math(r) == math(n / d) })",
+    ] {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    }
+    for (clause, code) in [
+        (
+            "ensures(|r| matches!(d, 0..=255) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| !matches!(d, 0 if c) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| matches!(d, x if x != 0u8) ==> math(r) == math(n / d))",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        ("ensures(|r| matches!(i, 0..=i8::MAX) ==> r == i.ilog2())", "E_ANNEAL_UNGUARDED_SPEC_LOG"),
+        ("requires(matches!(n, x @ 1..=9 if x > 2u8) && x > 3u8)", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
+        (
+            "ensures(|r| matches!(d, x if x != 0u8) ==> { let x: u8 = 0; math(r) == math(n / x) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn matches_macro_is_checked_strictly() {
+    let sig = "fn f(a: u8, b: u8)";
+    for (clause, code) in [
+        ("requires(matches!(a))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, 1, 2))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(, 1))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, ))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, 1 if))", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(matches!(a, _))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, x))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches![a, 1])", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(assert!(a == 1u8))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, 1..5))", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(matches!(a, x @ 1..=9))", "E_ANNEAL_UNUSED_LET"),
+        ("requires(matches!(a, 1 if b))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(matches!(a, 1u16))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(matches!(a, 1) == 1u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("max_steps = matches!(a, 1)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    for (clause, msg) in [
+        ("requires(matches!(a))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(, 1))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(a, ))", "`matches!` takes an expression and a pattern"),
+        ("requires(matches!(a, _))", "this `matches!` pattern matches every value"),
+        ("requires(assert!(a == 1u8))", "the macro `assert!` is not supported"),
+    ] {
+        let r = expect_error(
+            &wrap(clause, sig),
+            if msg.starts_with('`') {
+                "E_ANNEAL_SPEC_SYNTAX"
+            } else {
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"
+            },
+        );
+        assert!(r.contains(msg), "{clause}: {r}");
+    }
+    let small = "#[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }";
+    let spec = |ensures: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(ensures(|r| {ensures}))]
+                fn f(a: u8) -> u8;
+            }}"
+        )
+    };
+    expect_error(
+        &spec("r == if matches!(a, n if small(n)) { 1u8 } else { 0u8 }"),
+        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+    );
+    lower_one(&spec("matches!(a, n if small(n)) ==> r == 1u8")).unwrap();
+}
+
+#[test]
 fn match_range_patterns_lower_exactly() {
     let lean = |clause: &str, sig: &str| {
         lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean

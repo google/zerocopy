@@ -201,6 +201,9 @@ pub enum ExprKind {
     Let(Box<LetBinding>, Box<Expr>),
     /// `match scrutinee { arms }`.
     Match(Box<Expr>, Vec<Arm>),
+    /// `matches!(scrutinee, pat)` or `matches!(scrutinee, pat if guard)`,
+    /// with the arms `pat [if guard] => true` and `_ => false`.
+    Matches(Box<Expr>, Vec<Arm>),
 }
 
 /// One `match` arm: `pats => body`, where `pats` are the alternatives of an

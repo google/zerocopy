@@ -842,6 +842,17 @@ anneal::external_spec! {
         }
     }
 
+    // `matches!`, with or-patterns, and with a guard on an `@` binding.
+    #[anneal::pure]
+    fn is_hex(c: u8) -> bool {
+        matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+    }
+
+    #[anneal::pure]
+    fn odd_small(a: u8) -> u8 {
+        if matches!(a, x @ 1..=9 if (x & 1) == 1) { 1 } else { 0 }
+    }
+
     #[anneal::pure]
     fn npot_u64(a: u64) -> u64 {
         match a {
@@ -881,6 +892,7 @@ anneal::external_spec! {
                 + (if n <= 1000 { n.next_power_of_two() } else { 0 })
                 + (match n { j @ 1..=9 => j, _ => 0 })
                 + (match n { g if g > 4 => 1, _ => 0 })
+                + (if matches!(n, 1..=9) { 1 } else { 0 })
                 + match n { 0..=9 => 1, _ => 2 }
         },
         ensures(|r| r == saturating_sub(n, 1u32)),

@@ -114,7 +114,8 @@ below, helper calls, `math(e)`/`math { e }`,
 `wrapping_{add,sub,mul,neg,shl,shr}`,
 `no_overflow_{add,sub,mul,neg,div}`, `saturating_{add,sub,mul,neg,div}`,
 `abs_diff`, `if c { a } else { b }` (with `else if` chains),
-`match s { pat => e, .. }`, and blocks `{ let x = e; .. value }`.
+`match s { pat => e, .. }`, `matches!(e, pat)`, and blocks
+`{ let x = e; .. value }`.
 Types: `bool`, `()`, and fixed-width integers.
 
 Every integer lowers to its mathematical `Int` value via `scalarAsInt`.
@@ -405,6 +406,18 @@ guard proves. A guarded arm's pattern proves nothing for the later arms, but a
 guarded `_` or name arm gives them the facts of its guard's failure, other than
 those about its own binding, so `match d { _ if d == 0 => .., _ => n / d }`
 passes.
+
+`matches!(e, pat)` and `matches!(e, pat if guard)`, with an optional trailing
+comma, take any pattern and guard that a `match` arm takes and mean
+`match e { pat if guard => true, _ => false }`. They lower to that arm's
+condition over the scrutinee bound once, as
+`(let «match» : Int := e; (0 ≤ «match» ∧ «match» ≤ 9))`, a decidable `bool`
+unless its scrutinee or guard is not. A `name @` binding is in scope only in
+the guard, where it must be used. When `matches!` holds, its arm's facts hold,
+and when it fails, those of the `_` arm do, other than facts about the binding,
+so `matches!(d, 1..=255) ==> n / d` and `!matches!(d, 0) ==> n / d` pass. A
+pattern that matches every value without a guard, such as `_`, is rejected, as
+are other macros and other delimiters.
 
 An integer constant lowers to its value on the profile v1 target, where
 `usize` and `isize` are 64 bits wide: `usize::MAX` lowers to

@@ -352,6 +352,11 @@ impl ExprParser {
             }
             _ => {}
         }
+        if self.peek().is_some_and(|t| t.is_op("!"))
+            && matches!(self.toks.get(self.pos + 1), Some(Tok::Group(..)))
+        {
+            return self.parse_macro(name, span);
+        }
         if self.peek().is_some_and(|t| t.is_op("::")) {
             if let Some(t) = int_ty(&name) {
                 return self.parse_int_const(t, span);
@@ -401,6 +406,77 @@ impl ExprParser {
             }
             _ => Ok(Expr { kind: ExprKind::Ident(name), span }),
         }
+    }
+
+    /// Parses the rest of a macro invocation `name!(..)` after `name`. Only
+    /// `matches!(scrutinee, pat [if guard])`, with an optional trailing comma,
+    /// is supported; it becomes the arms `pat [if guard] => true` and
+    /// `_ => false` over `scrutinee`.
+    fn parse_macro(&mut self, name: String, span: Span) -> Result<Expr, Diagnostic> {
+        self.pos += 1;
+        let Some(Tok::Group(delim, inner, gspan)) = self.next() else {
+            unreachable!("the caller saw a group after the `!`");
+        };
+        let full = join(span, gspan);
+        if name != "matches" || delim != Delimiter::Parenthesis {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                full,
+                format!("the macro `{name}!` is not supported in profile v1 specifications"),
+            )
+            .help("the only supported macro is `matches!(e, pattern)`"));
+        }
+        let toks = tokenize(inner);
+        let mut parts: Vec<&[Tok]> = toks.split(|t| t.is_op(",")).collect();
+        if parts.len() == 3 && parts[2].is_empty() {
+            parts.pop();
+        }
+        let arity = || {
+            Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                full,
+                "`matches!` takes an expression and a pattern, as in `matches!(e, 0..=9)`",
+            )
+        };
+        let [scrutinee, pattern] = parts[..] else {
+            return Err(arity());
+        };
+        if scrutinee.is_empty() || pattern.is_empty() {
+            return Err(arity());
+        }
+        let scrutinee =
+            ExprParser { toks: scrutinee.to_vec(), pos: 0, end_span: gspan, in_cond: false }
+                .parse_all()?;
+        let (pat_toks, guard) = split_guard(pattern, gspan)?;
+        let (at, pats) = parse_arm_pattern(pat_toks, gspan)?;
+        let catch_all = pats.iter().any(|p| matches!(p.kind, PatKind::Wild | PatKind::Bind(_)));
+        if catch_all && guard.is_none() {
+            return Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+                full,
+                "this `matches!` pattern matches every value",
+            )
+            .help("write `true`, or add a guard"));
+        }
+        let pat_span =
+            join(at.as_ref().map_or(pats[0].span, |(_, s)| *s), pats[pats.len() - 1].span);
+        let arms = vec![
+            Arm {
+                at,
+                pats,
+                guard,
+                body: Expr { kind: ExprKind::Bool(true), span: full },
+                span: full,
+            },
+            Arm {
+                at: None,
+                pats: vec![Pat { kind: PatKind::Wild, span: pat_span }],
+                guard: None,
+                body: Expr { kind: ExprKind::Bool(false), span: full },
+                span: full,
+            },
+        ];
+        Ok(Expr { kind: ExprKind::Matches(Box::new(scrutinee), arms), span: full })
     }
 
     /// Parses the rest of `if cond { a } else { b }` after the `if` keyword,
@@ -656,21 +732,8 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
                 });
             }
         };
-        // A guard runs from the first `if` to the `=>`.
-        let pat_end = toks[i..arrow]
-            .iter()
-            .position(|t| matches!(t, Tok::Ident(k, _) if k == "if"))
-            .map_or(arrow, |p| i + p);
-        let guard = if pat_end < arrow {
-            if pat_end + 1 == arrow {
-                return Err(syntax(toks[pat_end].span(), "expected a guard after `if`"));
-            }
-            let toks = toks[pat_end + 1..arrow].to_vec();
-            Some(ExprParser { toks, pos: 0, end_span: span, in_cond: false }.parse_all()?)
-        } else {
-            None
-        };
-        let (at, pats) = parse_arm_pattern(&toks[i..pat_end], toks[arrow].span())?;
+        let (pat_toks, guard) = split_guard(&toks[i..arrow], span)?;
+        let (at, pats) = parse_arm_pattern(pat_toks, toks[arrow].span())?;
         i = arrow + 1;
         let block_body = match toks.get(i) {
             Some(Tok::Group(Delimiter::Brace, inner, g)) => Some((inner.clone(), *g)),
@@ -706,6 +769,26 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
         ));
     }
     Ok(arms)
+}
+
+/// Splits an arm's tokens `pat [if guard]` into the pattern's tokens and the
+/// parsed guard, if any: the guard runs from the first top-level `if` to the
+/// end of `toks`.
+fn split_guard(toks: &[Tok], span: Span) -> Result<(&[Tok], Option<Expr>), Diagnostic> {
+    let Some(at) = toks.iter().position(|t| matches!(t, Tok::Ident(k, _) if k == "if")) else {
+        return Ok((toks, None));
+    };
+    if at + 1 == toks.len() {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            toks[at].span(),
+            "expected a guard after `if`",
+        ));
+    }
+    let guard =
+        ExprParser { toks: toks[at + 1..].to_vec(), pos: 0, end_span: span, in_cond: false }
+            .parse_all()?;
+    Ok((&toks[..at], Some(guard)))
 }
 
 /// The diagnostic for an unsupported pattern.

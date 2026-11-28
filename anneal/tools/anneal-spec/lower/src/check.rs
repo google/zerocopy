@@ -947,7 +947,7 @@ impl<'a> Env<'a> {
                 "`old(...)` is meaningless in `max_steps`, which is already evaluated in the \
                  entry state",
             )),
-            ExprKind::Bool(_) => Err(type_error(
+            ExprKind::Bool(_) | ExprKind::Matches(..) => Err(type_error(
                 e.span,
                 "expected a non-negative integer for `max_steps`, found `bool`",
             )),
@@ -1206,6 +1206,35 @@ impl<'a> Env<'a> {
                     Some(prefix) => wrap_low(&prefix, MATCH_BINDER, acc),
                     None => acc,
                 })
+            }
+            // `matches!` is the condition under which its first arm is taken.
+            // When it holds, that arm's facts hold, and when it fails, the
+            // catch-all's do, apart from facts about the arm's binding.
+            ExprKind::Matches(s, arms) => {
+                let plan = self.plan_match(s, arms, e.span, math, false, facts)?;
+                let (arm, rest) = (&plan.arms[0], &plan.arms[1]);
+                let cond = arm.cond.clone().expect("the parser rejects a catch-all `matches!`");
+                // The arm's binding, from `name @ pat` or a name pattern.
+                let name = arms[0].at.as_ref().map(|(name, _)| name).or_else(|| {
+                    arms[0].pats.iter().find_map(|p| match &p.kind {
+                        PatKind::Bind(name) => Some(name),
+                        _ => None,
+                    })
+                });
+                let binder = name.map(|name| lean_ident(name));
+                let new = |fs: &[String]| -> Vec<String> {
+                    let local = |f: &String| binder.as_ref().is_some_and(|b| f.contains(b));
+                    fs.iter().filter(|f| !facts.contains(f) && !local(f)).cloned().collect()
+                };
+                Ok(Low::Prop(Prop {
+                    term: match plan.binder_prefix() {
+                        Some(prefix) => format!("({prefix}{cond})"),
+                        None => cond,
+                    },
+                    undecidable: arm.undecidable.clone().or(plan.undecidable.clone()),
+                    on_true: new(&arm.facts),
+                    on_false: new(&rest.facts),
+                }))
             }
         }
     }
@@ -3744,7 +3773,7 @@ fn mentions(e: &Expr, name: &str) -> bool {
         ExprKind::Binary(_, a, b) => mentions(a, name) || mentions(b, name),
         ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
         ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
-        ExprKind::Match(s, arms) => {
+        ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
             mentions(s, name)
                 || arms.iter().any(|a| {
                     a.guard.as_ref().is_some_and(|g| mentions(g, name)) || mentions(&a.body, name)
@@ -3783,7 +3812,7 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
             calls_in(&b.init, out);
             calls_in(body, out);
         }
-        ExprKind::Match(s, arms) => {
+        ExprKind::Match(s, arms) | ExprKind::Matches(s, arms) => {
             calls_in(s, out);
             for a in arms {
                 if let Some(g) = &a.guard {
