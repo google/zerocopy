@@ -75,6 +75,7 @@ inductive RefRvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : TyId)
       (payload : Option RefOperand)
   | aggregateStruct (structTy : TyId) (fields : List RefOperand)
+  | aggregateOrdering (tagBits : Nat)
   | unsupported
 
 /-- Reference MIR statement (`Miri.MIR.StatementKind`). -/
@@ -279,6 +280,7 @@ noncomputable def collectRvalue (acc : List MirTy) : Rvalue → List MirTy
     collectTy acc1 innerTy
   | .aggregateStruct structTy ops =>
     collectTy (ops.foldl collectOperand acc) structTy
+  | .aggregateOrdering _ => acc
   | .unsupported => acc
 
 /-- Intern all `MirTy` descriptors carried in a `StatementKind`. -/
@@ -362,6 +364,7 @@ noncomputable def encodeRvalue (ts : List MirTy) : Rvalue → RefRvalue
       (optMap (encodeOperand ts) payload)
   | .aggregateStruct structTy ops =>
     .aggregateStruct (lookupTyId ts structTy) (ops.map (encodeOperand ts))
+  | .aggregateOrdering tagBits => .aggregateOrdering tagBits
   | .unsupported => .unsupported
 
 /-- Encode a `StatementKind` against type table `ts`. -/
@@ -481,6 +484,7 @@ noncomputable def decodeRvalue (ts : List MirTy) : RefRvalue → Option Rvalue
   | .aggregateStruct tyId ops =>
     optMap2 Rvalue.aggregateStruct
       (MirSemantics.getElem? ts tyId) (mapOption (decodeOperand ts) ops)
+  | .aggregateOrdering tagBits => some (.aggregateOrdering tagBits)
   | .unsupported => some .unsupported
 
 /-- Decode a `RefStatementKind` against type table `ts`. -/

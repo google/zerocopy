@@ -799,6 +799,262 @@ noncomputable def evalBoxNew (m : MemoryState) (pointee : MirTy)
           | .error k => .error k
           | .ok m2 => .ok (.boxPtr newPtr none, m2)
 
+/-! ## Drop Glue
+
+After drop elaboration, a `Drop` terminator on a type with drop glue runs that
+glue (`compiler/rustc_middle/src/mir/syntax.rs:744-746`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "After drop elaboration: `Drop` terminators are a complete nop for types
+> that have no drop glue. For other types, `Drop` terminators behave exactly
+> like a call to `core::mem::drop_glue` with a reference to the given place."
+
+The Reference (`src/destructors.md:8-15`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`) gives the structure of that glue:
+
+> "The destructor of a type `T` consists of:
+>
+> 1. If `T: Drop`, calling
+> [`<T as core::ops::Drop>::drop`](core::ops::Drop::drop)
+> 2. Recursively running the destructor of all of its fields.
+>     * The fields of a [struct] are dropped in declaration order.
+>     * The fields of the active [enum variant] are dropped in declaration
+> order.
+>     * The fields of a [tuple] are dropped in order.
+>     * The elements of an [array] or owned [slice] are dropped from the first
+> element to the last."
+
+(Three lines are wrapped here. The list continues with closures, trait
+objects, and other types.) The only `Drop` impls the model admits are those of
+`Vec` and `Box`, which `dropVecV2` and `dropBoxV2` model. Capture refuses every
+other type with a `Drop` impl anywhere in it. -/
+
+mutual
+  /-- Whether a value of type `ty` has drop glue in the model. This mirrors
+  `needs_drop_components` (`compiler/rustc_middle/src/ty/util.rs:1498-1558`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) for the types
+  the model represents:
+
+  > "ty::Pat(ty, _) | ty::Slice(ty) => needs_drop_components_with_async(tcx,
+  > ty, asyncness),
+  > ty::Array(elem_ty, size) => {
+  > ...
+  >             // Arrays of size zero don't need drop, even if their element
+  >             // type does.
+  >             Some(0) => Ok(SmallVec::new()),
+  > ...
+  > // If any field needs drop, then the whole tuple does."
+
+  (Dedented by eight spaces; the first line is wrapped here.) Scalars, `char`,
+  `!`, `str`, references, and raw pointers have none. `Vec` and `Box` have
+  `Drop` impls and always have drop glue. Structs and `Option` have it exactly
+  when a field or the payload does, because capture refuses ADTs with any other
+  `Drop` impl. Fieldless enums have none for the same reason. `rustc-capture`
+  checks this predicate against `rustc`'s `Ty::needs_drop` for every admitted
+  `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
+  has drop glue. -/
+  noncomputable def tyNeedsDropV2 : MirTy → Bool
+    | .vec _ | .box _ | .unsupported => true
+    | .tuple fs => tyNeedsDropV2List fs
+    | .struct_ _ fs => tyNeedsDropV2List fs
+    | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
+    | .slice elem | .option elem | .rangeTo elem | .rangeFrom elem
+    | .range elem => tyNeedsDropV2 elem
+    | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
+    | .str | .ref _ _ | .rawPtr _ _ => false
+
+  noncomputable def tyNeedsDropV2List : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyNeedsDropV2 t || tyNeedsDropV2List ts
+end
+
+/-- Run `glue` on `count` consecutive values of type `elem` stored in
+allocation `aid` from byte offset `off` with stride `size`, first to last, as
+`drop_in_place` on an owned slice does (`dropGlueV2`). A missing or
+uninitialized element faults. -/
+noncomputable def dropStoredElemsV2
+    (glue : MemoryState → Val → Except FaultKind MemoryState) (elem : MirTy)
+    (aid : AllocId) (size : Nat) (m : MemoryState) :
+    Nat → Nat → Except FaultKind MemoryState
+  | 0, _ => .ok m
+  | n + 1, off =>
+    match loadIndirectV2 m elem ⟨aid, off⟩ with
+    | .error k => .error k
+    | .ok none => .error .undefined
+    | .ok (some v) =>
+      match glue m v with
+      | .error k => .error k
+      | .ok m1 => dropStoredElemsV2 glue elem aid size m1 n (off + size)
+
+/-- Run `glue` on each value of `vs` in order (`dropGlueV2` on array
+elements). -/
+noncomputable def dropValsV2
+    (glue : MemoryState → Val → Except FaultKind MemoryState)
+    (m : MemoryState) : List Val → Except FaultKind MemoryState
+  | [] => .ok m
+  | v :: vs =>
+    match glue m v with
+    | .error k => .error k
+    | .ok m1 => dropValsV2 glue m1 vs
+
+/-- Drop the `count` elements of type `elem` of an owned heap buffer at `ptr`
+with element layout `lay`, using `glue` for each element, unless `elem` has no
+drop glue or `count` is `0`. Zero-sized elements with drop glue fault with
+`.unsupported` (a zero-sized type has drop glue only through a `Drop` impl,
+which capture refuses). -/
+noncomputable def dropOwnedElemsV2
+    (glue : MemoryState → Val → Except FaultKind MemoryState) (m : MemoryState)
+    (elem : MirTy) (lay : LayoutData) (ptr : PtrVal) (count : Nat) :
+    Except FaultKind MemoryState :=
+  if !tyNeedsDropV2 elem || Nat.beq count 0 then
+    .ok m
+  else if Nat.beq lay.size 0 then
+    .error .unsupported
+  else
+    match ptr.allocId with
+    | none => .error .undefined
+    | some aid =>
+      dropStoredElemsV2 glue elem aid lay.size m count ptr.offsetBytes.toNat
+
+/-- Drop glue of an owned `Vec<elem>` handle `(ptr, cap, len)`: drop the `len`
+elements with `glue`, then free the buffer
+(`library/alloc/src/vec/mod.rs:4286-4296`):
+
+> "unsafe impl<#[may_dangle] T, A: Allocator> Drop for Vec<T, A> {
+>     fn drop(&mut self) {
+>         unsafe {
+> ...
+>             ptr::drop_in_place(ptr::slice_from_raw_parts_mut(
+> self.as_mut_ptr(), self.len))
+>         }
+>         // RawVec handles deallocation
+>     }
+> }"
+
+(Three comment lines are elided and the call is wrapped here.) The buffer
+field's `RawVec` then deallocates through `RawVecInner::deallocate`, which frees
+only what `current_memory` returns
+(`library/alloc/src/raw_vec/mod.rs:420-426,633-647,872-879`):
+
+> "const unsafe fn current_memory(&self, elem_layout: Layout) ->
+> Option<(NonNull<u8>, Layout)> {
+>     if elem_layout.size() == 0 || self.cap.as_inner() == 0 {
+>         None"
+
+(Dedented by four spaces; the signature is wrapped here.) So the model frees
+the buffer exactly when the element size and the capacity are both nonzero,
+after which every pointer into it dangles. -/
+noncomputable def dropVecV2
+    (glue : MemoryState → Val → Except FaultKind MemoryState) (m : MemoryState)
+    (elem : MirTy) (ptr : PtrVal) (cap len : UInt64) :
+    Except FaultKind MemoryState :=
+  match vecValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with
+  | .error k, _ => .error k
+  | _, none => .error .unsupported
+  | .ok (), some lay =>
+    match dropOwnedElemsV2 glue m elem lay ptr len.toNat with
+    | .error k => .error k
+    | .ok m1 =>
+      if Nat.beq lay.size 0 || Nat.beq cap.toNat 0 then
+        .ok m1
+      else
+        match ptr.allocId with
+        | none => .error .undefined
+        | some _ => retireHeapBuffer m1 ptr
+
+/-- Drop glue of an owned `Box<pointee>` handle `(ptr, optLen)`: drop the
+pointee (each element, for `Box<[T]>`) with `glue`, then free its allocation
+unless it is zero-sized (`library/alloc/src/boxed.rs:1950-1961`):
+
+> "fn drop(&mut self) {
+>     // the T in the Box is dropped by the compiler before the destructor is
+> run
+>
+>     let ptr = self.0;
+>
+>     unsafe {
+>         let layout = Layout::for_value_raw(ptr.as_ptr());
+>         if layout.size() != 0 {
+>             self.1.deallocate(From::from(ptr.cast()), layout);
+>         }
+>     }
+> }"
+
+(Dedented by four spaces; one comment line is wrapped here.) For `Box<[T]>`
+the size is `len` times the element size. -/
+noncomputable def dropBoxV2
+    (glue : MemoryState → Val → Except FaultKind MemoryState) (m : MemoryState)
+    (pointee : MirTy) (ptr : PtrVal) (optLen : Option UInt64) :
+    Except FaultKind MemoryState :=
+  let elemTy : MirTy :=
+    match pointee with
+    | .slice elem => elem
+    | pt => pt
+  let count : Nat :=
+    match optLen with
+    | some n => n.toNat
+    | none => 1
+  match boxValidInMem m true ⟨pointee, ptr, optLen⟩, layoutOfTyV2 elemTy with
+  | .error k, _ => .error k
+  | _, none => .error .unsupported
+  | .ok (), some lay =>
+    match dropOwnedElemsV2 glue m elemTy lay ptr count with
+    | .error k => .error k
+    | .ok m1 =>
+      if Nat.beq (count * lay.size) 0 then
+        .ok m1
+      else
+        match ptr.allocId with
+        | none => .error .undefined
+        | some _ => retireHeapBuffer m1 ptr
+
+mutual
+  /-- Run the drop glue of value `v : ty` against `m`:
+  - `Vec` and `Box` handles drop their elements or pointee and then free their
+    heap allocation (`dropVecV2`, `dropBoxV2`);
+  - tuples and structs (whose values are `.tuple` field lists) drop their
+    fields in order, and arrays their elements from first to last;
+  - a type without drop glue is a no-op.
+
+  An `Option` with drop glue faults with `.unsupported`: dropping one first
+  reads its discriminant, and payload enums are not modeled. So does a value
+  whose shape does not match a type with drop glue, and `.unsupported`.
+
+  The recursion is structural on `ty`: element and pointee glue recurse on the
+  `elem`/`pointee` subterm through the `glue` argument of the helpers above.
+  Which of these types can reach a `Drop` terminator is decided by the local
+  type fragment (`isSupportedV2LocalTy`), not here. -/
+  noncomputable def dropGlueV2 (m : MemoryState) :
+      MirTy → Val → Except FaultKind MemoryState
+    | .vec elem, .vec ptr cap len =>
+      dropVecV2 (fun m' v' => dropGlueV2 m' elem v') m elem ptr cap len
+    | .box (.slice elem), .boxPtr ptr optLen =>
+      dropBoxV2 (fun m' v' => dropGlueV2 m' elem v') m (.slice elem) ptr optLen
+    | .box pointee, .boxPtr ptr optLen =>
+      dropBoxV2 (fun m' v' => dropGlueV2 m' pointee v') m pointee ptr optLen
+    | .tuple ts, .tuple vs => dropGlueFieldsV2 m ts vs
+    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs
+    | .array elem n, .array vs =>
+      if !tyNeedsDropV2 (.array elem n) then
+        .ok m
+      else if !Nat.beq vs.length n then
+        .error .unsupported
+      else
+        dropValsV2 (fun m' v' => dropGlueV2 m' elem v') m vs
+    | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m
+
+  /-- Drop the fields `vs : ts` in order (`dropGlueV2`). A length mismatch
+  faults with `.unsupported`. -/
+  noncomputable def dropGlueFieldsV2 (m : MemoryState) :
+      List MirTy → List Val → Except FaultKind MemoryState
+    | [], [] => .ok m
+    | t :: ts, v :: vs =>
+      match dropGlueV2 m t v with
+      | .error k => .error k
+      | .ok m1 => dropGlueFieldsV2 m1 ts vs
+    | _, _ => .error .unsupported
+end
+
 /-! ## `CoreCallOp` Dispatch Entrypoint -/
 
 /-- Execute an allocation `CoreCallOp` in `m`, returning `none` when `op` is

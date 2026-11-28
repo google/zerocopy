@@ -1592,6 +1592,10 @@ private theorem evalBoxNew_u64 {m m2 : MemoryState} {val : Val}
   dsimp only [allocHeapBuffer, MemoryState.reserveAllocId]
   rw [hWr]
 
+private def isNotRefMirTy : MirTy → Bool
+  | .ref _ _ => false
+  | _ => true
+
 private theorem evalStepV2_assign_copy_deref {p : Program} {frame : FrameState}
     {mem : MemoryState} {cm : CallerMemory} {body : Body} {bb : BasicBlock}
     {dst ptrLid : LocalId} {ptrTy valTy : MirTy} {pv : PtrVal}
@@ -1616,7 +1620,8 @@ private theorem evalStepV2_assign_copy_deref {p : Program} {frame : FrameState}
     (hWp : writePlaceV2 body.locals frame.locals mem ⟨dst, []⟩ valTy resVal =
       .ok (locals2, mem))
     (hHaz : checkAssignCopyHazardV2 body.locals frame.locals mem (.local dst)
-      valTy (.use (.copy ⟨ptrLid, [.deref]⟩)) = .ok () := by rfl) :
+      valTy (.use (.copy ⟨ptrLid, [.deref]⟩)) = .ok () := by rfl)
+    (hNonRef : isNotRefMirTy valTy = true := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .step ⟨[{ frame with stmtIdx := frame.stmtIdx + 1, locals := locals2 }],
         cm, mem⟩ := by
@@ -1634,8 +1639,12 @@ private theorem evalStepV2_assign_copy_deref {p : Program} {frame : FrameState}
     rw [ite_bool_false false rfl, ite_bool_false (![].isEmpty) rfl]
     rw [hAid]; dsimp only
     rw [hLoad]; dsimp only
-    rw [ite_bool_false (!valTy.beq valTy) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
-    dsimp only; rw [hWp]; rw [hHaz]
+    cases valTy with
+    | ref _ _ => cases hNonRef
+    | _ =>
+      dsimp only
+      rw [ite_bool_false (!MirTy.beq _ _) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
+      dsimp only; rw [hWp]; rw [hHaz]
   | inr hEq =>
     rw [hEq]; dsimp only
     rw [ite_bool_false (isUnsizedTy valTy) hUnsized]
@@ -1643,8 +1652,12 @@ private theorem evalStepV2_assign_copy_deref {p : Program} {frame : FrameState}
     rw [ite_bool_false false rfl, ite_bool_false (![].isEmpty) rfl]
     rw [hAid]; dsimp only
     rw [hLoad]; dsimp only
-    rw [ite_bool_false (!valTy.beq valTy) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
-    dsimp only; rw [hWp]; rw [hHaz]
+    cases valTy with
+    | ref _ _ => cases hNonRef
+    | _ =>
+      dsimp only
+      rw [ite_bool_false (!MirTy.beq _ _) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
+      dsimp only; rw [hWp]; rw [hHaz]
 
 private theorem evalStepV2_assign_deref_write_u8 {p : Program}
     {frame : FrameState} {mem mem1 : MemoryState} {cm : CallerMemory}
@@ -1918,8 +1931,8 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   unfold BodyStaticAdmittedV2 at hStatic'
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hStatic'
   rcases hStatic' with
-    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩, hAssert⟩,
-      _⟩, _⟩, hLocs⟩
+    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
+      hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩
   rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
   unfold initStateV2
   rw [ite_bool_false (!Nat.beq p.pointerWidthBits 64 ||

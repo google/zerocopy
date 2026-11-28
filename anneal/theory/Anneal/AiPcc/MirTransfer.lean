@@ -3553,6 +3553,7 @@ theorem evalRvalueAbs_sound {bodyLocals : List MirTy} {env env' : MirAbsEnv}
   | discriminant _
   | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRange _ _ _
+  | aggregateOrdering _
   | aggregateOption _ _ _ | aggregateStruct _ _
   | unsupported => nomatch hAbs
 

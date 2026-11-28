@@ -1098,8 +1098,97 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
     | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ => cases h
   | str =>
     cases v <;> cases h
+  | ref rm rpt =>
+    -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
+    cases rm with
+    | «mut» =>
+      cases rpt <;> (
+        cases v with
+        | ptr p =>
+          dsimp only at h
+          dsimp only
+          let ⟨hSup, h0⟩ := ite_err_eq_ok h
+          rw [ite_bool_false hSup]
+          cases hLay : layoutOfTyV2 _ with
+          | none => rw [hLay] at h0; dsimp only at h0; cases h0
+          | some lay =>
+            rw [hLay] at h0
+            dsimp only at h0
+            dsimp only
+            cases hAid : p.allocId with
+            | none =>
+              rw [hAid] at h0
+              exact h0
+            | some aid =>
+              rw [hAid] at h0
+              dsimp only at h0
+              dsimp only
+              cases hFind : findAllocation aid m.allocations with
+              | none => rw [hFind] at h0; dsimp only at h0; cases h0
+              | some a =>
+                rw [hFind] at h0
+                dsimp only at h0
+                dsimp only
+                let ⟨hG, h3⟩ := ite_err_eq_ok h0
+                let ⟨_, h4⟩ := ite_err_eq_ok h3
+                rw [ite_bool_false hG,
+                  ite_bool_false
+                    (rfl : (Mutability.beq .shared .mut &&
+                      !Mutability.beq a.mutability .mut) = false)]
+                exact h4
+        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
+        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          cases h)
+    | shared =>
+      cases rpt with
+      | int w s =>
+        cases v with
+        | ptr p =>
+          dsimp only at h
+          have ⟨hU, _⟩ := ite_err_eq_ok h
+          cases hU
+        | _ => cases h
+      | _ =>
+        cases v with
+        | ptr p =>
+          dsimp only at h
+          dsimp only
+          let ⟨hSup, h0⟩ := ite_err_eq_ok h
+          rw [ite_bool_false hSup]
+          cases hLay : layoutOfTyV2 _ with
+          | none => rw [hLay] at h0; dsimp only at h0; cases h0
+          | some lay =>
+            rw [hLay] at h0
+            dsimp only at h0
+            dsimp only
+            cases hAid : p.allocId with
+            | none =>
+              rw [hAid] at h0
+              exact h0
+            | some aid =>
+              rw [hAid] at h0
+              dsimp only at h0
+              dsimp only
+              cases hFind : findAllocation aid m.allocations with
+              | none => rw [hFind] at h0; dsimp only at h0; cases h0
+              | some a =>
+                rw [hFind] at h0
+                dsimp only at h0
+                dsimp only
+                let ⟨hG, h3⟩ := ite_err_eq_ok h0
+                let ⟨_, h4⟩ := ite_err_eq_ok h3
+                rw [ite_bool_false hG,
+                  ite_bool_false
+                    (rfl : (Mutability.beq .shared .mut &&
+                      !Mutability.beq a.mutability .mut) = false)]
+                exact h4
+        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _
+        | array _ | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          cases h
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
-  | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
+  | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | struct_ _ _ =>
     cases v with
     | ptr p =>
@@ -1390,8 +1479,90 @@ theorem refsStayInCallerMem_of_refValid {cm : CallerMemory}
     | ptr _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
     | optionVal _ | range _ _ | boxPtr _ _ | vec _ _ _ =>
       unfold refValidInMem at h; cases h
+  | ref rm rpt =>
+    -- `&&int` pointees have their own (shared-only) `refValidInMem` arm.
+    cases rm with
+    | «mut» =>
+      cases rpt <;> (
+        cases v with
+        | ptr p =>
+          cases p with
+          | mk pAid pOff pW =>
+            cases pAid with
+            | none => rfl
+            | some aid =>
+              unfold refValidInMem entryMemoryWithCaller at h
+              dsimp only at h
+              let ⟨_, h0⟩ := ite_err_eq_ok h
+              cases hLay : layoutOfTyV2 _ with
+              | none => rw [hLay] at h0; dsimp only at h0; cases h0
+              | some lay =>
+                rw [hLay] at h0
+                dsimp only at h0
+                cases hFind : findAllocation aid cm.allocations with
+                | none => rw [hFind] at h0; dsimp only at h0; cases h0
+                | some _ =>
+                  unfold refAllocIds
+                  change (findAllocation aid cm.allocations).isSome && true =
+                    true
+                  rw [hFind]
+                  rfl
+        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
+        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          unfold refValidInMem at h; cases h)
+    | shared =>
+      cases rpt with
+      | int w s =>
+        cases v with
+        | ptr p =>
+          cases p with
+          | mk pAid pOff pW =>
+            cases pAid with
+            | none => rfl
+            | some aid =>
+              unfold refValidInMem entryMemoryWithCaller at h
+              dsimp only at h
+              let ⟨_, h0⟩ := ite_err_eq_ok h
+              cases hFind : findAllocation aid cm.allocations with
+              | none => rw [hFind] at h0; dsimp only at h0; cases h0
+              | some _ =>
+                unfold refAllocIds
+                change (findAllocation aid cm.allocations).isSome &&
+                  true = true
+                rw [hFind]
+                rfl
+        | _ => unfold refValidInMem at h; cases h
+      | _ =>
+        cases v with
+        | ptr p =>
+          cases p with
+          | mk pAid pOff pW =>
+            cases pAid with
+            | none => rfl
+            | some aid =>
+              unfold refValidInMem entryMemoryWithCaller at h
+              dsimp only at h
+              let ⟨_, h0⟩ := ite_err_eq_ok h
+              cases hLay : layoutOfTyV2 _ with
+              | none => rw [hLay] at h0; dsimp only at h0; cases h0
+              | some lay =>
+                rw [hLay] at h0
+                dsimp only at h0
+                cases hFind : findAllocation aid cm.allocations with
+                | none => rw [hFind] at h0; dsimp only at h0; cases h0
+                | some _ =>
+                  unfold refAllocIds
+                  change (findAllocation aid cm.allocations).isSome && true =
+                    true
+                  rw [hFind]
+                  rfl
+        | scalar _ | bool _ | char _ | ordering _ | unit | enumVal _ _
+        | slicePtr _ _ | rangeTo _ | rangeFrom _ | bytes _ | tuple _ | array _
+        | optionVal _ | range _ _ | vec _ _ _ | boxPtr _ _ =>
+          unfold refValidInMem at h; cases h
   | int _ _ | bool | char | ordering | unit | tuple _ | enum _ | unsupported
-  | ref _ _ | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
+  | rawPtr _ _ | rangeTo _ | rangeFrom _ | array _ _ | never
   | option _ | range _ | vec _ | box _ | struct_ _ _ =>
     cases v with
     | ptr p =>
@@ -1987,7 +2158,8 @@ theorem initStateV2_ok_of_admitted {p : Program} {q : Query} {body : Body}
   let ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
   -- `&&` is left-associative in `BodyStaticAdmittedV2`.
   have hLocs := bool_and_right hAdm
-  have r9 := bool_and_left hAdm
+  have r10 := bool_and_left hAdm
+  have r9 := bool_and_left r10
   have r8 := bool_and_left (bool_and_left r9)
   have hAct := bool_and_right r8
   have r7 := bool_and_left r8

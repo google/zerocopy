@@ -2061,6 +2061,7 @@ private theorem refDiscrStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
             | none => rw [h_t, h_os] at h_rv; cases h_rv
             | some _ =>
               rw [h_t, h_os] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
 private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
@@ -2225,6 +2226,7 @@ private theorem refCastStmtOk_eq {ts : List MirTy} {localTys : List MirTy}
             | none => rw [h_t, h_os] at h_rv; cases h_rv
             | some _ =>
               rw [h_t, h_os] at h_rv; injection h_rv with h; subst h; rfl
+        | aggregateOrdering _ => injection h_rv with h; subst h; rfl
         | unsupported => injection h_rv with h; subst h; rfl
 
 theorem refDiscriminantTypesValid_eq {ts : List MirTy} {rbody : RefBody}
@@ -2532,6 +2534,9 @@ private theorem refAssignStmtOk_eq {ts localTys : List MirTy}
               | some _ =>
                 rw [h_p1] at h_rv; injection h_rv with h; subst h
                 dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
+        | aggregateOrdering _ =>
+          injection h_rv with h; subst h
+          dsimp only [refAssignStmtOk, assignStmtOk]; rw [h_demp, h_did]
         | aggregateStruct rty rops =>
           dsimp only [decodeRvalue] at h_rv
           cases h_t : MirSemantics.getElem? ts rty with

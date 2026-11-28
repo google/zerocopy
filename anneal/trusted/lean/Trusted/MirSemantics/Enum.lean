@@ -554,12 +554,37 @@ noncomputable def isNicheFreeOptionPayloadV2 : MirTy → Bool
   | _ => false
 
 /-- Return `true` when `inner` has a verified `rustc` layout inside
-`Option<inner>` (explicit `.unit`/`.bool`/`.ref` niche cases, or niche-free
-`TagEncoding::Direct` payloads). -/
+`Option<inner>` (explicit `.unit`/`.bool`/1-level `.ref` niche cases, or
+niche-free `TagEncoding::Direct` payloads). Nested references `&&T` stay
+excluded from `Option`. -/
 noncomputable def isOptionPayloadSupportedV2 (inner : MirTy) : Bool :=
   match inner with
-  | .unit | .bool | .ref _ _ => true
+  | .unit | .bool => true
+  | .ref _ (.ref _ _) => false
+  | .ref _ _ => true
   | _ => isNicheFreeOptionPayloadV2 inner
+
+mutual
+  /-- Return `true` when `ty` is or contains a two-level shared reference to a
+  primitive integer (`&&uN` / `&&iN`), admitted for `core`'s forwarding
+  `impl<A, B> PartialEq<&B> for &A` (`library/core/src/cmp.rs:2117-2129`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
+  `BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such types in function
+  signatures (return place `_0` and parameters `_1..=argumentCount`) so `&&int`
+  exists only as an intra-body temporary for `<&T as PartialEq>`, keeping
+  1-level `ValidEntryArgsV2`, `refsStayInCallerMem`, `hasEscapingRodataPtr`,
+  and `refAccessSpans` complete. -/
+  noncomputable def tyHasNestedSharedIntRefV2 : MirTy → Bool
+    | .ref .shared (.ref .shared (.int _ _)) => true
+    | .tuple fs => tyListHasNestedSharedIntRefV2 fs
+    | .option inner => tyHasNestedSharedIntRefV2 inner
+    | _ => false
+
+  noncomputable def tyListHasNestedSharedIntRefV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts =>
+      tyHasNestedSharedIntRefV2 t || tyListHasNestedSharedIntRefV2 ts
+end
 
 /-- Return `true` when `ty` is a sized Profile v2 pointee or slice-element type
 containing no nested references or raw pointers and having a fixed, guaranteed
@@ -657,16 +682,18 @@ mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
   fixed-size arrays `[T; N]` of data types, tuples, supported `Option`,
-  `Range`/`RangeTo`/`RangeFrom` over `usize`, shared `&str`, and flat
-  non-nested pointers or references to ref-free sized, fixed-array, or slice
-  pointees).
-  Nested references/pointers inside pointees (`&&T`, `*mut &T`, `&[&T]`,
-  `[&T; N]`) are rejected fail-closed so `refValidInMem` and
-  `refsStayInCallerMem` remain complete without recursive heap reference
-  graphs. References to `Vec` and `Box` handles are admitted but raw pointers
-  to them are not: Rust leaves the
-  layout of `Vec` unspecified, so the model's byte encoding of a handle
-  (`encodeValV2`) must not be observable by reinterpreting its bytes.
+  `Range`/`RangeTo`/`RangeFrom` over `usize`, shared `&str`, flat non-nested
+  pointers or references to ref-free sized, fixed-array, or slice pointees, and
+  bounded two-level shared `&&int` intra-body references for
+  `<&T as PartialEq>`).
+  All other nested references/pointers (`&&&T`, `&mut &T`, `&&mut T`,
+  `&&bool`, `*mut &T`, `&[&T]`, `[&T; N]`, `Option<&&T>`) are rejected
+  fail-closed, and `BodyStaticAdmittedV2` rejects `&&int` in function
+  signatures so entry/return reference checks stay complete at depth 1.
+  References to `Vec` and `Box` handles are admitted but raw pointers to them
+  are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
+  encoding of a handle (`encodeValV2`) must not be observable by reinterpreting
+  its bytes.
 
   Overflow-pair pointees and array elements (`&(T, bool)`, `*const (T, bool)`,
   `[(T, bool); N]`, and `Vec`, `Box`, and slice elements) are rejected too.
@@ -699,6 +726,7 @@ mutual
     | .ref _ (.box (.slice elem)) =>
       !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem
     | .ref _ (.box pt) => !isOverflowPairTy pt && isSupportedScalarOrUnitTy pt
+    | .ref .shared (.ref .shared (.int _ _)) => true
     | .ref _ pt | .rawPtr _ pt => isSupportedV2PointeeTy pt
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true
     | .range (.int .isize false) => true

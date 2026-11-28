@@ -3134,6 +3134,7 @@ theorem mirDiscriminantTypesValid_eq (body : Body) :
     | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | aggregateArray _ _
     | repeat_ _ _ _ | aggregateRangeTo _ | aggregateRangeFrom _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
+    | aggregateOrdering _
     | aggregateStruct _ _ => rfl
   | storageLive _ | storageDead _ | nop | unsupported => rfl
 
@@ -3208,6 +3209,7 @@ theorem mirCastTypesValid_eq (body : Body)
     | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | aggregateArray _ _
     | repeat_ _ _ _ | aggregateRangeTo _ | aggregateRangeFrom _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
+    | aggregateOrdering _
     | aggregateStruct _ _ => rfl
   | storageLive _ | storageDead _ | nop | unsupported => rfl
 
@@ -3257,6 +3259,7 @@ theorem mirAssignTypesValid_eq (body : Body)
         | aggregateTuple _ | unsupported | useRetag _ | aggregateRangeTo _ _
         | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
         | aggregateOption _ _ _ | aggregateRange _ _ _
+        | aggregateOrdering _
         | aggregateStruct _ _ => rfl
         | use opnd => exact mirLocalOperandMatchesTy_eq body.locals hSup opnd dstTy
         | binaryOp op lhs rhs =>

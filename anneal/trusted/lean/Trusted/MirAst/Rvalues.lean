@@ -266,10 +266,27 @@ Constructor correspondence:
 
   > "/// The second field is the variant index. It's equal to 0 for struct
   > /// and union expressions."
+- `.aggregateOrdering tagBits` corresponds to
+  `Rvalue::Aggregate(AggregateKind::Adt, [])` constructing
+  `core::cmp::Ordering::{Less, Equal, Greater}` (`library/core/src/cmp.rs`,
+  lines 400-415, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+  > "pub enum Ordering {
+  >     ...
+  >     Less = -1,
+  >     ...
+  >     Equal = 0,
+  >     ...
+  >     Greater = 1,
+  > }"
+
+  where `tagBits` is the `#[repr(i8)]` discriminant bit pattern (`255`, `0`, or
+  `1`, matching `Trusted.MirSemantics.orderingTagBits`; Profile v2).
 - `.useRetag op` corresponds to a retagging `Use(op, WithRetag::Yes)` of a
   type that is not retag-free.
 - `.unsupported` represents all other `Rvalue` variants (`ThreadLocalRef`,
-  other `Aggregate`s (including direct fieldless
+  other `Aggregate`s (including non-`Ordering` direct fieldless
   enum construction `Rvalue::Aggregate(AggregateKind::Adt, [])`, which is
   intentionally out of scope and lowers fail-closed to `.unsupported` in favor
   of constant and discriminant operations), `CopyForDeref`,
@@ -294,6 +311,7 @@ inductive Rvalue where
   | aggregateOption (variantIdx : Nat) (innerTy : MirTy)
       (payload : Option Operand)
   | aggregateStruct (structTy : MirTy) (fields : List Operand)
+  | aggregateOrdering (tagBits : Nat)
   | unsupported
 
 end Trusted.MirAst

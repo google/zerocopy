@@ -1308,6 +1308,7 @@ theorem evalRvalue_slotsMatchTys {bodyLocals : List MirTy}
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _
   | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRangeTo _ _ | aggregateRangeFrom _ _ | aggregateRange _ _ _
+  | aggregateOrdering _
   | aggregateOption _ _ _ | unsupported | aggregateStruct _ _ => cases h
 
 theorem writePlace_slotsMatchTys {bodyLocals : List MirTy}

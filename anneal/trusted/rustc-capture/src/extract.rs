@@ -1451,9 +1451,8 @@ fn rvalue<'tcx>(
             }
         }
         // `Aggregate` "Creates an aggregate value, like a tuple or struct."
-        // Arrays lower to `ir::Rvalue::AggregateArray`, and non-empty tuples
-        // lower to `ir::Rvalue::AggregateTuple`; the empty tuple stays refused
-        // because unit values are `ZeroSized` constants. For
+        // Arrays lower to `ir::Rvalue::AggregateArray`, and tuples (including
+        // the empty unit tuple `()`) lower to `ir::Rvalue::AggregateTuple`. For
         // `AggregateKind::Adt(def, variant, ..)`, "The second field is the
         // variant index. It's equal to 0 for struct and union expressions."
         // Only the sysroot `core::ops::range::{RangeTo, RangeFrom}` lang-item
@@ -1477,7 +1476,7 @@ fn rvalue<'tcx>(
                     elems,
                 }
             }
-            mir::AggregateKind::Tuple if !ops.is_empty() => {
+            mir::AggregateKind::Tuple => {
                 let mut fields = Vec::with_capacity(ops.len());
                 for op in ops.iter() {
                     fields.push(operand(tcx, typing_env, op)?);
@@ -1562,6 +1561,43 @@ fn rvalue<'tcx>(
                 } else {
                     return Err(format!("unsupported non-core ADT aggregate: {value:?}"));
                 }
+            }
+            // `core::cmp::Ordering` (`#[lang = "Ordering"]`, `#[repr(i8)]` with
+            // `Less = -1`, `Equal = 0`, `Greater = 1`;
+            // `library/core/src/cmp.rs:400-415`, `rust-lang/rust`
+            // `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) lowers its zero-field
+            // variant aggregates to `ir::Rvalue::AggregateOrdering` keyed by
+            // `adt.discriminant_for_variant` rather than variant index order.
+            mir::AggregateKind::Adt(adt_did, variant, substs, _, None)
+                if substs.is_empty()
+                    && ops.is_empty()
+                    && tcx.is_lang_item(*adt_did, rustc_hir::LangItem::OrderingEnum) =>
+            {
+                let adt = tcx.adt_def(*adt_did);
+                if !adt.is_enum() {
+                    return Err(format!("unsupported non-enum Ordering aggregate: {value:?}"));
+                }
+                let discr = adt.discriminant_for_variant(tcx, *variant);
+                let discr_ty = int_ty(discr.ty)?;
+                if discr_ty
+                    != (IntTy {
+                        width: IntWidth::I8,
+                        signed: true,
+                    })
+                {
+                    return Err(format!(
+                        "Ordering aggregate discriminant type disagrees with i8: {discr_ty:?}"
+                    ));
+                }
+                let tag_bits = u8::try_from(discr.val).map_err(|_| {
+                    format!("Ordering aggregate discriminant {:#x} exceeds i8", discr.val)
+                })?;
+                if !matches!(tag_bits, 0 | 1 | 0xff) {
+                    return Err(format!(
+                        "invalid Ordering aggregate discriminant {tag_bits:#x}"
+                    ));
+                }
+                ir::Rvalue::AggregateOrdering { tag_bits }
             }
             _ => return Err(format!("unsupported rvalue aggregate: {value:?}")),
         },
@@ -1967,6 +2003,7 @@ fn promote_box_as_ref(
             ir::Rvalue::AggregateOption { payload, .. } => {
                 payload.as_deref().is_none_or(|p| operand_only_shared_deref_reads(p, lid))
             }
+            ir::Rvalue::AggregateOrdering { .. } => true,
         }
     }
 
@@ -2226,6 +2263,12 @@ fn core_call_op<'tcx>(
     def_id: DefId,
     fn_args: ty::GenericArgsRef<'tcx>,
 ) -> Result<ir::CoreCallOp> {
+    if let Some(op) = try_verify_sysroot_default_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
+    if let Some(op) = try_verify_sysroot_partial_eq_call(tcx, typing_env, def_id, fn_args)? {
+        return Ok(op);
+    }
     // `Index`/`IndexMut` on slices, `PartialEq::eq` on arrays, and every
     // `PartialEq::ne` are classified below by their trait method and generic
     // arguments. Resolving them would yield `core` impl paths that the closed
@@ -3240,6 +3283,671 @@ fn direct_core_call_callee<'tcx>(
     Some((callee_did, generic_args, path))
 }
 
+/// Check that a sysroot `core` method's `instance_mir` is a single non-cleanup
+/// block returning the constant scalar `expected_bits` of `expected_ret_ty`
+/// with `expected_arg_count` arguments and no side effects.
+///
+/// Used to verify primitive `<T as Default>::default`
+/// (`library/core/src/default.rs:150-181`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) and `<() as PartialEq>::{eq,ne}`
+/// (`library/core/src/cmp.rs:1887-1896`, same pin).
+fn verify_sysroot_const_return_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    method_did: DefId,
+    expected_arg_count: usize,
+    expected_ret_ty: &ir::Ty,
+    expected_bits: u128,
+    context: &str,
+) -> Result<()> {
+    let body = tcx.instance_mir(ty::InstanceKind::Item(method_did));
+    if body.arg_count != expected_arg_count
+        || body.tainted_by_errors.is_some()
+        || body.coroutine.is_some()
+        || body.spread_arg.is_some()
+        || body.basic_blocks.len() != 1
+        || body.local_decls.len() <= expected_arg_count
+    {
+        return Err(format!("{context}: unexpected sysroot MIR body shape"));
+    }
+    if ty(tcx, body.local_decls[mir::RETURN_PLACE].ty)? != *expected_ret_ty {
+        return Err(format!(
+            "{context}: sysroot MIR return local type disagrees with {expected_ret_ty:?}"
+        ));
+    }
+    let width = match expected_ret_ty {
+        ir::Ty::Bool => 8,
+        ir::Ty::Int(ity) => ity.width.bits(),
+        _ => return Err(format!("{context}: unexpected constant return type {expected_ret_ty:?}")),
+    };
+    let entry_bb = &body.basic_blocks[mir::START_BLOCK];
+    if entry_bb.is_cleanup {
+        return Err(format!("{context}: entry block is unexpectedly cleanup"));
+    }
+    let mut saw_assign = false;
+    for stmt in &entry_bb.statements {
+        match &stmt.kind {
+            mir::StatementKind::Nop => {}
+            mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l)
+                if (l.as_usize()) > expected_arg_count => {}
+            mir::StatementKind::Assign(assign) => {
+                let (dst, rv) = &**assign;
+                if !dst.projection.is_empty() || dst.local != mir::RETURN_PLACE {
+                    return Err(format!("{context}: unexpected assignment target {dst:?}"));
+                }
+                if saw_assign {
+                    return Err(format!("{context}: multiple assignments to _0 in sysroot MIR"));
+                }
+                let mir::Rvalue::Use(mir::Operand::Constant(const_op), _) = rv else {
+                    return Err(format!(
+                        "{context}: expected constant Use assignment to _0, got {rv:?}"
+                    ));
+                };
+                let raw_ty = const_op.const_.ty();
+                if ty(tcx, raw_ty)? != *expected_ret_ty {
+                    return Err(format!(
+                        "{context}: constant type {raw_ty:?} disagrees with {expected_ret_ty:?}"
+                    ));
+                }
+                let cv = eval_mir_const(tcx, typing_env, const_op.const_, const_op.span)?;
+                let bits = decode_scalar_bits(tcx, typing_env, cv, raw_ty, width)?;
+                if bits != expected_bits {
+                    return Err(format!(
+                        "{context}: constant return bits {bits:#x} disagree with expected {expected_bits:#x}"
+                    ));
+                }
+                saw_assign = true;
+            }
+            other => {
+                return Err(format!("{context}: unexpected statement {other:?} in sysroot MIR"));
+            }
+        }
+    }
+    if !saw_assign {
+        return Err(format!("{context}: missing assignment to _0 in sysroot MIR"));
+    }
+    let Some(term) = entry_bb.terminator.as_ref() else {
+        return Err(format!("{context}: missing terminator in sysroot MIR"));
+    };
+    if !matches!(term.kind, mir::TerminatorKind::Return) {
+        return Err(format!(
+            "{context}: expected Return terminator in sysroot MIR, got {:?}",
+            term.kind
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a `mir::Operand` to arg index `1` or `2` if it reads `(*_arg)`
+/// directly or reads a tracked temporary previously loaded from `(*_arg)`.
+fn deref_arg_source(op: &mir::Operand<'_>, temps: &BTreeMap<u32, u32>) -> Option<u32> {
+    let place = match op {
+        mir::Operand::Copy(p) | mir::Operand::Move(p) => p,
+        mir::Operand::Constant(_) | mir::Operand::RuntimeChecks(_) => return None,
+    };
+    match place.projection.as_slice() {
+        [mir::ProjectionElem::Deref] => {
+            let idx = place.local.as_u32();
+            matches!(idx, 1 | 2).then_some(idx)
+        }
+        [] => temps.get(&place.local.as_u32()).copied(),
+        _ => None,
+    }
+}
+
+/// Verify that sysroot `core`'s `<int as PartialEq>::{eq, ne}` `instance_mir`
+/// (`library/core/src/cmp.rs:1872-1900`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) computes `*self == *other` or
+/// `*self != *other` in a single non-cleanup block.
+fn verify_sysroot_int_partial_eq_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    method_did: DefId,
+    ity: IntTy,
+    is_ne: bool,
+    context: &str,
+) -> Result<()> {
+    let body = tcx.instance_mir(ty::InstanceKind::Item(method_did));
+    if body.arg_count != 2
+        || body.tainted_by_errors.is_some()
+        || body.coroutine.is_some()
+        || body.spread_arg.is_some()
+        || body.basic_blocks.len() != 1
+        || body.local_decls.len() < 3
+    {
+        return Err(format!("{context}: unexpected primitive PartialEq MIR shape"));
+    }
+    let expected_arg = ir::Ty::Ref {
+        mutability: ir::Mutability::Shared,
+        pointee: Box::new(ir::Ty::Int(ity)),
+    };
+    if ty(tcx, body.local_decls[mir::RETURN_PLACE].ty)? != ir::Ty::Bool
+        || ty(tcx, body.local_decls[mir::Local::from_usize(1)].ty)? != expected_arg
+        || ty(tcx, body.local_decls[mir::Local::from_usize(2)].ty)? != expected_arg
+    {
+        return Err(format!("{context}: primitive PartialEq local types disagree"));
+    }
+    let entry_bb = &body.basic_blocks[mir::START_BLOCK];
+    if entry_bb.is_cleanup {
+        return Err(format!("{context}: primitive PartialEq entry block is cleanup"));
+    }
+    let expected_op = if is_ne { mir::BinOp::Ne } else { mir::BinOp::Eq };
+    let mut temps: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut saw_cmp = false;
+    for stmt in &entry_bb.statements {
+        match &stmt.kind {
+            mir::StatementKind::Nop => {}
+            mir::StatementKind::StorageLive(l) if l.as_u32() > 2 => {
+                temps.remove(&l.as_u32());
+            }
+            mir::StatementKind::StorageDead(l) if l.as_u32() > 2 => {
+                temps.remove(&l.as_u32());
+            }
+            mir::StatementKind::Assign(assign) => {
+                let (dst, rv) = &**assign;
+                if !dst.projection.is_empty() {
+                    return Err(format!("{context}: unexpected projected assignment {dst:?}"));
+                }
+                let dst_id = dst.local.as_u32();
+                if dst_id == 0 {
+                    if saw_cmp {
+                        return Err(format!("{context}: multiple assignments to _0"));
+                    }
+                    let mir::Rvalue::BinaryOp(op, ops) = rv else {
+                        return Err(format!(
+                            "{context}: expected binary comparison into _0, got {rv:?}"
+                        ));
+                    };
+                    if *op != expected_op
+                        || deref_arg_source(&ops.0, &temps) != Some(1)
+                        || deref_arg_source(&ops.1, &temps) != Some(2)
+                    {
+                        return Err(format!(
+                            "{context}: unexpected comparison operands in primitive PartialEq MIR"
+                        ));
+                    }
+                    saw_cmp = true;
+                } else if dst_id > 2 {
+                    let mir::Rvalue::Use(opnd, _) = rv else {
+                        return Err(format!("{context}: unexpected temp rvalue {rv:?}"));
+                    };
+                    let Some(src_arg) = deref_arg_source(opnd, &temps) else {
+                        return Err(format!("{context}: unexpected temp source {opnd:?}"));
+                    };
+                    temps.insert(dst_id, src_arg);
+                } else {
+                    return Err(format!("{context}: unexpected assignment to argument _{dst_id}"));
+                }
+            }
+            other => {
+                return Err(format!("{context}: unexpected statement {other:?}"));
+            }
+        }
+    }
+    if !saw_cmp {
+        return Err(format!("{context}: missing comparison assignment to _0"));
+    }
+    let Some(term) = entry_bb.terminator.as_ref() else {
+        return Err(format!("{context}: missing terminator"));
+    };
+    if !matches!(term.kind, mir::TerminatorKind::Return) {
+        return Err(format!("{context}: expected Return terminator, got {:?}", term.kind));
+    }
+    Ok(())
+}
+
+/// Recognize and verify `<T as core::default::Default>::default` for primitive
+/// integers and `bool` strictly by diagnostic item `DefId` (`sym::Default` /
+/// `sym::default_fn`), sysroot `core` provenance, resolved impl, and
+/// `tcx.instance_mir`. User `impl Default` and non-primitive types fail closed.
+///
+/// `library/core/src/default.rs:104-181`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+///
+/// > #[rustc_diagnostic_item = "Default"]
+/// > pub const trait Default: Sized {
+/// >     #[rustc_diagnostic_item = "default_fn"]
+/// >     fn default() -> Self;
+/// > }
+/// > default_impl! { bool, false, "Returns the default value of `false`" }
+/// > default_impl! { usize, 0, "Returns the default value of `0`" }
+fn try_verify_sysroot_default_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Ok(None);
+    };
+    let Some(default_trait) = tcx.get_diagnostic_item(rustc_span::sym::Default) else {
+        return Ok(None);
+    };
+    let Some(default_fn) = tcx.get_diagnostic_item(rustc_span::sym::default_fn) else {
+        return Ok(None);
+    };
+    if default_trait.is_local()
+        || default_trait.krate != core_crate
+        || default_fn.is_local()
+        || default_fn.krate != core_crate
+    {
+        return Ok(None);
+    }
+    let is_default_method = def_id == default_fn
+        || tcx
+            .opt_associated_item(def_id)
+            .and_then(|item| item.trait_item_def_id())
+            == Some(default_fn);
+    if !is_default_method {
+        return Ok(None);
+    }
+    let context = "core::default::Default::default";
+    let inst = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        .map_err(|err| format!("{context}: failed to resolve Default impl: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable Default impl"))?;
+    let ty::InstanceKind::Item(impl_method_did) = inst.def else {
+        return Err(format!("{context}: unexpected non-item Default instance {:?}", inst.def));
+    };
+    if impl_method_did.is_local() || impl_method_did.krate != core_crate {
+        return Err(format!(
+            "{context}: non-core Default impl `{}` is unsupported",
+            tcx.def_path_str(impl_method_did)
+        ));
+    }
+    let impl_did = tcx
+        .impl_of_assoc(impl_method_did)
+        .ok_or_else(|| format!("{context}: resolved Default method lacks parent impl"))?;
+    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(default_fn)
+        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != default_trait
+    {
+        return Err(format!("{context}: resolved method does not implement core::default::Default"));
+    }
+    if tcx.intrinsic(impl_method_did).is_some()
+        || tcx.generics_of(impl_method_did).count() != 0
+        || !tcx.predicates_of(impl_method_did).predicates.is_empty()
+        || !inst.args.is_empty()
+    {
+        return Err(format!(
+            "{context}: generic or intrinsic Default impl `{}` is unsupported",
+            tcx.def_path_str(impl_method_did)
+        ));
+    }
+    codegen_attrs_for_def(tcx, impl_method_did, false)?;
+    let sig = tcx.fn_sig(impl_method_did).instantiate_identity().skip_binder();
+    if sig.abi() != ExternAbi::Rust || sig.c_variadic() || !sig.inputs().is_empty() {
+        return Err(format!("{context}: unexpected Default signature {sig:?}"));
+    }
+    let out_ty = ty(tcx, sig.output())?;
+    if !matches!(out_ty, ir::Ty::Int(_) | ir::Ty::Bool) {
+        return Err(format!("{context}: unsupported Default type {out_ty:?}"));
+    }
+    verify_sysroot_const_return_mir(tcx, typing_env, impl_method_did, 0, &out_ty, 0, context)?;
+    Ok(Some(ir::CoreCallOp::DefaultVal { ty: out_ty }))
+}
+
+/// Recognize and verify `<() as PartialEq>::{eq, ne}` and forwarding
+/// `<&int as PartialEq<&int>>::{eq, ne}` strictly by `LangItem::PartialEq`,
+/// diagnostic items `sym::cmp_partialeq_{eq,ne}`, sysroot `core` provenance,
+/// resolved impl(s), and `tcx.instance_mir`.
+///
+/// `library/core/src/cmp.rs:240-266,1872-1900,2117-2129`, `rust-lang/rust`
+/// `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`:
+///
+/// > impl const PartialEq for () {
+/// >     fn eq(&self, _other: &()) -> bool { true }
+/// >     fn ne(&self, _other: &()) -> bool { false }
+/// > }
+/// > impl<A: PointeeSized, B: PointeeSized> const PartialEq<&B> for &A
+/// > where A: [const] PartialEq<B> {
+/// >     fn eq(&self, other: &&B) -> bool { PartialEq::eq(*self, *other) }
+/// >     fn ne(&self, other: &&B) -> bool { PartialEq::ne(*self, *other) }
+/// > }
+fn try_verify_sysroot_partial_eq_call<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    def_id: DefId,
+    fn_args: ty::GenericArgsRef<'tcx>,
+) -> Result<Option<ir::CoreCallOp>> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Ok(None);
+    };
+    let Some(peq_trait) = tcx.lang_items().get(rustc_hir::LangItem::PartialEq) else {
+        return Ok(None);
+    };
+    let Some(peq_eq) = tcx.get_diagnostic_item(rustc_span::sym::cmp_partialeq_eq) else {
+        return Ok(None);
+    };
+    let Some(peq_ne) = tcx.get_diagnostic_item(rustc_span::sym::cmp_partialeq_ne) else {
+        return Ok(None);
+    };
+    if peq_trait.is_local()
+        || peq_trait.krate != core_crate
+        || peq_eq.is_local()
+        || peq_eq.krate != core_crate
+        || peq_ne.is_local()
+        || peq_ne.krate != core_crate
+    {
+        return Ok(None);
+    }
+    let trait_item_did = if def_id == peq_eq || def_id == peq_ne {
+        def_id
+    } else if let Some(tid) = tcx
+        .opt_associated_item(def_id)
+        .and_then(|item| item.trait_item_def_id())
+        && (tid == peq_eq || tid == peq_ne)
+    {
+        tid
+    } else {
+        return Ok(None);
+    };
+    let is_ne = trait_item_did == peq_ne;
+    // Preserve the existing structural `[T; N]` `ArrayEq` handler below.
+    if !is_ne
+        && def_id == peq_eq
+        && fn_args
+            .first()
+            .and_then(|a| a.as_type())
+            .is_some_and(|t| matches!(t.kind(), ty::Array(..)))
+    {
+        return Ok(None);
+    }
+    // Preserve the existing structural primitive/array `PartialEq::ne`
+    // handler below for every receiver other than `&A` and `()`.
+    if is_ne
+        && def_id == peq_ne
+        && fn_args
+            .first()
+            .and_then(|a| a.as_type())
+            .is_some_and(|t| !matches!(t.kind(), ty::Ref(..)) && !t.is_unit())
+    {
+        return Ok(None);
+    }
+    let method_name = if is_ne { "ne" } else { "eq" };
+    let context = if is_ne {
+        "core::cmp::PartialEq::ne"
+    } else {
+        "core::cmp::PartialEq::eq"
+    };
+    let inst = ty::Instance::try_resolve(tcx, typing_env, def_id, fn_args)
+        .map_err(|err| format!("{context}: failed to resolve PartialEq impl: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable PartialEq impl"))?;
+    let ty::InstanceKind::Item(impl_method_did) = inst.def else {
+        return Err(format!("{context}: unexpected non-item PartialEq instance {:?}", inst.def));
+    };
+    if impl_method_did.is_local() || impl_method_did.krate != core_crate {
+        return Err(format!(
+            "external call to non-core/non-alloc def `{}` is unsupported",
+            tcx.def_path_str(impl_method_did)
+        ));
+    }
+    let impl_did = tcx
+        .impl_of_assoc(impl_method_did)
+        .ok_or_else(|| format!("{context}: resolved PartialEq method lacks parent impl"))?;
+    if tcx.associated_item(impl_method_did).trait_item_def_id() != Some(trait_item_did)
+        || tcx.impl_trait_header(impl_did).trait_ref.skip_binder().def_id != peq_trait
+    {
+        return Err(format!("{context}: resolved method does not implement core::cmp::PartialEq"));
+    }
+    if tcx.intrinsic(impl_method_did).is_some() {
+        return Err(format!("{context}: unexpected intrinsic PartialEq impl"));
+    }
+    codegen_attrs_for_def(tcx, impl_method_did, false)?;
+    let bound_sig = tcx.fn_sig(impl_method_did).instantiate(tcx, inst.args);
+    let sig = tcx
+        .try_normalize_erasing_regions(typing_env, bound_sig)
+        .map_err(|_| format!("{context}: failed to normalize PartialEq signature"))?
+        .skip_binder();
+    if sig.abi() != ExternAbi::Rust
+        || sig.c_variadic()
+        || sig.inputs().len() != 2
+        || ty(tcx, sig.output())? != ir::Ty::Bool
+    {
+        return Err(format!("{context}: unexpected PartialEq signature {sig:?}"));
+    }
+    let in0 = ty(tcx, sig.inputs()[0])?;
+    let in1 = ty(tcx, sig.inputs()[1])?;
+    match (&in0, &in1) {
+        (
+            ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee: pt0,
+            },
+            ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee: pt1,
+            },
+        ) if **pt0 == ir::Ty::Unit && **pt1 == ir::Ty::Unit => {
+            if !inst.args.is_empty()
+                || tcx.generics_of(impl_method_did).count() != 0
+                || !tcx.predicates_of(impl_method_did).predicates.is_empty()
+            {
+                return Err(format!("{context}: unexpected generic unit PartialEq impl"));
+            }
+            let expected_bits = if is_ne { 0 } else { 1 };
+            verify_sysroot_const_return_mir(
+                tcx,
+                typing_env,
+                impl_method_did,
+                2,
+                &ir::Ty::Bool,
+                expected_bits,
+                context,
+            )?;
+            Ok(Some(ir::CoreCallOp::UnitPartialEq { is_ne }))
+        }
+        (
+            ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee: pt0,
+            },
+            ir::Ty::Ref {
+                mutability: ir::Mutability::Shared,
+                pointee: pt1,
+            },
+        ) => {
+            let (
+                ir::Ty::Ref {
+                    mutability: ir::Mutability::Shared,
+                    pointee: inner0,
+                },
+                ir::Ty::Ref {
+                    mutability: ir::Mutability::Shared,
+                    pointee: inner1,
+                },
+            ) = (&**pt0, &**pt1)
+            else {
+                return Err(format!(
+                    "unsupported PartialEq::{method_name} types ({pt0:?}, {pt1:?})"
+                ));
+            };
+            let (ir::Ty::Int(ity0), ir::Ty::Int(ity1)) = (&**inner0, &**inner1) else {
+                return Err(format!(
+                    "unsupported PartialEq::{method_name} types ({pt0:?}, {pt1:?})"
+                ));
+            };
+            if ity0 != ity1 {
+                return Err(format!(
+                    "unsupported PartialEq::{method_name} types ({pt0:?}, {pt1:?})"
+                ));
+            }
+            verify_sysroot_ref_forwarding_partial_eq_mir(
+                tcx,
+                typing_env,
+                impl_method_did,
+                inst.args,
+                peq_trait,
+                trait_item_did,
+                *ity0,
+                is_ne,
+                context,
+            )?;
+            Ok(Some(ir::CoreCallOp::RefIntPartialEq {
+                int_ty: *ity0,
+                is_ne,
+            }))
+        }
+        _ => Err(format!(
+            "unsupported PartialEq::{method_name} types ({in0:?}, {in1:?})"
+        )),
+    }
+}
+
+/// Verify that sysroot `core`'s forwarding `impl<A, B> PartialEq<&B> for &A`
+/// `instance_mir` forwards `(*_1, *_2)` directly to `expected_trait_method`
+/// and that the resolved inner `<int as PartialEq>::{eq, ne}` passes
+/// [`verify_sysroot_int_partial_eq_mir`].
+#[allow(clippy::too_many_arguments)]
+fn verify_sysroot_ref_forwarding_partial_eq_mir<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    impl_method_did: DefId,
+    impl_args: ty::GenericArgsRef<'tcx>,
+    peq_trait: DefId,
+    expected_trait_method: DefId,
+    ity: IntTy,
+    is_ne: bool,
+    context: &str,
+) -> Result<()> {
+    let Some(core_crate) = sysroot_core_crate(tcx) else {
+        return Err(format!("{context}: sysroot core unavailable"));
+    };
+    let body = tcx.instance_mir(ty::InstanceKind::Item(impl_method_did));
+    if body.arg_count != 2
+        || body.tainted_by_errors.is_some()
+        || body.coroutine.is_some()
+        || body.spread_arg.is_some()
+        || body.basic_blocks.len() != 2
+        || body.local_decls.len() < 3
+    {
+        return Err(format!("{context}: unexpected forwarding PartialEq MIR shape"));
+    }
+    let entry_bb = &body.basic_blocks[mir::START_BLOCK];
+    if entry_bb.is_cleanup {
+        return Err(format!("{context}: forwarding PartialEq entry block is cleanup"));
+    }
+    let mut temps: BTreeMap<u32, u32> = BTreeMap::new();
+    for stmt in &entry_bb.statements {
+        match &stmt.kind {
+            mir::StatementKind::Nop => {}
+            mir::StatementKind::StorageLive(l) | mir::StatementKind::StorageDead(l)
+                if l.as_u32() > 2 =>
+            {
+                temps.remove(&l.as_u32());
+            }
+            mir::StatementKind::Assign(assign) => {
+                let (dst, rv) = &**assign;
+                let dst_id = dst.local.as_u32();
+                if !dst.projection.is_empty() || dst_id <= 2 {
+                    return Err(format!("{context}: unexpected forwarding assignment {dst:?}"));
+                }
+                let mir::Rvalue::Use(opnd, _) = rv else {
+                    return Err(format!("{context}: unexpected forwarding temp rvalue {rv:?}"));
+                };
+                let Some(src_arg) = deref_arg_source(opnd, &temps) else {
+                    return Err(format!("{context}: unexpected forwarding temp source {opnd:?}"));
+                };
+                temps.insert(dst_id, src_arg);
+            }
+            other => {
+                return Err(format!("{context}: unexpected forwarding statement {other:?}"));
+            }
+        }
+    }
+    let Some(term) = entry_bb.terminator.as_ref() else {
+        return Err(format!("{context}: missing forwarding terminator"));
+    };
+    let mir::TerminatorKind::Call {
+        func,
+        args,
+        destination,
+        target: Some(ret_bb_idx),
+        unwind,
+        call_source,
+        ..
+    } = &term.kind
+    else {
+        return Err(format!(
+            "{context}: expected forwarding Call terminator, got {:?}",
+            term.kind
+        ));
+    };
+    check_call_source(*call_source)?;
+    if matches!(unwind, mir::UnwindAction::Cleanup(_)) {
+        return Err(format!("{context}: unexpected cleanup unwind in forwarding PartialEq"));
+    }
+    if !destination.projection.is_empty() || destination.local != mir::RETURN_PLACE {
+        return Err(format!("{context}: forwarding Call destination is not _0"));
+    }
+    if args.len() != 2
+        || deref_arg_source(&args[0].node, &temps) != Some(1)
+        || deref_arg_source(&args[1].node, &temps) != Some(2)
+    {
+        return Err(format!("{context}: forwarding Call arguments do not match (*_1, *_2)"));
+    }
+    let mir::Operand::Constant(const_op) = func else {
+        return Err(format!("{context}: indirect call in forwarding PartialEq"));
+    };
+    let ty::FnDef(inner_fn_did, inner_poly_args) = *const_op.const_.ty().kind() else {
+        return Err(format!("{context}: non-FnDef call in forwarding PartialEq"));
+    };
+    if inner_fn_did != expected_trait_method {
+        return Err(format!(
+            "{context}: forwarding PartialEq calls unexpected def `{}`",
+            tcx.def_path_str(inner_fn_did)
+        ));
+    }
+    let ret_bb = &body.basic_blocks[*ret_bb_idx];
+    if *ret_bb_idx == mir::START_BLOCK || ret_bb.is_cleanup {
+        return Err(format!("{context}: unexpected forwarding return block"));
+    }
+    for stmt in &ret_bb.statements {
+        if !is_sysroot_pure_noop_stmt(&stmt.kind) {
+            return Err(format!(
+                "{context}: unexpected statement {:?} in forwarding return block",
+                stmt.kind
+            ));
+        }
+    }
+    if !matches!(
+        ret_bb.terminator.as_ref().map(|t| &t.kind),
+        Some(mir::TerminatorKind::Return)
+    ) {
+        return Err(format!("{context}: forwarding return block does not Return"));
+    }
+    // Instantiate and resolve the forwarded `<int as PartialEq>::{eq, ne}`.
+    let inner_args = tcx
+        .try_normalize_erasing_regions(
+            typing_env,
+            ty::EarlyBinder::bind(inner_poly_args).instantiate(tcx, impl_args),
+        )
+        .map_err(|_| format!("{context}: failed to normalize inner PartialEq args"))?;
+    let inner_inst = ty::Instance::try_resolve(tcx, typing_env, inner_fn_did, inner_args)
+        .map_err(|err| format!("{context}: failed to resolve inner PartialEq: {err:?}"))?
+        .ok_or_else(|| format!("{context}: unresolvable inner PartialEq"))?;
+    let ty::InstanceKind::Item(inner_method_did) = inner_inst.def else {
+        return Err(format!("{context}: unexpected non-item inner PartialEq instance"));
+    };
+    if inner_method_did.is_local() || inner_method_did.krate != core_crate {
+        return Err(format!(
+            "{context}: inner PartialEq impl `{}` is outside sysroot core",
+            tcx.def_path_str(inner_method_did)
+        ));
+    }
+    let inner_impl_did = tcx
+        .impl_of_assoc(inner_method_did)
+        .ok_or_else(|| format!("{context}: inner PartialEq lacks parent impl"))?;
+    if tcx.associated_item(inner_method_did).trait_item_def_id() != Some(expected_trait_method)
+        || tcx.impl_trait_header(inner_impl_did).trait_ref.skip_binder().def_id != peq_trait
+        || tcx.intrinsic(inner_method_did).is_some()
+        || tcx.generics_of(inner_method_did).count() != 0
+        || !tcx.predicates_of(inner_method_did).predicates.is_empty()
+        || !inner_inst.args.is_empty()
+    {
+        return Err(format!("{context}: unexpected inner PartialEq impl shape"));
+    }
+    codegen_attrs_for_def(tcx, inner_method_did, false)?;
+    verify_sysroot_int_partial_eq_mir(tcx, inner_method_did, ity, is_ne, context)
+}
+
 /// `<Vec<T, A> as Index<I>>` is generic over every `I: SliceIndex<[T]>`
 /// (`impl<T, I: SliceIndex<[T]>, A: Allocator> Index<I> for Vec<T, A>`), but
 /// `CoreCallOp::VecIndex`/`VecIndexMut` model only `I = usize`, which returns
@@ -3339,13 +4047,16 @@ fn check_alloc_global_arg<'tcx>(
 /// the provided `PartialEq::ne` on crate-local types
 /// ([`default_partial_eq_ne`], [`RawTerminator::LocalCallNe`], Profile v2),
 /// the closed [`ir::CoreCallOp`] table (Profile v2), and audited `core::num`
-/// sysroot calls ([`verify_sysroot_num_call`], Profile v1). A sysroot `core`
-/// callee in the `CoreCallOp` table always lowers to `CoreCall`. `Drop` is
-/// admitted only for types without drop glue (Profile v2). Indirect calls,
-/// other generic or external callees, unwinds, assembly, and other
-/// terminators stay refused at capture time. `TerminatorKind::Call` runs
-/// [`check_call_source`] first so `CallSource::Use` fails closed even for
-/// diverging calls.
+/// sysroot calls ([`verify_sysroot_num_call`], both profiles). A sysroot
+/// `core` callee in the `CoreCallOp` table always lowers to `CoreCall`.
+/// `Drop` is admitted in Profile v2 for unprojected locals and `*r`
+/// dereferences (`r: &mut Vec<T>` or `&mut Box<P>`) whose drop glue contains
+/// only `Vec` and `Box` (`Global` allocator) and no `Drop` impls,
+/// `ManuallyDrop`, or `Option` with drop glue ([`check_drop_glue_tree`]).
+/// Indirect calls, other generic or external callees, unwinds, assembly, and
+/// other terminators stay refused at capture time. `TerminatorKind::Call`
+/// runs [`check_call_source`] first so `CallSource::Use` fails closed even
+/// for diverging calls.
 ///
 /// Profile v2-only `Assert`s, `Drop`, the provided `ne`, and all `CoreCall`s
 /// (both returning ops and diverging `PanicAbort`) select Profile v2;
@@ -3497,9 +4208,9 @@ fn terminator<'tcx>(
                 // `mod core` nor a local crate built with `--crate-name core`
                 // reaches this branch. The closed Profile v2 `CoreCallOp`
                 // table takes precedence;
-                // remaining `core::num` arithmetic goes through the Profile v1
-                // sysroot path, where `verify_sysroot_num_call` re-checks the
-                // callee's `instance_mir` shape.
+                // remaining `core::num` arithmetic goes through the shared
+                // sysroot path (both profiles), where `verify_sysroot_num_call`
+                // re-checks the callee's `instance_mir` shape.
                 match core_call_op(tcx, typing_env, callee_did, generic_args) {
                     Ok(op) => {
                         let unwind = unwind_action(*unwind, "call")?;
@@ -3574,23 +4285,43 @@ fn terminator<'tcx>(
                 return Err("async drop terminators are unsupported".into());
             }
             let unwind_ir = unwind_action(*unwind, "drop")?;
-            // If `needs_drop` "returns `false`, then `ty` definitely has no
-            // destructor (i.e., no drop glue)", so the terminator only
-            // continues to `target`. Refuse every type that may have drop
-            // glue, including custom `Drop` impls, and cross-check that drop
-            // glue resolution for the concrete type is the empty
-            // `DropGlue(_, None)` shim.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
+            // After drop elaboration, "`Drop` terminators are a complete nop
+            // for types that have no drop glue. For other types, `Drop`
+            // terminators behave exactly like a call to
+            // `core::mem::drop_glue` with a reference to the given place."
+            // Elaboration has already resolved drop flags: a place that is not
+            // maybe-initialized becomes `DropStyle::Dead` (the `Drop` is
+            // replaced by a `Goto`), and a maybe-uninitialized one is guarded
+            // by an explicit boolean flag local and `SwitchInt`.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L744-L746
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_mir_transform/src/elaborate_drops.rs#L187-L192
             let dropped_ty = dropped.ty(local_decls, tcx).ty;
-            if dropped_ty.has_non_region_param()
-                || dropped_ty.needs_drop(tcx, typing_env)
-                || !matches!(
-                    ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,
-                    ty::InstanceKind::DropGlue(_, None)
-                )
-            {
+            if dropped_ty.has_non_region_param() {
+                return Err(format!("Drop of generic type {dropped_ty:?} is unsupported"));
+            }
+            // If `needs_drop` "returns `false`, then `ty` definitely has no
+            // destructor (i.e., no drop glue)". Cross-check that drop glue
+            // resolution for such a type is the empty `DropGlue(_, None)` shim.
+            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L1288-L1290
+            let needs_drop = dropped_ty.needs_drop(tcx, typing_env);
+            if needs_drop {
+                check_drop_glue_tree(tcx, typing_env, dropped_ty)?;
+            } else if !matches!(
+                ty::Instance::resolve_drop_glue(tcx, dropped_ty).def,
+                ty::InstanceKind::DropGlue(_, None)
+            ) {
                 return Err(format!(
-                    "Drop of {dropped_ty:?}, which may have drop glue, is unsupported"
+                    "Drop of {dropped_ty:?}: `needs_drop` is false but drop glue is not empty"
+                ));
+            }
+            // The model decides whether to run drop glue from the type
+            // (`Trusted.MirSemantics.tyNeedsDropV2`, mirrored by
+            // `ir::Ty::needs_drop_v2`), so it must agree with `rustc`.
+            let model_ty = ty(tcx, dropped_ty)?;
+            if model_ty.needs_drop_v2() != needs_drop {
+                return Err(format!(
+                    "Drop of {dropped_ty:?}: rustc `needs_drop` is {needs_drop}, but the \
+                     model's drop-glue predicate disagrees"
                 ));
             }
             RawTerminator::Resolved(ir::Terminator::Drop {
@@ -3601,6 +4332,92 @@ fn terminator<'tcx>(
         }
         other => return Err(format!("unsupported terminator: {other:?}")),
     })
+}
+
+/// Refuse a dropped type `t` (with drop glue) whose glue the model does not
+/// run exactly. The destructor of a type "consists of: 1. If `T: Drop`,
+/// calling `<T as core::ops::Drop>::drop` 2. Recursively running the
+/// destructor of all of its fields", so this walks every type the glue
+/// reaches:
+///
+/// - `Vec<T>` and `Box<P>` (with the `Global` allocator) are the only `Drop`
+///   impls the model runs (`Trusted.MirSemantics.dropVecV2` and `dropBoxV2`);
+///   their elements or pointee are walked in turn.
+/// - Any other ADT with a `Drop` impl (`has_dtor`), and `ManuallyDrop`, are
+///   refused.
+/// - `Option<T>` whose payload has drop glue is refused: dropping it first
+///   reads the discriminant of a payload enum, which the model does not
+///   represent.
+/// - Tuples, arrays, slices, and crate-local structs are walked field by
+///   field. References, raw pointers, and scalars end the walk because their
+///   glue is empty. Every other type is refused.
+///
+/// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/destructors.md?plain=1#L7-L15
+fn check_drop_glue_tree<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    typing_env: TypingEnv<'tcx>,
+    t: ty::Ty<'tcx>,
+) -> Result<()> {
+    match *t.kind() {
+        ty::Bool
+        | ty::Char
+        | ty::Int(_)
+        | ty::Uint(_)
+        | ty::Never
+        | ty::Ref(..)
+        | ty::RawPtr(..) => Ok(()),
+        ty::Tuple(fields) => {
+            for field in fields {
+                check_drop_glue_tree(tcx, typing_env, field)?;
+            }
+            Ok(())
+        }
+        ty::Array(elem, _) | ty::Slice(elem) => check_drop_glue_tree(tcx, typing_env, elem),
+        ty::Adt(adt, args) => {
+            if adt.is_manually_drop() {
+                return Err(format!(
+                    "Drop of a type containing ManuallyDrop ({t:?}) is unsupported"
+                ));
+            }
+            let model = ty(tcx, t)?;
+            match model {
+                ir::Ty::Vec { .. } | ir::Ty::Box { .. } => {
+                    let Some(inner) = args.first().and_then(|arg| arg.as_type()) else {
+                        return Err(format!("unsupported owned handle type in drop glue: {t:?}"));
+                    };
+                    check_drop_glue_tree(tcx, typing_env, inner)
+                }
+                ir::Ty::Option { .. } => {
+                    let Some(payload) = args.first().and_then(|arg| arg.as_type()) else {
+                        return Err(format!("unsupported Option type in drop glue: {t:?}"));
+                    };
+                    if payload.needs_drop(tcx, typing_env) {
+                        return Err(format!(
+                            "Drop of an Option whose payload has drop glue ({t:?}) is unsupported"
+                        ));
+                    }
+                    Ok(())
+                }
+                _ => {
+                    if adt.has_dtor(tcx) {
+                        return Err(format!(
+                            "Drop of a type with a Drop impl ({t:?}) is unsupported"
+                        ));
+                    }
+                    for field in adt.all_fields() {
+                        let field_ty = tcx
+                            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+                            .map_err(|err| {
+                                format!("unnormalizable field of {t:?} in drop glue: {err:?}")
+                            })?;
+                        check_drop_glue_tree(tcx, typing_env, field_ty)?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+        _ => Err(format!("unsupported type in drop glue: {t:?}")),
+    }
 }
 
 /// Resolve a trait method call that dispatches to a crate-local impl item,

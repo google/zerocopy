@@ -3106,7 +3106,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
   | aggregateArray _ _
   | repeat_ _ _ _ | useRetag _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
   | unsupported | aggregateOption _ _ _ | aggregateRange _ _ _
-  | aggregateStruct _ _ => cases h
+  | aggregateStruct _ _ | aggregateOrdering _ => cases h
   | cast ck a castTy =>
     cases ck with
     | ptrToPtr | intToPtr | unsize | unsupported | boxAsRef => cases h

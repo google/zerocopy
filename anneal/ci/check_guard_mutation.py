@@ -199,6 +199,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "Trusted/MirSemantics/AllocContracts": (
         "Trusted/MirSemantics/AllocContracts",
         "Trusted/MirSemantics/Step",
+        "Trusted/MirSemantics/Boundary",
     ),
     "Trusted/MirSemantics/Step": (
         "Trusted/MirSemantics/Step",
@@ -6000,7 +6001,8 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     # ------------------------------------------------------------------
-    # Profile v2 heap allocation (`Vec`/`Box`) guards (16 guards)
+    # Profile v2 heap allocation (`Vec`/`Box`), unit aggregate, sysroot call,
+    # and core call guards (27 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="alloc_vec_valid_unsupported_elem",
@@ -6353,6 +6355,518 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         fixture_module="AllocRefutations",
         theorem_name="refute_step_box_as_ref_pointee_mismatch",
         sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_aggregate_unit_empty_fields",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 .aggregateTuple into .unit rejects non-empty field lists"
+        ),
+        anchor=(
+            "  | .aggregateTuple fields =>\n"
+            "    match dstTy with\n"
+            "    | .unit =>\n"
+            "      if fields.isEmpty then"
+        ),
+        replacement=(
+            "  | .aggregateTuple fields =>\n"
+            "    match dstTy with\n"
+            "    | .unit =>\n"
+            "      if true then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_aggregate_unit_empty_fields",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_sysroot_call_target_admitted",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalTerminatorV2 .sysrootCall enforces callTargetAdmitted "
+            "(rejecting cleanup unwinds and move/dst aliasing)"
+        ),
+        anchor=(
+            "  | .sysrootCall op args dst (some target) unwind =>\n"
+            "    if !callTargetAdmitted body bb (sysrootNumBody op) args dst\n"
+            "        (some target) unwind then"
+        ),
+        replacement=(
+            "  | .sysrootCall op args dst (some target) unwind =>\n"
+            "    if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_sysroot_call_target_admitted",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_option_nested_ref_rejected",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description="isOptionPayloadSupportedV2 rejects nested &&T payloads",
+        anchor="  | .ref _ (.ref _ _) => false",
+        replacement="  | .ref _ (.ref _ _) => true",
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_option_nested_ref_rejected",
+    ),
+    MirSemanticsGuard(
+        guard_id="boundary_v2_rejects_nested_ref_signature",
+        target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
+        target_module="Trusted/MirSemantics/Boundary",
+        description="BodyStaticAdmittedV2 rejects bodies with &&int in signatures",
+        anchor="    !bodyHasNestedRefSignatureV2 body &&",
+        replacement="    true &&",
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_boundary_v2_rejects_nested_ref_signature",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_ref_valid_shared_int_ref_mut_only_shared",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="refValidInMem admits &(&int) only at .shared mutability",
+        anchor=(
+            "  | .ref .shared (.int w s), .ptr p =>\n"
+            "    if !Mutability.beq reqMut .shared then"
+        ),
+        replacement=(
+            "  | .ref .shared (.int w s), .ptr p =>\n"
+            "    if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_ref_valid_nested_inner_ref",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="refValidInMem validates the inner &int behind a &&int",
+        anchor=(
+            "            | .ok (some (.ptr innerP)) =>\n"
+            "              sharedIntRefValidInMem m w s innerP"
+        ),
+        replacement=(
+            "            | .ok (some (.ptr _)) =>\n"
+            "              .ok ()"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_bytes_v2_ref_valid_nested_inner_ref",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_place_deref_nested_ref_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="readPlaceV2 re-validates a loaded inner &int on deref",
+        anchor=(
+            "                    | .ref _ _, some v =>\n"
+            "                      if !refsValidInMem mem pt v then\n"
+            "                        .error .undefined"
+        ),
+        replacement=(
+            "                    | .ref _ _, some v =>\n"
+            "                      if false then\n"
+            "                        .error .undefined"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_place_deref_nested_ref_valid",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_aggregate_ordering_tag_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description="evalRvalueV2 .aggregateOrdering rejects invalid tags",
+        anchor=(
+            "  | .aggregateOrdering tagBits =>\n"
+            "    if !MirTy.beq dstTy .ordering then\n"
+            "      .error .unsupported\n"
+            "    else\n"
+            "      match orderingOfTagBits tagBits with\n"
+            "      | some ord => .ok (.ordering ord, locals, mem)\n"
+            "      | none => .error .unsupported"
+        ),
+        replacement=(
+            "  | .aggregateOrdering tagBits =>\n"
+            "    if !MirTy.beq dstTy .ordering then\n"
+            "      .error .unsupported\n"
+            "    else\n"
+            "      match orderingOfTagBits tagBits with\n"
+            "      | some ord => .ok (.ordering ord, locals, mem)\n"
+            "      | none => .ok (.ordering .equal, locals, mem)"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_aggregate_ordering_tag_valid",
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_default_val_dst_type",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description="CoreCallOp.defaultVal checks destination type matches op type",
+        anchor=(
+            "  | .defaultVal (.int w s), [] =>\n"
+            "    if !MirTy.beq dstTy (.int w s) then\n"
+            "      .error .unsupported"
+        ),
+        replacement=(
+            "  | .defaultVal (.int w s), [] =>\n"
+            "    if false then\n"
+            "      .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_default_val_dst_type",
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_ref_int_partial_eq_second_arg",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description="CoreCallOp.refIntPartialEq validates and reads the second &&int arg",
+        anchor=(
+            "      match loadRefIntV2 m w s p1, loadRefIntV2 m w s p2 with\n"
+            "      | .error k, _ => .error k\n"
+            "      | _, .error k => .error k"
+        ),
+        replacement=(
+            "      match loadRefIntV2 m w s p1, loadRefIntV2 m w s p1 with\n"
+            "      | .error k, _ => .error k\n"
+            "      | _, .error k => .error k"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_ref_int_partial_eq_second_arg",
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_unit_partial_eq_validates_refs",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description="CoreCallOp.unitPartialEq validates both &() references",
+        anchor=(
+            "      match refValidInMem m m1 .unit (.ptr p1),\n"
+            "          refValidInMem m m2 .unit (.ptr p2) with"
+        ),
+        replacement=(
+            "      match (.ok () : Except FaultKind Unit),\n"
+            "          refValidInMem m m2 .unit (.ptr p2) with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_unit_partial_eq_validates_refs",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_call_nested_ref_signature",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "bodyCallAdmittedV2 refuses intra-crate calls to callees with "
+            "&&int in their signature"
+        ),
+        anchor=(
+            "    bodyFakeAddressOfValidV2 callee &&\n"
+            "    !bodyHasNestedRefSignatureV2 callee"
+        ),
+        replacement=(
+            "    bodyFakeAddressOfValidV2 callee &&\n"
+            "    true"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_call_nested_ref_signature",
+        needs_wf_helper=False,
+    ),
+    # ------------------------------------------------------------------
+    # Profile v2 drop glue (18 guards)
+    # ------------------------------------------------------------------
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_vec_retire",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropVecV2 frees a Vec buffer with nonzero element size and capacity"
+        ),
+        anchor=(
+            "      if Nat.beq lay.size 0 || Nat.beq cap.toNat 0 then\n"
+            "        .ok m1"
+        ),
+        replacement=(
+            "      if true then\n"
+            "        .ok m1"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_vec_retire",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_box_retire",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropBoxV2 frees a non-zero-sized Box allocation"
+        ),
+        anchor=(
+            "      if Nat.beq (count * lay.size) 0 then\n"
+            "        .ok m1"
+        ),
+        replacement=(
+            "      if true then\n"
+            "        .ok m1"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_box_retire",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_vec_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropVecV2 validates the Vec handle before freeing its buffer"
+        ),
+        anchor="  match vecValidInMem m true ⟨elem, ptr, cap, len⟩, layoutOfTyV2 elem with",
+        replacement="  match (Except.ok () : Except FaultKind Unit), layoutOfTyV2 elem with",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_vec_valid",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_box_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropBoxV2 validates the Box handle before freeing its allocation"
+        ),
+        anchor="  match boxValidInMem m true ⟨pointee, ptr, optLen⟩, layoutOfTyV2 elemTy with",
+        replacement="  match (Except.ok () : Except FaultKind Unit), layoutOfTyV2 elemTy with",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_box_valid",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_fields",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropGlueFieldsV2 drops every remaining field in order"
+        ),
+        anchor="      | .ok m1 => dropGlueFieldsV2 m1 ts vs",
+        replacement="      | .ok m1 => .ok m1",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_fields",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_array_elems",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropGlueV2 drops every element of an array with drop glue"
+        ),
+        anchor="        dropValsV2 (fun m' v' => dropGlueV2 m' elem v') m vs",
+        replacement="        dropValsV2 (fun m' _ => .ok m') m vs",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_array_elems",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_option_refused",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropGlueV2 refuses an Option whose payload has drop glue"
+        ),
+        anchor="    | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m",
+        replacement="    | ty, _ => if tyNeedsDropV2 ty && false then .error .unsupported else .ok m",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_option_refused",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_runs_glue_immediate",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop of an immediate local with drop glue runs dropGlueV2"
+        ),
+        anchor=(
+            "            if !tyNeedsDropV2 ty then\n"
+            "              .ok mem\n"
+            "            else\n"
+            "              match optVal with"
+        ),
+        replacement=(
+            "            if true then\n"
+            "              .ok mem\n"
+            "            else\n"
+            "              match optVal with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_runs_glue_immediate",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deinit_immediate",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop deinitializes an immediate local"
+        ),
+        anchor="            match setElem? frame.locals place.localId (liveUninitSlot ty) with",
+        replacement="            match setElem? frame.locals place.localId (.immediate optVal) with",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deinit_immediate",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_uninit_immediate",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop of an uninitialized immediate local with drop glue faults"
+        ),
+        anchor=(
+            "              | none => .error .unsupported\n"
+            "              | some v => dropGlueV2 mem ty v"
+        ),
+        replacement=(
+            "              | none => .ok mem\n"
+            "              | some v => dropGlueV2 mem ty v"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_uninit_immediate",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_runs_glue_indirect",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop of an in-memory local with drop glue runs dropGlueV2"
+        ),
+        anchor=(
+            "            if !tyNeedsDropV2 ty then\n"
+            "              .ok mem\n"
+            "            else\n"
+            "              match loadIndirectV2 mem ty mplace with"
+        ),
+        replacement=(
+            "            if true then\n"
+            "              .ok mem\n"
+            "            else\n"
+            "              match loadIndirectV2 mem ty mplace with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_runs_glue_indirect",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deinit_indirect",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop deinitializes an in-memory local"
+        ),
+        anchor="            match deinitIndirectV2 mem1 ty mplace with",
+        replacement="            match (Except.ok mem1 : Except FaultKind MemoryState) with",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deinit_indirect",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_uninit_indirect",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop of an uninitialized in-memory local with drop glue faults"
+        ),
+        anchor=(
+            "              | .ok none => .error .unsupported\n"
+            "              | .ok (some v) => dropGlueV2 mem ty v"
+        ),
+        replacement=(
+            "              | .ok none => .ok mem\n"
+            "              | .ok (some v) => dropGlueV2 mem ty v"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_uninit_indirect",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deref_runs_glue",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop through a mutable reference runs dropGlueV2"
+        ),
+        anchor="            match dropGlueV2 mem pt v with",
+        replacement="            match (Except.ok mem : Except FaultKind MemoryState) with",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deref_runs_glue",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deref_deinit",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop through a mutable reference deinitializes the pointee"
+        ),
+        anchor=(
+            "              match deinitIndirectV2 mem1 pt\n"
+            "                  ⟨aid, selfPtr.offsetBytes.toNat⟩ with"
+        ),
+        replacement=(
+            "              match deinitIndirectV2 mem1 .unit\n"
+            "                  ⟨aid, selfPtr.offsetBytes.toNat⟩ with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deref_deinit",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deref_non_handle",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop through a reference to a non-Vec, non-Box pointee faults"
+        ),
+        anchor=(
+            "            | _ => .error .unsupported\n"
+            "          match handleRes, selfPtr.allocId with"
+        ),
+        replacement=(
+            "            | _ => .ok .unit\n"
+            "          match handleRes, selfPtr.allocId with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deref_non_handle",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deref_dead",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop through a dead reference local faults with .undefined"
+        ),
+        anchor=(
+            "          | .dead | .partialTuple _ => .error .undefined\n"
+            "          | .immediate optVal => .ok optVal\n"
+            "          | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace"
+        ),
+        replacement=(
+            "          | .dead | .partialTuple _ => .error .unsupported\n"
+            "          | .immediate optVal => .ok optVal\n"
+            "          | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deref_dead",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_drop_deref_box",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "Drop through a mutable reference to a Box runs its drop glue"
+        ),
+        anchor="              | .ok b => .ok (.boxPtr b.ptr b.len)",
+        replacement="              | .ok _ => .error .unsupported",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_deref_box",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(

@@ -471,6 +471,9 @@ fn rvalue_at(value: &Rvalue, indent: usize) -> String {
                 ty_at(inner_ty, indent)
             )
         }
+        Rvalue::AggregateOrdering { tag_bits } => {
+            format!("(Trusted.MirAst.Rvalue.aggregateOrdering {tag_bits})")
+        }
     }
 }
 
@@ -623,6 +626,17 @@ fn core_call_op(op: &CoreCallOp, indent: usize) -> String {
         }
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(inner, indent))
+        }
+        CoreCallOp::DefaultVal { ty } => {
+            format!("(Trusted.MirAst.CoreCallOp.defaultVal {})", ty_at(ty, indent))
+        }
+        CoreCallOp::RefIntPartialEq { int_ty, is_ne } => format!(
+            "(Trusted.MirAst.CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.{} {} {is_ne})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::UnitPartialEq { is_ne } => {
+            format!("(Trusted.MirAst.CoreCallOp.unitPartialEq {is_ne})")
         }
         CoreCallOp::UsizeUncheckedSub => "Trusted.MirAst.CoreCallOp.usizeUncheckedSub".into(),
         CoreCallOp::IntToLeBytes { int_ty } => format!(

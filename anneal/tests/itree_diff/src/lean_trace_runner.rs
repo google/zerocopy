@@ -2160,8 +2160,8 @@ def rvalueHasDeref : Rvalue → Bool
   | .binaryOp _ l r => operandHasDeref l || operandHasDeref r
   | .discriminant p | .ref _ p | .addressOf _ p | .fakeAddressOf p => placeHasDeref p
   | .aggregateTuple ops | .aggregateArray _ ops => ops.any operandHasDeref
-
   | .aggregateStruct _ ops => ops.any operandHasDeref
+  | .aggregateOrdering _ => false
   | .unsupported => false
 
 def operandReadyInFrame (bodyLocals : List MirTy) (locals : List LocalSlot)
@@ -2238,7 +2238,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
               | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
               | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _
-              | .partialEqNe _ =>
+              | .partialEqNe _ | .refIntPartialEq _ _ _ | .unitPartialEq _ =>
                 "pointer or memory access undefined: Trusted.MirSemantics.FaultKind.undefined"
               | .numIsMultipleOf _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
               | .numCheckedSub _ _ | .numSaturatingAdd _ _ | .numWrappingShl _ _
@@ -2246,7 +2246,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingAdd _ _ | .numOverflowingSub _ _
               | .cmpMin _ _ | .cmpMax _ _ | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
-              | .panicAbort | .vecNew _ =>
+              | .panicAbort | .vecNew _
+              | .defaultVal _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
             | .error _ =>
               "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"

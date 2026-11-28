@@ -22,6 +22,14 @@ struct DetailRule {
     hint: &'static str,
 }
 
+/// The hint for every `Drop` refusal: an unsupported type in drop glue, or a
+/// `Drop` terminator whose glue the model does not run.
+const DROP_GLUE_HINT: &str = "Profile v2 runs the drop glue of `Vec` and `Box` and walks tuples, arrays, \
+                              and crate-local structs field by field; it refuses other `Drop` \
+                              impls, `ManuallyDrop`, generic types, and the other cases listed in \
+                              `docs/alpha.md`. Keep such values out of verified functions or \
+                              narrow scope with `--select <fn>`.";
+
 const CARGO_RULES: &[DetailRule] = &[
     DetailRule {
         needle: "cannot inspect Cargo manifest",
@@ -131,12 +139,8 @@ const UNSUPPORTED_CAPTURE_RULES: &[DetailRule] = &[
                provided `PartialEq::ne`, and a closed set of `core` functions. Inline other \
                helpers or verify a leaf function via `--select <fn>`.",
     },
-    DetailRule {
-        needle: "may have drop glue, is unsupported",
-        hint: "Profile v2 supports `Drop` terminators only for types without drop glue. Keep \
-               verified functions limited to types without destructors or narrow scope with \
-               `--select <fn>`.",
-    },
+    DetailRule { needle: "in drop glue: ", hint: DROP_GLUE_HINT },
+    DetailRule { needle: "terminator: Drop of ", hint: DROP_GLUE_HINT },
     DetailRule {
         needle: "place projections are unsupported",
         hint: "A call's return value must be written to an unprojected local; storing it \
@@ -745,9 +749,10 @@ mod tests {
 
         for (reason, needle) in [
             (
-                "bb0 terminator: Drop of String, which may have drop glue, is unsupported",
-                "only for types without drop glue",
+                "bb0 terminator: Drop of a type with a Drop impl (Guard) is unsupported",
+                "other `Drop` impls",
             ),
+            ("bb0 terminator: unsupported type in drop glue: f32", "of `Vec` and `Box`"),
             ("place projections are unsupported: (*_1)", "temporary local"),
             ("enum payloads are unsupported: E", "Profiles v1 and v2"),
             ("CallSource::Use call terminators are unsupported: x", "every MIR profile"),

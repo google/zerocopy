@@ -785,7 +785,7 @@ noncomputable def rvalueMentionsLocalV2 (lid : LocalId) : Rvalue → Bool
   | .aggregateRange _ startOp endOp =>
     operandMentionsLocalV2 lid startOp || operandMentionsLocalV2 lid endOp
   | .aggregateOption _ _ (some op) => operandMentionsLocalV2 lid op
-  | .aggregateOption _ _ none => false
+  | .aggregateOption _ _ none | .aggregateOrdering _ => false
   | .aggregateTuple ops | .aggregateArray _ ops | .aggregateStruct _ ops =>
     operandListMentionsLocalV2 lid ops
   | .unsupported => false
@@ -950,6 +950,14 @@ must pass raw pointers whose provenance permits the accesses the body makes,
 which receipts record as an assumption. -/
 noncomputable def bodyMixesRefsAndRawPtrsV2 (body : Body) : Bool :=
   tyListHasRefV2 body.locals && bodyHasRawPtrLocalV2 body
+
+/-- Return `true` when the return place (`_0`) or any parameter local
+(`_1..=argumentCount`) of `body` is or contains a two-level `&&int` reference.
+`BodyStaticAdmittedV2` and `bodyCallAdmittedV2` reject such signatures so
+`&&int` exists only as an intra-body temporary local for `<&T as PartialEq>`,
+keeping 1-level entry and return reference checks complete. -/
+noncomputable def bodyHasNestedRefSignatureV2 (body : Body) : Bool :=
+  tyListHasNestedSharedIntRefV2 (body.locals.take (body.argumentCount + 1))
 
 end Trusted.MirSemantics
 

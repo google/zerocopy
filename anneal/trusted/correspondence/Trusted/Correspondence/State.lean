@@ -836,7 +836,7 @@ noncomputable def toMiriRvalue (types : List MirTy) :
   | .aggregateTuple _
   | .aggregateArray _ _ | .repeat_ _ _ _
   | .aggregateRangeTo _ _ | .aggregateRangeFrom _ _
-  | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateStruct _ _
+  | .aggregateRange _ _ _ | .aggregateOption _ _ _ | .aggregateStruct _ _ | .aggregateOrdering _
   | .unsupported =>
     .CopyForDeref ⟨0, Array.empty⟩
 

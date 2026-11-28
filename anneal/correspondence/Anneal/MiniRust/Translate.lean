@@ -855,7 +855,8 @@ theorem rvalueAdmitted_of_exact (bodyLocals : List MirTy) (dstTy : MirTy)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateOption _ _ _ | unsupported | aggregateStruct _ _ =>
+  | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
+  | aggregateOrdering _ =>
     cases h
 
 /-- Every exact-admitted statement is forward-admitted. -/
@@ -1571,7 +1572,7 @@ theorem translateRvalue_variantWF (bodyLocals : List MirTy) (dstTy : MirTy)
           | some srcTy => cases srcTy <;> exact hw
         dsimp only [translateRvalue]
         cases castTy <;> exact heInt
-  | discriminant _ | aggregateStruct _ _ => rfl
+  | discriminant _ | aggregateStruct _ _ | aggregateOrdering _ => rfl
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _

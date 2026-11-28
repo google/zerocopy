@@ -82,6 +82,18 @@ const DROP_PROOF: &str = include_str!("fixtures/profile_v2_structs_index_drop/Dr
 const CALLNE_LIB: &str = include_str!("fixtures/profile_v2_callne_shard/lib.rs");
 const CALLNE_SPEC: &str = include_str!("fixtures/profile_v2_callne_shard/Spec.lean");
 const CALLNE_PROOF: &str = include_str!("fixtures/profile_v2_callne_shard/Proof.lean");
+const UNIT_AGG_LIB: &str = include_str!("fixtures/profile_v2_unit_aggregate/lib.rs");
+const UNIT_AGG_SPEC: &str = include_str!("fixtures/profile_v2_unit_aggregate/Spec.lean");
+const UNIT_AGG_PROOF: &str = include_str!("fixtures/profile_v2_unit_aggregate/Proof.lean");
+const SYSROOT_ARITH_LIB: &str = include_str!("fixtures/profile_v2_sysroot_arith/lib.rs");
+const SYSROOT_ARITH_SPEC: &str = include_str!("fixtures/profile_v2_sysroot_arith/Spec.lean");
+const SYSROOT_ARITH_PROOF: &str = include_str!("fixtures/profile_v2_sysroot_arith/Proof.lean");
+const EQ_ORDERING_LIB: &str = include_str!("fixtures/profile_v2_eq_ordering/lib.rs");
+const EQ_ORDERING_SPEC: &str = include_str!("fixtures/profile_v2_eq_ordering/Spec.lean");
+const EQ_ORDERING_PROOF: &str = include_str!("fixtures/profile_v2_eq_ordering/Proof.lean");
+const DROP_GLUE_LIB: &str = include_str!("fixtures/profile_v2_drop_glue/lib.rs");
+const DROP_GLUE_SPEC: &str = include_str!("fixtures/profile_v2_drop_glue/Spec.lean");
+const DROP_GLUE_PROOF: &str = include_str!("fixtures/profile_v2_drop_glue/Proof.lean");
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
     "byte_slice.rs",
@@ -3630,4 +3642,264 @@ fn verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound() {
     .unwrap();
     run_request(dir.path(), "alloc-mixed-raw-ptr-rejected", &request)
         .expect_capture_refused(MIXED_REFS_AND_RAW_PTRS);
+}
+
+/// Verifies heap-owning `Drop` glue: `vec_build_and_drop` allocates a `Vec<u8>`
+/// buffer with `with_capacity(1)`, pushes into it, and drops it, so it returns
+/// `1` with the caller's memory unchanged (the dropped buffer is freed and no
+/// longer caller-visible). Negative cases reject a spec claiming the buffer
+/// stays live after the drop, and capture refuses dropping an `Option<Vec<u8>>`
+/// (payload enums with drop glue are not modeled).
+#[test]
+fn verifies_profile_v2_vec_drop_glue_and_rejects_live_buffer() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), DROP_GLUE_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), DROP_GLUE_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), DROP_GLUE_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "drop_glue_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "drop-glue-ok", &request);
+    ok.expect_ok("crate_verified");
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-drop-glue-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let body = &capture_json["program"]["bodies"][0];
+    assert_eq!(body["identity"], "rust-path-v1::vec_build_and_drop", "{capture_json}");
+    assert!(
+        body["blocks"].as_array().unwrap().iter().any(|block| {
+            block["terminator"]["kind"] == "drop"
+                && block["terminator"]["place"] == json!({"local": 1, "projection": []})
+        }),
+        "{capture_json}"
+    );
+
+    // Negative 1: claim the heap buffer is still live and caller-visible after
+    // the drop.
+    let live_buffer = DROP_GLUE_SPEC.replace(
+        "q.callerMem⟩)",
+        "⟨q.callerMem.allocations ++ [⟨(entryMemoryWithCaller q.callerMem).nextAllocId, \
+         0, .mut, [.init 9 none], true⟩]⟩⟩)",
+    );
+    assert_ne!(live_buffer, DROP_GLUE_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), live_buffer).unwrap();
+    run_request(dir.path(), "drop-glue-live-buffer", &request).expect_proof_failed();
+    fs::write(lean_dir.join("Spec.lean"), DROP_GLUE_SPEC).unwrap();
+
+    // Negative 2: dropping an `Option<Vec<u8>>` is refused in capture.
+    fs::write(
+        rust_dir.join("lib.rs"),
+        "pub fn drop_option() -> usize {\n    let _o: Option<Vec<u8>> = None;\n    0\n}\n",
+    )
+    .unwrap();
+    run_request(dir.path(), "drop-glue-option-refused", &request)
+        .expect_capture_refused("Option");
+}
+
+/// Verifies `Rvalue::Aggregate(AggregateKind::Tuple, [])` (the ZST unit value
+/// `()`) across direct return, `&mut ()` deref store (zero-byte encoding), and
+/// compound tuple `(u32, ())` construction under `CrateTheoremV2`
+/// (`["propext"]`, zero taint), and confirms a contradictory postcondition is
+/// rejected.
+#[test]
+fn verifies_profile_v2_unit_aggregate() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), UNIT_AGG_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), UNIT_AGG_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), UNIT_AGG_PROOF).unwrap();
+
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": rust_dir.to_str().unwrap(),
+            "crate_root": "lib.rs",
+            "crate_name": "unit_agg_demo",
+            "panic": "abort",
+            "edition": "2021",
+            "target": "x86_64-unknown-linux-gnu",
+            "cfg": [],
+            "source_files": ["lib.rs"]
+        },
+        "scope": {"kind": "crate"},
+        "proof": {
+            "source_root": lean_dir.to_str().unwrap(),
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+            ]
+        }
+    });
+
+    let ok = run_request(dir.path(), "unit-agg-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-unit-agg-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-unit-agg-ok/capture/Captured.lean")).unwrap();
+    assert!(
+        captured_lean.contains("(Trusted.MirAst.Rvalue.aggregateTuple [])"),
+        "{captured_lean}"
+    );
+
+    // Negative: strengthen `make_unit`'s postcondition to require a `bool`
+    // return instead of `()` and confirm fail-closed proof rejection.
+    let bad_spec = UNIT_AGG_SPEC.replacen(
+        "TerminalOut.returned ⟨.unit, q.callerMem⟩",
+        "TerminalOut.returned ⟨.bool true, q.callerMem⟩",
+        1,
+    );
+    assert_ne!(bad_spec, UNIT_AGG_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "unit-agg-wrong-ret", &request).expect_proof_failed();
+}
+
+/// Verifies Profile v2 `TerminatorKind.sysrootCall` for
+/// `wrapping_{add,sub,mul}` and `unchecked_add` over borrowed `&u64`
+/// arguments under `CrateTheoremV2` (`["propext"]`, zero taint), and confirms
+/// that weakening `ref_unchecked_add`'s no-overflow precondition fails closed.
+#[test]
+fn verifies_profile_v2_sysroot_arith() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), SYSROOT_ARITH_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), SYSROOT_ARITH_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), SYSROOT_ARITH_PROOF).unwrap();
+
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": rust_dir.to_str().unwrap(),
+            "crate_root": "lib.rs",
+            "crate_name": "sysroot_arith_demo",
+            "panic": "abort",
+            "edition": "2021",
+            "target": "x86_64-unknown-linux-gnu",
+            "cfg": [],
+            "source_files": ["lib.rs"]
+        },
+        "scope": {"kind": "crate"},
+        "proof": {
+            "source_root": lean_dir.to_str().unwrap(),
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+            ]
+        }
+    });
+
+    let ok = run_request(dir.path(), "sysroot-arith-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-sysroot-arith-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let captured_lean = fs::read_to_string(
+        dir.path().join("artifacts-sysroot-arith-ok/capture/Captured.lean"),
+    )
+    .unwrap();
+    for needle in [
+        "Trusted.MirAst.TerminatorKind.sysrootCall",
+        "Trusted.MirAst.SysrootNumKind.wrappingAdd",
+        "Trusted.MirAst.SysrootNumKind.wrappingSub",
+        "Trusted.MirAst.SysrootNumKind.wrappingMul",
+        "Trusted.MirAst.SysrootNumKind.uncheckedAdd",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle} in:\n{captured_lean}");
+    }
+
+    // Negative: weaken `uncheckedAddSafety` to omit `< 2 ^ 64` and confirm
+    // fail-closed proof rejection.
+    let bad_spec = SYSROOT_ARITH_SPEC.replace("sv1.bits.toNat + sv2.bits.toNat < 2 ^ 64", "True");
+    assert_ne!(bad_spec, SYSROOT_ARITH_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "sysroot-arith-missing-bound", &request).expect_proof_failed();
+}
+
+/// Verifies `Default::default` (`u32`, `bool`), `<&u32 as PartialEq>::{eq,ne}`,
+/// `<() as PartialEq>::{eq,ne}`, and `core::cmp::Ordering` aggregates under
+/// `CrateTheoremV2` (`["propext"]`, zero taint), and confirms that mutating
+/// the `cmp_u8` postcondition fails closed at audit.
+#[test]
+fn verifies_profile_v2_default_partial_eq_and_ordering() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), EQ_ORDERING_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), EQ_ORDERING_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), EQ_ORDERING_PROOF).unwrap();
+
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": rust_dir.to_str().unwrap(),
+            "crate_root": "lib.rs",
+            "crate_name": "default_eq_ordering_demo",
+            "panic": "abort",
+            "edition": "2021",
+            "target": "x86_64-unknown-linux-gnu",
+            "cfg": [],
+            "source_files": ["lib.rs"]
+        },
+        "scope": {"kind": "crate"},
+        "proof": {
+            "source_root": lean_dir.to_str().unwrap(),
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+            ]
+        }
+    });
+
+    let ok = run_request(dir.path(), "default-eq-ordering-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-default-eq-ordering-ok/capture/Captured.lean"))
+            .unwrap();
+    for needle in [
+        "CoreCallOp.defaultVal",
+        "CoreCallOp.refIntPartialEq",
+        "CoreCallOp.unitPartialEq",
+        "Rvalue.aggregateOrdering",
+    ] {
+        assert!(captured_lean.contains(needle), "missing {needle:?} in:\n{captured_lean}");
+    }
+
+    // Negative: swap `.less` and `.greater` in `cmpU8Post`; proof must fail.
+    let bad_spec = EQ_ORDERING_SPEC.replace("then .less", "then .greater");
+    assert_ne!(bad_spec, EQ_ORDERING_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "default-eq-ordering-wrong-ordering", &request).expect_proof_failed();
 }

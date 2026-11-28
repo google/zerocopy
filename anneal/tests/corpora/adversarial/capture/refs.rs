@@ -9,8 +9,9 @@
 // === case: nested_ref_rejected ===
 //@ fail(capture): "outside the Profile v2 type fragment"
 
-/// Nested reference parameter.
-pub fn nested_ref_passthrough(r: &&usize, x: usize) -> usize {
+/// Nested reference parameter. Profile v2 admits only shared-to-shared
+/// `&&int`, so a unique outer reference stays refused.
+pub fn nested_ref_passthrough(r: &mut &usize, x: usize) -> usize {
     let _ = **r;
     x
 }
