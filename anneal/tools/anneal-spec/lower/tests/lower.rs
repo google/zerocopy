@@ -3515,6 +3515,92 @@ fn matches_macro_is_checked_strictly() {
 }
 
 #[test]
+fn next_multiple_of_lowers_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // `n` when `d` divides it, and otherwise `n + (d - n % d)`, each operand
+    // evaluated once.
+    has(
+        &lean(
+            "requires(d != 0u8 && a <= 200u8 && d <= 56u8), ensures(|r| r == a.next_multiple_of(d))",
+            "fn f(a: u8, d: u8) -> u8",
+        ),
+        "((specInt out.ret) = ((fun («n» «d» : Int) => if Trusted.MirSemantics.intTmod «n» «d» = \
+         (0 : Int) then «n» else «n» + («d» - Trusted.MirSemantics.intTmod «n» «d»)) \
+         (specInt (specArg q 0)) (specInt (specArg q 1))))",
+    );
+    for clause in [
+        // A constant divisor allows the receiver up to the last multiple
+        // that fits.
+        "requires(a <= 250u8), ensures(|r| r == a.next_multiple_of(10))",
+        "requires(a <= 248u8), ensures(|r| r == a.next_multiple_of(8))",
+        "ensures(|r| r == 7u8.next_multiple_of(4))",
+        "ensures(|r| r == 255u8.next_multiple_of(5))",
+        "ensures(|r| r == 0u8.next_multiple_of(255))",
+        // A bounded divisor allows the receiver up to `MAX + 1` less it.
+        "requires(d != 0u8 && a <= 200u8 && d <= 56u8), ensures(|r| r == a.next_multiple_of(d))",
+        "requires(d > 0u8 && d < 11u8), ensures(|r| r == 7u8.next_multiple_of(d))",
+        "requires(a <= 100u8), ensures(|r| r == match d { k @ 1..=16 => a.next_multiple_of(k), _ => 0u8 })",
+        "requires(a <= 100u8 && d != 0u8 && d <= 8u8), ensures(|r| math(r) == math(a.next_multiple_of(d)) + 1)",
+    ] {
+        lean(clause, "fn f(a: u8, d: u8) -> u8");
+    }
+    let wide = "fn f(v: u128, w: u128) -> u128";
+    lean(
+        "requires(w <= 340282366920938463463374607431768211400u128), \
+         ensures(|r| r == w.next_multiple_of(50))",
+        wide,
+    );
+    // The largest result may be `u128::MAX` itself, even when the bounds
+    // sum past it.
+    lean("requires(v <= 1u128 && w != 0u128 && w <= u128::MAX), ensures(|r| r == v.next_multiple_of(w))", wide);
+    // Near `u128::MAX`, the bound arithmetic must not wrap.
+    for clause in [
+        "requires(v <= 340282366920938463463374607431768211449u128), \
+         ensures(|r| r == v.next_multiple_of(8))",
+        "requires(w != 0u128 && w <= 2u128), ensures(|r| r == u128::MAX.next_multiple_of(w))",
+    ] {
+        expect_error(&wrap(clause, wide), "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW");
+    }
+}
+
+#[test]
+fn next_multiple_of_is_checked_strictly() {
+    let sig = "fn f(a: u8, d: u8, i: i8, w: u16) -> u8";
+    for (clause, code) in [
+        // The divisor must be nonzero.
+        ("requires(a <= 10u8 && d <= 4u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+        ("ensures(|r| r == a.next_multiple_of(0))", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+        // The result must fit.
+        ("requires(a <= 251u8), ensures(|r| r == a.next_multiple_of(10))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("requires(a <= 249u8), ensures(|r| r == a.next_multiple_of(8))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("ensures(|r| r == 255u8.next_multiple_of(2))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("ensures(|r| r == a.next_multiple_of(1))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        (
+            "requires(d != 0u8 && a <= 200u8 && d <= 57u8), ensures(|r| r == a.next_multiple_of(d))",
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+        ),
+        ("requires(d != 0u8 && d <= 4u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        ("requires(d != 0u8 && a <= 10u8), ensures(|r| r == a.next_multiple_of(d))", "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW"),
+        // Rust defines it on unsigned types, with one operand type.
+        ("requires(i <= 10i8), ensures(|r| r == 0u8 && i.next_multiple_of(2) == 2i8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == a.next_multiple_of(w))", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == a.next_multiple_of(300))", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("ensures(|r| r == a.next_multiple_of())", "E_ANNEAL_SPEC_ARITY"),
+        ("ensures(|r| r == a.next_multiple_of(2, 3))", "E_ANNEAL_SPEC_ARITY"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("requires(a <= 251u8), ensures(|r| r == a.next_multiple_of(10))", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
+    assert!(r.contains("the result of `next_multiple_of` may overflow `u8`"), "{r}");
+}
+
+#[test]
 fn match_range_patterns_lower_exactly() {
     let lean = |clause: &str, sig: &str| {
         lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean

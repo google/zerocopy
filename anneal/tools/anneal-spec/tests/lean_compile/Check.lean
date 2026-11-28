@@ -524,6 +524,22 @@ example : pure_odd_small 2 = 0 := by unfold pure_odd_small; decide
 example : pure_odd_small 0 = 0 := by unfold pure_odd_small; decide
 example : pure_odd_small 11 = 0 := by unfold pure_odd_small; decide
 
+-- `next_multiple_of` is the least multiple of its divisor at or above `self`.
+example : pure_round8 0 = 0 := by unfold pure_round8; decide
+example : pure_round8 1 = 8 := by unfold pure_round8; decide
+example : pure_round8 8 = 8 := by unfold pure_round8; decide
+example : pure_round8 9 = 16 := by unfold pure_round8; decide
+example : pure_round8 247 = 248 := by unfold pure_round8; decide
+example : pure_round8 248 = 248 := by unfold pure_round8; decide
+example : pure_round8 249 = 0 := by unfold pure_round8; decide
+example : pure_round_to 16 8 = 16 := by unfold pure_round_to; decide
+example : pure_round_to 23 8 = 24 := by unfold pure_round_to; decide
+example : pure_round_to 0 7 = 0 := by unfold pure_round_to; decide
+example : pure_round_to 999 1000 = 1000 := by unfold pure_round_to; decide
+example : pure_round_to 1000 1000 = 1000 := by unfold pure_round_to; decide
+example : pure_round_to 1001 1 = 0 := by unfold pure_round_to; decide
+example : pure_round_to 5 0 = 0 := by unfold pure_round_to; decide
+
 -- Byte literals are the `u8`s of their bytes.
 example : pure_hex_val 48 = 0 := by unfold pure_hex_val; decide
 example : pure_hex_val 57 = 9 := by unfold pure_hex_val; decide
@@ -597,8 +613,10 @@ example : ¬ pure_wshr_is (-32768) 31 1 := by unfold pure_wshr_is; decide
 -- `+ (if n <= 1000 { n.next_power_of_two() } else { 0 })`
 -- `+ (match n { j @ 1..=9 => j, _ => 0 })`
 -- `+ (match n { g if g > 4 => 1, _ => 0 })`
--- `+ (if matches!(n, 1..=9) { 1 } else { 0 }) + match n { 0..=9 => 1, _ => 2 }`.
-example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886174 := rfl
+-- `+ (if matches!(n, 1..=9) { 1 } else { 0 })`
+-- `+ (if n <= 100 { n.next_multiple_of(8) } else { 0 })`
+-- `+ match n { 0..=9 => 1, _ => 2 }`.
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886182 := rfl
 example : fn7_max_steps { args := [u8Val 3, u8Val 250, u32Val 4294967295] } =
     9399436600 := rfl
 example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 0] } = 63 := rfl

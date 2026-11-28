@@ -2268,6 +2268,40 @@ impl<'a> Env<'a> {
         .help(format!("guard it, e.g. `x <= {limit} ==> x.{name}() == ...`")))
     }
 
+    /// Rejects `n.name(d)` (`n` and `d` lowered to `terms`, of unsigned type
+    /// `t`), the least multiple of nonzero `d` at or above `n`, unless it
+    /// fits in `t` for every `n` and `d` that constants or `facts` allow: `n`
+    /// must be bounded, and the largest result is `ceil(n / d) * d` for a
+    /// constant `d` and at most `n + d - 1` for a bounded one.
+    fn require_multiple_room(
+        &self,
+        name: &str,
+        recv: &Expr,
+        arg: &Expr,
+        terms: (&str, &str),
+        t: IntTy,
+        facts: &[String],
+    ) -> Result<(), Diagnostic> {
+        let bound = |e: &Expr, term: &str| {
+            self.const_value(e).map(|v| v.mag).or_else(|| known_bound(facts, term))
+        };
+        let largest = bound(recv, terms.0).and_then(|n| match self.const_value(arg) {
+            Some(d) if d.mag != 0 => n.div_ceil(d.mag).checked_mul(d.mag),
+            _ => n.checked_add(bound(arg, terms.1)?.checked_sub(1)?),
+        });
+        if largest.is_some_and(|m| m <= t.range().1) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+            recv.span,
+            format!("the result of `{name}` may overflow `{}`", t.rust_name()),
+        )
+        .help(format!(
+            "bound the operands so that the result fits, e.g. `x <= 100 ==> x.{name}(8) == ...`"
+        )))
+    }
+
     /// Lowers `arg`, the `u32` amount of method `name`, which as in Rust may
     /// be an untyped literal.
     fn u32_amount(
@@ -2466,6 +2500,29 @@ impl<'a> Env<'a> {
                     &["«n»", "«d»"],
                     INT,
                     &format!("{INT_TDIV} («n» + «d» - 1) «d»"),
+                    &[a, b],
+                );
+                Ok(Low::Int(term, ty(t)))
+            }
+            // As in Rust's `core`, the least multiple of positive `d` at or
+            // above `n` is `n` when `d` divides it and otherwise
+            // `n + (d - n % d)`. Rust panics, or wraps in release builds, when
+            // that overflows, so both operands must be bounded.
+            "next_multiple_of" => {
+                arity(1)?;
+                let (a, b, t) =
+                    self.int_pair(name, &[recv.clone(), args[0].clone()], span, facts)?;
+                unsigned(t)?;
+                self.require_nonzero_divisor(name, &args[0], &b, facts)?;
+                self.require_multiple_room(name, recv, &args[0], (&a, &b), t, facts)?;
+                let zero = int_lit(IntLit::new(false, 0));
+                let term = apply_fun(
+                    &["«n»", "«d»"],
+                    INT,
+                    &format!(
+                        "if {INT_TMOD} «n» «d» = {zero} then «n» else \
+                         «n» + («d» - {INT_TMOD} «n» «d»)"
+                    ),
                     &[a, b],
                 );
                 Ok(Low::Int(term, ty(t)))
@@ -2773,7 +2830,8 @@ impl<'a> Env<'a> {
                  `cast_signed`, `cast_unsigned`, `unbounded_shl`, `unbounded_shr`, \
                  `midpoint`, `swap_bytes`, `reverse_bits`, `count_ones`, `count_zeros`, \
                  `leading_zeros`, `trailing_zeros`, `leading_ones`, `trailing_ones`, `ilog2`, \
-                 `next_power_of_two`, the `u8` methods `is_ascii`, `is_ascii_alphabetic` and the \
+                 `next_power_of_two`, `next_multiple_of`, the `u8` methods `is_ascii`, \
+                 `is_ascii_alphabetic` and the \
                  other ASCII classes, `to_ascii_uppercase`, and `to_ascii_lowercase`, \
                  `wrapping_div`, `wrapping_rem`, `wrapping_div_euclid`, \
                  `wrapping_rem_euclid`, `div_euclid`, `rem_euclid`, `abs_diff`, the mixed-signedness \

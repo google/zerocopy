@@ -559,3 +559,14 @@ fn max_steps_match_guards_must_be_decidable() {
     lower_one(&spec("match n { k if k > 10 => k, _ => 1 }")).unwrap();
     expect_error(&spec("match n { _ if small(n) => 2, _ => 1 }"), "E_ANNEAL_UNDECIDABLE_SPEC_IF");
 }
+
+#[test]
+fn max_steps_counts_a_bounded_next_multiple_of() {
+    let sig = "fn f(n: u64)";
+    lower_one(&wrap("max_steps = if n <= 1000 { n.next_multiple_of(64) } else { 1 }", sig))
+        .unwrap();
+    expect_error(
+        &wrap("max_steps = n.next_multiple_of(64)", sig),
+        "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+    );
+}

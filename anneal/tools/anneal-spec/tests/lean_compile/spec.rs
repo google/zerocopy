@@ -853,6 +853,17 @@ anneal::external_spec! {
         if matches!(a, x @ 1..=9 if (x & 1) == 1) { 1 } else { 0 }
     }
 
+    // `next_multiple_of`, with a constant and with a bounded divisor.
+    #[anneal::pure]
+    fn round8(a: u8) -> u8 {
+        if a <= 248 { a.next_multiple_of(8) } else { 0 }
+    }
+
+    #[anneal::pure]
+    fn round_to(a: u16, d: u16) -> u16 {
+        if d != 0 && a <= 1000 && d <= 1000 { a.next_multiple_of(d) } else { 0 }
+    }
+
     #[anneal::pure]
     fn npot_u64(a: u64) -> u64 {
         match a {
@@ -893,6 +904,7 @@ anneal::external_spec! {
                 + (match n { j @ 1..=9 => j, _ => 0 })
                 + (match n { g if g > 4 => 1, _ => 0 })
                 + (if matches!(n, 1..=9) { 1 } else { 0 })
+                + (if n <= 100 { n.next_multiple_of(8) } else { 0 })
                 + match n { 0..=9 => 1, _ => 2 }
         },
         ensures(|r| r == saturating_sub(n, 1u32)),

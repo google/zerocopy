@@ -278,6 +278,17 @@ guarded, as a divisor is, by a fact that bounds it: a comparison that puts it
 at most, or below, a constant, such as `x <= 128` or `x < 129` for `u8`,
 either way round and possibly negated.
 
+`a.next_multiple_of(d)`, on unsigned `a` and `d` of one type, is the least
+multiple of `d` at or above `a`, as in Rust's `core`: `a` when `d` divides it,
+and otherwise `a + (d - a % d)`, through `intTmod`, with each operand
+evaluated once. As for `/`, `d` must be a nonzero constant or guarded nonzero.
+The result overflows when it exceeds `T::MAX`, where Rust panics in debug
+builds and wraps in release builds, so it must also be known to fit: `a` must
+be a constant or bounded, as for `next_power_of_two`, and the largest result
+is then `ceil(a / d) * d` for a constant `d`, or at most `a + d - 1` for a `d`
+that is bounded too. For example, `a <= 250 ==> a.next_multiple_of(10) == ..`
+passes for a `u8`, but `a <= 251` does not.
+
 On `u8`, the ASCII classes `is_ascii`, `is_ascii_alphabetic`,
 `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_alphanumeric`,
 `is_ascii_digit`, `is_ascii_hexdigit`, `is_ascii_punctuation`,
@@ -442,7 +453,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_AMBIGUOUS_SPEC_ARITH` | `+ - * / %` or unary `-` on a machine integer outside `math`, a shift by an amount that is not a constant, or `clamp` with bounds that are not constants |
 | `E_ANNEAL_UNGUARDED_SPEC_DIV` | `/` or `%` whose divisor may be zero |
 | `E_ANNEAL_UNGUARDED_SPEC_LOG` | `ilog2` whose receiver may not be positive |
-| `E_ANNEAL_UNGUARDED_SPEC_OVERFLOW` | `next_power_of_two` whose result may overflow |
+| `E_ANNEAL_UNGUARDED_SPEC_OVERFLOW` | `next_power_of_two` or `next_multiple_of` whose result may overflow |
 | `E_ANNEAL_EAGER_CLAUSE_JOIN` | `&` or `\|` between `bool`s |
 | `E_ANNEAL_AMBIGUOUS_NEGATION` | `!a == b` and `!a != b` |
 | `E_ANNEAL_CHAINED_COMPARISON` | `a < b < c` |
