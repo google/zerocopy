@@ -544,3 +544,18 @@ fn max_steps_matches_byte_literal_patterns() {
     let want = "((97 : Nat) ≤ «match» ∧ «match» ≤ (122 : Nat))";
     assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
 }
+
+#[test]
+fn max_steps_match_guards_must_be_decidable() {
+    let small = "#[anneal::pure] fn small(x: u32) -> bool { x < 10u32 }";
+    let spec = |steps: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(max_steps = {steps})]
+                fn f(n: u32);
+            }}"
+        )
+    };
+    lower_one(&spec("match n { k if k > 10 => k, _ => 1 }")).unwrap();
+    expect_error(&spec("match n { _ if small(n) => 2, _ => 1 }"), "E_ANNEAL_UNDECIDABLE_SPEC_IF");
+}

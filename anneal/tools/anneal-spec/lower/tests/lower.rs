@@ -1039,7 +1039,7 @@ fn match_patterns_are_checked_strictly() {
     let sig = "fn f(a: u8, b: bool) -> u8";
     for (clause, code) in [
         (
-            "ensures(|r| match a { x if x > 1u8 => true, _ => false })",
+            "ensures(|r| match a { x @ (1 if b) => true, _ => false })",
             "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
         ),
         ("ensures(|r| match a { (x, y) => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
@@ -1085,10 +1085,10 @@ fn match_patterns_are_checked_strictly() {
         expect_error(&wrap(clause, sig), code);
     }
     let r = expect_error(
-        &wrap("ensures(|r| match a { x if x > 1u8 => true, _ => false })", sig),
+        &wrap("ensures(|r| match a { x @ (1 if b) => true, _ => false })", sig),
         "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
     );
-    assert!(r.contains("`match` guards are not supported"), "{r}");
+    assert!(r.contains("a guard must follow the whole pattern of its arm"), "{r}");
     let r = expect_error(
         &wrap("ensures(|r| match a { 0 => r == 0u8, _ => true } && b)", sig),
         "E_ANNEAL_SPEC_SYNTAX",
@@ -2945,7 +2945,7 @@ fn match_at_bindings_are_checked_strictly() {
         ),
         ("ensures(|r| r == match a { n @ 1..5 => n, _ => 0u8 })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         (
-            "ensures(|r| r == match a { n @ 1 if c => n, _ => 0u8 })",
+            "ensures(|r| r == match a { n @ (1 if c) => n, _ => 0u8 })",
             "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
         ),
         ("ensures(|r| r == match a { n @ => n, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
@@ -3191,6 +3191,197 @@ fn byte_literals_are_u8_literals() {
 }
 
 #[test]
+fn match_guards_lower_exactly() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // An arm is taken when its pattern matches and then its guard holds, with
+    // the arm's binding in scope for both.
+    has(
+        &lean(
+            "ensures(|r| r == match a { n @ 1..=9 if n != 5u8 => n, _ => 0u8 })",
+            "fn f(a: u8) -> u8",
+        ),
+        "(if (((1 : Int) ≤ «match» ∧ «match» ≤ (9 : Int)) ∧ (let «n» : Int := «match»; («n» ≠ \
+         (5 : Int)))) then (let «n» : Int := «match»; «n») else (0 : Int))",
+    );
+    // The guard and the body each bind the name only if they use it.
+    has(
+        &lean("ensures(|r| r == match a { m if m > 3u8 => 1u8, _ => 0u8 })", "fn f(a: u8) -> u8"),
+        "(if (let «m» : Int := «match»; («m» > (3 : Int))) then (1 : Int) else (0 : Int))",
+    );
+    has(
+        &lean(
+            "ensures(|r| r == match a { m if b > 3u8 => m, _ => 0u8 })",
+            "fn f(a: u8, b: u8) -> u8",
+        ),
+        "(if ((specInt (specArg q 1)) > (3 : Int)) then (let «m» : Int := «match»; «m») else",
+    );
+    // A guarded catch-all tests only its guard.
+    has(
+        &lean(
+            "ensures(|r| r == match a { _ if b > 3u8 => 1u8, _ => 0u8 })",
+            "fn f(a: u8, b: u8) -> u8",
+        ),
+        "(if ((specInt (specArg q 1)) > (3 : Int)) then (1 : Int) else (0 : Int))",
+    );
+    // `bool` arms join as implications over the guarded condition.
+    has(
+        &lean(
+            "ensures(|r| match a { 0 if b => r == 0u8, _ => true })",
+            "fn f(a: u8, b: bool) -> u8",
+        ),
+        "((((«match» = (0 : Int)) ∧ (specBool (specArg q 1) = true)) → ((specInt out.ret) = \
+         (0 : Int))) ∧ (¬ ((«match» = (0 : Int)) ∧ (specBool (specArg q 1) = true)) → True))",
+    );
+    // In `max_steps`, a guard may test the arm's step-count binding.
+    has(
+        &lean("max_steps = match n { k if k > 10 => k, _ => 1 }", "fn f(n: u32)"),
+        "(if (let «k» : Nat := «match»; ",
+    );
+}
+
+#[test]
+fn match_guards_carry_facts_soundly() {
+    let sig = "fn f(n: u8, d: u8, i: i8, c: bool) -> u8";
+    let ok = |clause: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}"));
+    };
+    for clause in [
+        // The body sees what the guard proves.
+        "ensures(|r| match d { x if x != 0u8 => math(r) == math(n / x), _ => r == 0u8 })",
+        "ensures(|r| math(r) == match i { m if m > 0i8 => math(m.ilog2()), _ => 0 })",
+        // The guard sees what the pattern proves.
+        "ensures(|r| match d { x @ 1..=255 if math(n) / math(x) > 2 => r == 1u8, _ => r == 0u8 })",
+        // The later arms see what a guarded catch-all's failure proves.
+        "ensures(|r| match d { _ if d == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+        // A guarded pattern still counts as unmatched for the later arms, so
+        // they may repeat it.
+        "ensures(|r| r == match n { 0 if c => 1u8, 0 => 2u8, _ => 3u8 })",
+        // The binding, or an enclosing one, may appear in the guard alone.
+        "ensures(|r| r == match n { m if m > 3u8 => 1u8, _ => 0u8 })",
+        "ensures(|r| { let k: u8 = 3; r == match n { m if m > k => 1u8, _ => 0u8 } })",
+    ] {
+        ok(clause);
+    }
+    for (clause, code) in [
+        // A failed guard does not rule out its pattern.
+        (
+            "ensures(|r| match d { 0 if c => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        (
+            "ensures(|r| math(r) == match i { i8::MIN..=0 if c => 0, _ => math(i.ilog2()) })",
+            "E_ANNEAL_UNGUARDED_SPEC_LOG",
+        ),
+        (
+            "ensures(|r| r == match n { 129..=u8::MAX if c => 0u8, _ => n.next_power_of_two() })",
+            "E_ANNEAL_UNGUARDED_SPEC_OVERFLOW",
+        ),
+        // A failed guard's facts about the arm's binding do not leave the arm.
+        (
+            "ensures(|r| match d { x if x == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // The guard does not see the body's facts, nor a pattern that does not
+        // prove them.
+        (
+            "ensures(|r| match d { x @ 0..=255 if math(n) / math(x) > 2 => r == 1u8, _ => r == 0u8 })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // A guard that fails on a pattern that does not match every value
+        // proves nothing.
+        (
+            "ensures(|r| match n { 1 if d == 0u8 => r == 0u8, _ => math(r) == math(n / d) })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // Nor do they reach a later arm's own binding of the same name.
+        (
+            "ensures(|r| match d { x if x == 0u8 => r == 0u8, _ => { let x: u8 = 0; \
+             math(r) == math(n / x) } })",
+            "E_ANNEAL_UNGUARDED_SPEC_DIV",
+        ),
+        // The binding is scoped to its arm.
+        ("ensures(|r| r == match n { m if m > 3u8 => m, _ => m })", "E_ANNEAL_SPEC_UNKNOWN_IDENT"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+}
+
+#[test]
+fn match_guards_are_checked_strictly() {
+    let sig = "fn f(a: u8, b: u8, c: bool) -> u8";
+    for (clause, code) in [
+        // A match is exhaustive without its guarded arms.
+        (
+            "ensures(|r| r == match c { true if b > 1u8 => 1u8, false => 0u8 })",
+            "E_ANNEAL_NON_EXHAUSTIVE_MATCH",
+        ),
+        ("ensures(|r| r == match a { _ if c => 1u8 })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+        ("ensures(|r| r == match a { n if n > 3u8 => n })", "E_ANNEAL_NON_EXHAUSTIVE_MATCH"),
+        // Guarded arms are still checked for reachability.
+        ("ensures(|r| r == match a { _ => 0u8, 0 if c => 1u8 })", "E_ANNEAL_UNREACHABLE_MATCH_ARM"),
+        (
+            "ensures(|r| r == match a { 0 => 1u8, 0 if c => 2u8, _ => 0u8 })",
+            "E_ANNEAL_UNREACHABLE_MATCH_ARM",
+        ),
+        // A guard is a `bool`, and one that chooses a value must be decidable.
+        ("ensures(|r| r == match a { 0 if b => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("ensures(|r| r == match a { 0 if => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
+        ("ensures(|r| r == match a { if c => 1u8, _ => 0u8 })", "E_ANNEAL_SPEC_SYNTAX"),
+        (
+            "ensures(|r| r == match a { n @ (1 if c) => n, _ => 0u8 })",
+            "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
+        ),
+        ("ensures(|r| r == match a { n if c => 1u8, _ => 0u8 })", "E_ANNEAL_UNUSED_LET"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(
+        &wrap("ensures(|r| r == match a { 0 if => 1u8, _ => 0u8 })", sig),
+        "E_ANNEAL_SPEC_SYNTAX",
+    );
+    assert!(r.contains("expected a guard after `if`"), "{r}");
+    let small = "#[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }";
+    let spec = |ensures: &str| {
+        format!(
+            "anneal::external_spec! {{ {small}
+                #[anneal::spec(ensures(|r| {ensures}))]
+                fn f(a: u8) -> u8;
+            }}"
+        )
+    };
+    expect_error(
+        &spec("r == match a { n if small(n) => 1u8, _ => 0u8 }"),
+        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+    );
+    lower_one(&spec("match a { n if small(n) => r == 1u8, _ => r == 0u8 }")).unwrap();
+    // A helper called only from a guard is still a callee: it is emitted
+    // before its caller, and a call back to the caller is recursion.
+    let lean = lower_one(
+        "anneal::external_spec! {
+            #[anneal::pure] fn pick(x: u8) -> bool { match x { n if small(n) => true, _ => false } }
+            #[anneal::pure] fn small(x: u8) -> bool { x < 10u8 }
+            #[anneal::spec(requires(pick(a)))]
+            fn f(a: u8);
+        }",
+    )
+    .unwrap()
+    .spec_lean;
+    let at = |name: &str| lean.find(name).unwrap_or_else(|| panic!("no {name} in\n{lean}"));
+    assert!(at("pure_small") < at("pure_pick"), "{lean}");
+    expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure] fn loops(x: u8) -> bool { match x { n if loops(n) => true, _ => false } }
+            #[anneal::spec(requires(loops(a)))]
+            fn f(a: u8);
+        }",
+        "E_ANNEAL_PURE_RECURSION",
+    );
+}
+
+#[test]
 fn match_range_patterns_lower_exactly() {
     let lean = |clause: &str, sig: &str| {
         lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
@@ -3279,7 +3470,6 @@ fn match_range_patterns_are_checked_strictly() {
         ("ensures(|r| match a { 0.. => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("ensures(|r| match a { ..=5 => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("ensures(|r| match a { 0..=n => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
-        ("ensures(|r| match a { 0..=5 if b => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
         ("max_steps = match i { -1..=3 => 1, _ => 2 }", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
     ] {
         expect_error(&wrap(clause, sig), code);

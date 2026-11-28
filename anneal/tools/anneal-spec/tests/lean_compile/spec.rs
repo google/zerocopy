@@ -822,6 +822,26 @@ anneal::external_spec! {
         c == b'\n' || c == b',' || c == b'\\'
     }
 
+    // Guarded `match` arms, which fall through when the guard fails.
+    #[anneal::pure]
+    fn guarded(a: u8, b: u8) -> u8 {
+        match a {
+            0 if b > 0 => 1,
+            0 => 2,
+            n @ 1..=9 if (n & 1) == 0 => 3,
+            n if n > 200 => 4,
+            _ => 5,
+        }
+    }
+
+    #[anneal::pure]
+    fn below(a: u8, b: u8) -> bool {
+        match a {
+            n if n < b => true,
+            _ => false,
+        }
+    }
+
     #[anneal::pure]
     fn npot_u64(a: u64) -> u64 {
         match a {
@@ -860,6 +880,7 @@ anneal::external_spec! {
                 + (if n > 0 { n.ilog2() } else { 0 })
                 + (if n <= 1000 { n.next_power_of_two() } else { 0 })
                 + (match n { j @ 1..=9 => j, _ => 0 })
+                + (match n { g if g > 4 => 1, _ => 0 })
                 + match n { 0..=9 => 1, _ => 2 }
         },
         ensures(|r| r == saturating_sub(n, 1u32)),

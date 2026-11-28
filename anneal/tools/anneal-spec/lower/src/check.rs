@@ -232,9 +232,11 @@ enum ScrutKind {
 /// One checked `match` arm.
 struct ArmPlan<'e, 'a> {
     arm: &'e Arm,
-    /// The condition under which the arm is taken, if earlier arms are not;
-    /// `None` for a catch-all.
+    /// The condition under which the arm is taken, if earlier arms are not:
+    /// its pattern and its guard. `None` for a catch-all.
     cond: Option<String>,
+    /// Why the arm's guard is undecidable, if it is.
+    undecidable: Option<(Span, String)>,
     /// The environment and facts of the arm's body.
     env: Env<'a>,
     facts: Vec<String>,
@@ -914,6 +916,9 @@ impl<'a> Env<'a> {
                 if terms.len() > 1 {
                     plan.require_decidable()?;
                 }
+                for arm in &plan.arms {
+                    require_decidable_reason(arm.undecidable.as_ref())?;
+                }
                 let mut acc = terms.pop().expect("a `match` has at least one arm");
                 for (i, t) in terms.into_iter().enumerate().rev() {
                     let cond =
@@ -1189,7 +1194,7 @@ impl<'a> Env<'a> {
                         plan.arms[i].cond.as_deref().expect("only the last arm is a catch-all");
                     acc = self.combine_branches(
                         cond,
-                        plan.undecidable.as_ref(),
+                        plan.arms[i].undecidable.as_ref().or(plan.undecidable.as_ref()),
                         low,
                         acc,
                         plan.arms[i + 1].arm.body.span,
@@ -1328,6 +1333,10 @@ impl<'a> Env<'a> {
             if catch_all || seen_bools == [true, true] {
                 return Err(unreachable_arm(arm.span, "earlier arms already match every value"));
             }
+            // A guarded arm falls through when its guard fails, so its
+            // patterns do not count as matched for the later arms.
+            let guarded = arm.guard.is_some();
+            let before = (seen.len(), seen_bools, catch_all);
             let mut conds = Vec::new();
             let mut taken = Vec::new();
             let mut not_taken_here = Vec::new();
@@ -1436,6 +1445,11 @@ impl<'a> Env<'a> {
                     }
                 }
             }
+            let catches_all = catch_all && !before.2;
+            if guarded {
+                seen.truncate(before.0);
+                (seen_bools, catch_all) = (before.1, before.2);
+            }
             // The arm is taken when the earlier arms are not and its pattern
             // matches.
             let mut arm_facts = facts.to_vec();
@@ -1450,25 +1464,28 @@ impl<'a> Env<'a> {
             if let (Some(t), Some(b)) = (&nonzero_fact, arm_bound.filter(|_| !conds.is_empty())) {
                 arm_facts.push(bound_fact(t, b));
             }
-            not_taken.extend(not_taken_here);
-            if has_zero {
-                not_taken.extend(nonzero_fact.clone());
-            }
-            // Once the patterns so far match every value of the scrutinee's
-            // machine type up to `0`, the later arms see a positive one.
-            // Likewise, they bound the later arms' scrutinee by the greatest
-            // value of that type that they leave unmatched.
-            if let (Some(t), Some(m)) = (&nonzero_fact, machine) {
-                let (min, max) = m.range();
-                let (min, max) =
-                    (IntLit::new(min < 0, min.unsigned_abs()), IntLit::new(false, max));
-                if covers(&seen, min, IntLit::new(false, 0)) {
-                    push_positive(&mut not_taken, t);
+            if !guarded {
+                not_taken.extend(not_taken_here);
+                if has_zero {
+                    not_taken.extend(nonzero_fact.clone());
                 }
-                if let Some(v) = max_uncovered(&seen, min, max).filter(|&v| !lit_le(max, v)) {
-                    let fact = bound_fact(t, if v.neg { 0 } else { v.mag });
-                    if !not_taken.contains(&fact) {
-                        not_taken.push(fact);
+                // Once the patterns so far match every value of the
+                // scrutinee's machine type up to `0`, the later arms see a
+                // positive one. Likewise, they bound the later arms'
+                // scrutinee by the greatest value of that type that they leave
+                // unmatched.
+                if let (Some(t), Some(m)) = (&nonzero_fact, machine) {
+                    let (min, max) = m.range();
+                    let (min, max) =
+                        (IntLit::new(min < 0, min.unsigned_abs()), IntLit::new(false, max));
+                    if covers(&seen, min, IntLit::new(false, 0)) {
+                        push_positive(&mut not_taken, t);
+                    }
+                    if let Some(v) = max_uncovered(&seen, min, max).filter(|&v| !lit_le(max, v)) {
+                        let fact = bound_fact(t, if v.neg { 0 } else { v.mag });
+                        if !not_taken.contains(&fact) {
+                            not_taken.push(fact);
+                        }
                     }
                 }
             }
@@ -1477,12 +1494,12 @@ impl<'a> Env<'a> {
                 1 => conds.pop(),
                 _ => Some(format!("({})", conds.join(" ∨ "))),
             };
-            binder_used |= cond.is_some() && i + 1 < arms.len();
             let (env, prefix, binder) = match binding {
                 None => (self.scope(), String::new(), None),
                 Some((name, span)) => {
                     self.check_binder(name, span, "pattern binding")?;
-                    if !mentions(&arm.body, name) {
+                    let in_guard = arm.guard.as_ref().is_some_and(|g| mentions(g, name));
+                    if !in_guard && !mentions(&arm.body, name) {
                         return Err(Diagnostic::new(
                             "E_ANNEAL_UNUSED_LET",
                             span,
@@ -1519,7 +1536,34 @@ impl<'a> Env<'a> {
                     (self.with(name, Binding::Local(lean.clone(), local)), prefix, Some(lean))
                 }
             };
-            plans.push(ArmPlan { arm, cond, env, facts: arm_facts, prefix, binder });
+            // The guard sees the arm's binding and facts, and the body also
+            // sees what the guard proves. When the pattern matches every value,
+            // the later arms see what the guard's failure proves, except about
+            // the arm's own binding.
+            // Each of the guard and the body binds the name only if it uses
+            // it, since Lean warns about an unused binder.
+            let uses = |e: &Expr| binding.is_some_and(|(name, _)| mentions(e, name));
+            let (cond, undecidable) = match &arm.guard {
+                None => (cond, None),
+                Some(g) => {
+                    let p = env.lower_prop_in(g, false, &mut arm_facts.clone())?;
+                    arm_facts.extend(p.on_true.iter().cloned());
+                    if catches_all {
+                        let local = |f: &String| binder.as_ref().is_some_and(|b| f.contains(b));
+                        not_taken.extend(p.on_false.iter().filter(|f| !local(f)).cloned());
+                    }
+                    let term = if uses(g) { format!("({prefix}{})", p.term) } else { p.term };
+                    let cond = match cond {
+                        Some(c) => format!("({c} ∧ {term})"),
+                        None => term,
+                    };
+                    (Some(cond), p.undecidable)
+                }
+            };
+            binder_used |= cond.is_some() && i + 1 < arms.len();
+            let (prefix, binder) =
+                if uses(&arm.body) { (prefix, binder) } else { (String::new(), None) };
+            plans.push(ArmPlan { arm, cond, undecidable, env, facts: arm_facts, prefix, binder });
         }
         if !catch_all && seen_bools != [true, true] {
             let msg = match kind {
@@ -3701,7 +3745,10 @@ fn mentions(e: &Expr, name: &str) -> bool {
         ExprKind::If(c, t, f) => mentions(c, name) || mentions(t, name) || mentions(f, name),
         ExprKind::Let(b, body) => mentions(&b.init, name) || mentions(body, name),
         ExprKind::Match(s, arms) => {
-            mentions(s, name) || arms.iter().any(|a| mentions(&a.body, name))
+            mentions(s, name)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(|g| mentions(g, name)) || mentions(&a.body, name)
+                })
         }
         ExprKind::Bool(_) | ExprKind::Int(..) | ExprKind::IntConst(..) | ExprKind::Unit => false,
     }
@@ -3738,7 +3785,12 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Match(s, arms) => {
             calls_in(s, out);
-            arms.iter().for_each(|a| calls_in(&a.body, out));
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    calls_in(g, out);
+                }
+                calls_in(&a.body, out);
+            }
         }
         _ => {}
     }

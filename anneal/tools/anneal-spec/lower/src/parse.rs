@@ -656,7 +656,21 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
                 });
             }
         };
-        let (at, pats) = parse_arm_pattern(&toks[i..arrow], toks[arrow].span())?;
+        // A guard runs from the first `if` to the `=>`.
+        let pat_end = toks[i..arrow]
+            .iter()
+            .position(|t| matches!(t, Tok::Ident(k, _) if k == "if"))
+            .map_or(arrow, |p| i + p);
+        let guard = if pat_end < arrow {
+            if pat_end + 1 == arrow {
+                return Err(syntax(toks[pat_end].span(), "expected a guard after `if`"));
+            }
+            let toks = toks[pat_end + 1..arrow].to_vec();
+            Some(ExprParser { toks, pos: 0, end_span: span, in_cond: false }.parse_all()?)
+        } else {
+            None
+        };
+        let (at, pats) = parse_arm_pattern(&toks[i..pat_end], toks[arrow].span())?;
         i = arrow + 1;
         let block_body = match toks.get(i) {
             Some(Tok::Group(Delimiter::Brace, inner, g)) => Some((inner.clone(), *g)),
@@ -682,7 +696,7 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
             after_block = false;
         }
         let arm_span = join(at.as_ref().map_or(pats[0].span, |(_, s)| *s), body.span);
-        arms.push(Arm { at, pats, body, span: arm_span });
+        arms.push(Arm { at, pats, guard, body, span: arm_span });
     }
     if arms.is_empty() {
         return Err(Diagnostic::new(
@@ -769,7 +783,10 @@ fn parse_pats(toks: &[Tok], arrow: Span) -> Result<Vec<Pat>, Diagnostic> {
         ));
     }
     if let Some(t) = toks.iter().find(|t| matches!(t, Tok::Ident(k, _) if k == "if")) {
-        return Err(unsupported(t.span(), "`match` guards are not supported"));
+        return Err(unsupported(
+            t.span(),
+            "a guard must follow the whole pattern of its arm, as in `p if c => ..`",
+        ));
     }
     if toks.is_empty() {
         return Err(Diagnostic::new(

@@ -494,6 +494,19 @@ example : pure_at_npot 1000 = 1024 := by unfold pure_at_npot; decide
 example : pure_at_npot 32768 = 32768 := by unfold pure_at_npot; decide
 example : pure_at_npot 32769 = 0 := by unfold pure_at_npot; decide
 
+-- A guarded arm is taken when its pattern matches and its guard holds.
+example : pure_guarded 0 1 = 1 := by unfold pure_guarded; decide
+example : pure_guarded 0 0 = 2 := by unfold pure_guarded; decide
+example : pure_guarded 4 0 = 3 := by unfold pure_guarded; decide
+example : pure_guarded 8 7 = 3 := by unfold pure_guarded; decide
+example : pure_guarded 5 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 9 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 201 0 = 4 := by unfold pure_guarded; decide
+example : pure_guarded 200 0 = 5 := by unfold pure_guarded; decide
+example : pure_guarded 255 3 = 4 := by unfold pure_guarded; decide
+example : pure_below 1 2 := by unfold pure_below; decide
+example : ¬ pure_below 2 2 := by unfold pure_below; decide
+
 -- Byte literals are the `u8`s of their bytes.
 example : pure_hex_val 48 = 0 := by unfold pure_hex_val; decide
 example : pure_hex_val 57 = 9 := by unfold pure_hex_val; decide
@@ -565,10 +578,11 @@ example : ¬ pure_wshr_is (-32768) 31 1 := by unfold pure_wshr_is; decide
 -- `+ b.to_ascii_lowercase() as u32`
 -- `+ (if n > 0 { n.ilog2() } else { 0 })`
 -- `+ (if n <= 1000 { n.next_power_of_two() } else { 0 })`
--- `+ (match n { j @ 1..=9 => j, _ => 0 }) + match n { 0..=9 => 1, _ => 2 }`.
-example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886172 := rfl
+-- `+ (match n { j @ 1..=9 => j, _ => 0 })`
+-- `+ (match n { g if g > 4 => 1, _ => 0 }) + match n { 0..=9 => 1, _ => 2 }`.
+example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 5] } = 83886173 := rfl
 example : fn7_max_steps { args := [u8Val 3, u8Val 250, u32Val 4294967295] } =
-    9399436599 := rfl
+    9399436600 := rfl
 example : fn7_max_steps { args := [u8Val 9, u8Val 2, u32Val 0] } = 63 := rfl
 
 end Spec.Check

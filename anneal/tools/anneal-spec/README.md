@@ -353,14 +353,20 @@ scrutinee and follows the `let` rules. So does `name` in `name @ pattern`,
 which binds the scrutinee in an arm that tests any other pattern, as in
 `n @ 1..=9`. An or-pattern after `@` must be parenthesized, as in
 `n @ (2 | 4)`, since Rust reads `n @ 2 | 4` as `(n @ 2) | 4`; `name @ _`,
-`name @ m`, nested `@`, and `@` inside an or-pattern are rejected. Guards,
-exclusive and half-open ranges, and tuple, struct, enum, slice, `ref`, and
+`name @ m`, nested `@`, and `@` inside an or-pattern are rejected. An arm's
+pattern may be followed by a guard, as in `n if n > 3 => ..`: a `bool` that
+sees the arm's binding, so that the arm is taken when its pattern matches and
+its guard holds, and otherwise the later arms are tried. In a `match` that
+chooses a value, a guard must be decidable, as an `if` condition must be.
+Exclusive and half-open ranges, and tuple, struct, enum, slice, `ref`, and
 `mut` patterns are rejected.
 A `match` must be exhaustive: a `bool` match covers `true` and `false`, and an
 integer match ends with a `_` or name arm, even when its ranges cover every
-value of the scrutinee's type. A pattern that earlier patterns already cover,
-whether one value or the union of earlier ranges, is rejected, as are an empty
-range such as `5..=3` and an empty `match`; a range may overlap earlier
+value of the scrutinee's type. Since a guard may fail, a guarded arm does not
+count toward exhaustiveness, and its patterns do not count as matched for the
+later arms, which may repeat them. A pattern that earlier patterns already
+cover, whether one value or the union of earlier ranges, is rejected, as are an
+empty range such as `5..=3` and an empty `match`; a range may overlap earlier
 patterns in part. As with an `if`, the scrutinee ends at the first `{`, the arms
 must have one type, and no binary operator may follow a `match` directly. As
 in Rust, an arm body in braces ends at its `}` and needs no comma after it;
@@ -393,7 +399,12 @@ scrutinee by the greatest upper bound of its patterns, and the later arms by
 the greatest value of the machine type that the earlier arms leave unmatched,
 as `next_power_of_two` needs. The name of a name arm or of a `name @` binding
 has the facts that its arm proves of the scrutinee, so
-`n @ 1..=10 => math(a / n)` and `n @ 1..=u8::MAX => n.ilog2()` pass.
+`n @ 1..=10 => math(a / n)` and `n @ 1..=u8::MAX => n.ilog2()` pass. A guard
+has the facts of its pattern, and the arm's body also has the facts that the
+guard proves. A guarded arm's pattern proves nothing for the later arms, but a
+guarded `_` or name arm gives them the facts of its guard's failure, other than
+those about its own binding, so `match d { _ if d == 0 => .., _ => n / d }`
+passes.
 
 An integer constant lowers to its value on the profile v1 target, where
 `usize` and `isize` are 64 bits wide: `usize::MAX` lowers to
