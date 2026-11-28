@@ -31,6 +31,7 @@ fn balances_large_captured_lists_through_lean_and_target_audit() {
 
     for rel in [
         "trusted/audit/TrustedBoundary.lean",
+        "trusted/audit/SpecPreflight.lean",
         "trusted/audit/library-lock.json",
         "trusted/lean/foundation-lock.json",
         "trusted/lean/lean-toolchain",

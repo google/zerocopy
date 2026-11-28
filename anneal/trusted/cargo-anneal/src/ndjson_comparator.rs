@@ -53,10 +53,12 @@
 //!    `Quot.sound`, and `propext` are permitted (`sorryAx` is admitted strictly
 //!    on proof-only declarations when `allow_sorry_in_proof` is explicitly set,
 //!    and never inside `expected_cone`).
-//! 6. **Dual independent kernels by default:** Invokes `nanoda_bin` (with
-//!    `"unpermitted_axiom_hard_error": true`) and `con-ron` (`--verified`) over
-//!    `proof_full.ndjson`, plus optional `--paranoid-quorum` running
-//!    `con-leche` and `lean4lean --import` directly inside `ExecSeal`.
+//! 6. **Independent kernels:** Invokes `con-ron` (`--verified`) over
+//!    `proof_full.ndjson`, and `nanoda_bin` (with
+//!    `"unpermitted_axiom_hard_error": true`) on unpinned runs, under
+//!    `--paranoid-quorum`, and in place of `con-ron` when `sorryAx` is used;
+//!    `--paranoid-quorum` also runs `con-leche` and `lean4lean --import`, all
+//!    directly inside `ExecSeal`.
 //! 7. **Strict verdict schema:** Serializes and validates verdicts through
 //!    `#[serde(deny_unknown_fields)]` Rust structs rather than untyped JSON
 //!    maps.
@@ -180,11 +182,13 @@ const QUOT_PRIMITIVES: [(&str, QuotKind); 4] = [
 /// constructor of the crate value it applies the root to (mirroring
 /// `TrustedBoundary.lean`'s `"target-audit"` canonical root check). Any other
 /// root fails closed.
-const CANONICAL_ROOTS: [(&str, &str); 4] = [
+const CANONICAL_ROOTS: [(&str, &str); 6] = [
     ("Trusted.MirSemantics.CrateTheorem", "Trusted.MirSemantics.Crate.mk"),
     ("Trusted.MirSemantics.UnitTheorem", "Trusted.MirSemantics.Crate.mk"),
     ("Trusted.MirSemantics.CrateTheoremV2", "Trusted.MirSemantics.CrateV2.mk"),
     ("Trusted.MirSemantics.UnitTheoremV2", "Trusted.MirSemantics.CrateV2.mk"),
+    ("Trusted.Framework.CrateMirEnvelopeTheorem", "Trusted.Framework.MirEnvelope.mk"),
+    ("Trusted.Framework.UnitMirEnvelopeTheorem", "Trusted.Framework.MirEnvelope.mk"),
 ];
 
 /// Return the crate constructor `canonical_root` applies, or `None` when
@@ -2307,6 +2311,7 @@ fn is_sha256_hex(s: &str) -> bool {
 
 /// Validate an [`NdjsonAuditVerdict`] against expected claim fields, closed
 /// axiom rules, and required comparator binary digests.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_ndjson_verdict(
     verdict: &NdjsonAuditVerdict,
     expected_theorem: &str,
@@ -2315,6 +2320,7 @@ pub fn validate_ndjson_verdict(
     expected_specification: &str,
     expected_decl: &str,
     allow_sorry_in_proof: bool,
+    require_nanoda: bool,
 ) -> Result<(), Failure> {
     if verdict.audit_mode != "ndjson_comparator" {
         return Err(Failure::operational("ndjson-comparator", "unexpected auditMode"));
@@ -2410,7 +2416,14 @@ pub fn validate_ndjson_verdict(
             "unexpected sorryDeclarations when allow_sorry_in_proof is false",
         ));
     }
-    if !verdict.kernels_passed.iter().any(|k| k == "nanoda_bin") {
+    // `con-ron` is the required kernel, except that `con-ron --verified`
+    // declines `sorryAx`, so `nanoda_bin` takes its place when `sorryAx` is
+    // used. `--paranoid-quorum` and unpinned comparator-only runs (where
+    // `TrustedBoundary.lean` replay does not run, `require_nanoda == true`)
+    // also require `nanoda_bin`.
+    if (sorry_used || verdict.paranoid_quorum || require_nanoda)
+        && !verdict.kernels_passed.iter().any(|k| k == "nanoda_bin")
+    {
         return Err(Failure::policy("ndjson-comparator", "nanoda_bin kernel check missing"));
     }
     if !sorry_used && !verdict.kernels_passed.iter().any(|k| k == "con-ron") {
@@ -4752,7 +4765,7 @@ mod tests {
                 module: "Spec".to_owned(),
             }],
         };
-        let check = |v: &NdjsonAuditVerdict, allow_sorry: bool| {
+        let check = |v: &NdjsonAuditVerdict, allow_sorry: bool, require_nanoda: bool| {
             validate_ndjson_verdict(
                 v,
                 "Proof.verify",
@@ -4761,55 +4774,87 @@ mod tests {
                 "Spec.specs",
                 "Expected.claim",
                 allow_sorry,
+                require_nanoda,
             )
         };
-        check(&base, false).unwrap();
+        check(&base, false, true).unwrap();
+        check(&base, false, false).unwrap();
 
         let mut bad_mode = base.clone();
         bad_mode.audit_mode = "other".to_owned();
-        assert!(check(&bad_mode, false).is_err());
+        assert!(check(&bad_mode, false, false).is_err());
 
         let mut zero_replayed = base.clone();
         zero_replayed.replayed_declarations = 0;
-        assert!(check(&zero_replayed, false).is_err());
+        assert!(check(&zero_replayed, false, false).is_err());
 
         // Every closure module must be a node of the reported import graph.
         let mut no_graph = base.clone();
         no_graph.graph.clear();
-        let err = check(&no_graph, false).unwrap_err();
+        let err = check(&no_graph, false, false).unwrap_err();
         assert!(err.message.contains("absent from the verdict graph"), "{err}");
         let mut no_model_node = base.clone();
         no_model_node.graph.remove("Trusted.MirSemantics");
-        let err = check(&no_model_node, false).unwrap_err();
+        let err = check(&no_model_node, false, false).unwrap_err();
         assert!(err.message.contains("modelClosure module Trusted.MirSemantics"), "{err}");
 
         let mut dup_ax = base.clone();
         dup_ax.axioms = vec!["propext".to_owned(), "propext".to_owned()];
-        assert!(check(&dup_ax, false).is_err());
+        assert!(check(&dup_ax, false, false).is_err());
 
         let mut bad_sha = base.clone();
         bad_sha.nanoda_bin_sha256 = "not-a-sha".to_owned();
-        assert!(check(&bad_sha, false).is_err());
+        assert!(check(&bad_sha, false, false).is_err());
 
         let mut bad_pins_sha = base.clone();
         bad_pins_sha.sysroot_pins_sha256 = String::new();
-        assert!(check(&bad_pins_sha, false).is_err());
+        assert!(check(&bad_pins_sha, false, false).is_err());
 
         let mut bad_quorum = base.clone();
         bad_quorum.paranoid_quorum = true;
-        assert!(check(&bad_quorum, false).is_err());
+        assert!(check(&bad_quorum, false, false).is_err());
         bad_quorum.kernels_passed.extend(["lean4lean".to_owned(), "con-leche".to_owned()]);
-        assert!(check(&bad_quorum, false).is_err());
+        assert!(check(&bad_quorum, false, false).is_err());
         bad_quorum.lean4lean_sha256 = Some("0".repeat(64));
         bad_quorum.con_leche_sha256 = Some("0".repeat(64));
-        check(&bad_quorum, false).unwrap();
+        check(&bad_quorum, false, false).unwrap();
 
         let mut sorry_ok = base.clone();
         sorry_ok.axioms = vec!["sorryAx".to_owned()];
         sorry_ok.sorry_declarations = vec!["Proof.verify".to_owned()];
         sorry_ok.kernels_passed = vec!["nanoda_bin".to_owned()];
-        assert!(check(&sorry_ok, false).is_err());
-        check(&sorry_ok, true).unwrap();
+        assert!(check(&sorry_ok, false, false).is_err());
+        check(&sorry_ok, true, false).unwrap();
+        check(&sorry_ok, true, true).unwrap();
+        let mut sorry_without_nanoda = sorry_ok.clone();
+        sorry_without_nanoda.kernels_passed = vec!["con-ron".to_owned()];
+        assert!(check(&sorry_without_nanoda, true, false).is_err());
+
+        // On pinned dual-engine runs (`require_nanoda == false`), `con-ron`
+        // alone suffices and is required; on unpinned comparator-only runs
+        // (`require_nanoda == true`), `con-ron` without `nanoda_bin` fails
+        // closed.
+        let mut con_ron_only = base.clone();
+        con_ron_only.kernels_passed = vec!["con-ron".to_owned()];
+        check(&con_ron_only, false, false).unwrap();
+        let err = check(&con_ron_only, false, true).unwrap_err();
+        assert!(err.message.contains("nanoda_bin kernel check missing"), "{err}");
+        let mut nanoda_only = base.clone();
+        nanoda_only.kernels_passed = vec!["nanoda_bin".to_owned()];
+        assert!(check(&nanoda_only, false, false).is_err());
+        assert!(check(&nanoda_only, false, true).is_err());
+
+        // `--paranoid-quorum` requires `nanoda_bin` too.
+        let mut quorum_without_nanoda = base.clone();
+        quorum_without_nanoda.paranoid_quorum = true;
+        quorum_without_nanoda.kernels_passed =
+            vec!["con-ron".to_owned(), "con-leche".to_owned(), "lean4lean".to_owned()];
+        quorum_without_nanoda.con_leche_sha256 = Some("0".repeat(64));
+        quorum_without_nanoda.lean4lean_sha256 = Some("0".repeat(64));
+        assert!(check(&quorum_without_nanoda, false, false).is_err());
+        let mut full_quorum = quorum_without_nanoda.clone();
+        full_quorum.kernels_passed.insert(0, "nanoda_bin".to_owned());
+        check(&full_quorum, false, false).unwrap();
     }
 
     #[test]
@@ -5745,6 +5790,41 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, 1, "{err}");
         assert!(err.message.contains("Trusted.MirSemantics.CrateV2.mk"), "{err}");
+
+        // Envelope roots apply `Trusted.Framework.MirEnvelope.mk`.
+        let fw = || origin("Trusted.Framework.Bridge", TargetOriginRole::Model);
+        let to_env = |s: &str| {
+            s.replace(r#""str":"MirSemantics"}"#, r#""str":"Framework"}"#)
+                .replace(r#""str":"UnitTheorem"}"#, r#""str":"UnitMirEnvelopeTheorem"}"#)
+                .replace(r#""str":"Crate"}"#, r#""str":"MirEnvelope"}"#)
+        };
+        let (expected_env, proof_env) = (to_env(&expected_s), to_env(&proof_s));
+        let mut origins_env = default_origins();
+        origins_env.remove("Trusted.MirSemantics.UnitTheorem");
+        origins_env.remove("Trusted.MirSemantics.Crate.mk");
+        origins_env.insert("Trusted.Framework.UnitMirEnvelopeTheorem".to_owned(), fw());
+        origins_env.insert("Trusted.Framework.MirEnvelope.mk".to_owned(), fw());
+        let mut req = default_req(false, &sysroot, &origins_env);
+        req.canonical_root = "Trusted.Framework.UnitMirEnvelopeTheorem";
+        run_compare_with(&init_s, &expected_env, &proof_env, &req).unwrap();
+
+        // An envelope root applied to `Crate.mk` fails closed.
+        let to_env_bad = |s: &str| {
+            s.replace(r#""str":"MirSemantics"}"#, r#""str":"Framework"}"#)
+                .replace(r#""str":"UnitTheorem"}"#, r#""str":"UnitMirEnvelopeTheorem"}"#)
+        };
+        let mut origins_env_bad = default_origins();
+        origins_env_bad.remove("Trusted.MirSemantics.UnitTheorem");
+        origins_env_bad.remove("Trusted.MirSemantics.Crate.mk");
+        origins_env_bad.insert("Trusted.Framework.UnitMirEnvelopeTheorem".to_owned(), fw());
+        origins_env_bad.insert("Trusted.Framework.Crate.mk".to_owned(), fw());
+        let mut req = default_req(false, &sysroot, &origins_env_bad);
+        req.canonical_root = "Trusted.Framework.UnitMirEnvelopeTheorem";
+        let err =
+            run_compare_with(&init_s, &to_env_bad(&expected_s), &to_env_bad(&proof_s), &req)
+                .unwrap_err();
+        assert_eq!(err.code, 1, "{err}");
+        assert!(err.message.contains("Trusted.Framework.MirEnvelope.mk"), "{err}");
     }
 
     #[test]

@@ -10,16 +10,32 @@ those terms. -->
 
 > **Status: Target Architecture / In-Progress.**
 >
-> **Dual target-audit engines (pinned `v4.35.0` replay and comparator):**
-> `cargo-anneal` runs the **Universal NDJSON Comparator**
-> (`5-init`/`5a`/`5b`/`5-pin`/`5c`, with `SpecPreflight` serving `"headers"`,
-> `"spec-preflight"`, `"resolve-imports"`, `"sysroot-consts"`, and
-> `"target-consts"`) only when `--allow-unpinned-lean` is passed and stock Lean
-> `v4.35.0+` comparator binaries (`leanexport`, `nanoda_bin`, `con-ron`, plus
-> optional `con-leche` and `lean4lean`) exist under `<sysroot>/bin/`. Pinned
-> admission never adopts these binaries (no comparator digests are pinned
-> yet), so the pinned `v4.35.0` release always uses `loadExts := false`
-> `TrustedBoundary.lean` replay. See
+> **Pinned verdicts require both engines:** Pinned `v4.35.0` admission
+> authenticates the bundled comparator binaries (`leanexport`, `nanoda_bin`,
+> `con-ron`, plus optional `con-leche` and `lean4lean`) against per-triple
+> digests in `LOCKED_LEAN_RUNTIMES`. A pinned target must then pass both
+> `loadExts := false` `TrustedBoundary.lean` replay (with its preflight
+> modes, anti-vacuity specification lint, and alternate-proof check) and the
+> **Universal NDJSON Comparator** (`5-init`/`5a`/`5b`/`5-pin`/`5c`, with
+> `SpecPreflight` serving `"sysroot-consts"` and `"target-consts"`), which
+> rejects `opaque`, `partial`, and `unsafe` dependencies that replay admits.
+> Pinned runs require the `con-ron` kernel and run `nanoda_bin` only under
+> `--paranoid-quorum` (or when `--allow-sorry-in-proof` admits `sorryAx`,
+> which `con-ron` declines): real proof exports overflow `nanoda_bin`'s fixed
+> worker-thread stacks, and its single-threaded fallback takes minutes per
+> unit. `con-ron` does not re-derive recursor rules: for sysroot and
+> expected-cone inductives, `verify_ndjson_structure` pins full recursor
+> definitions against `5-init`/`5-pin`/`5a`, whereas for proof-only inductives
+> declared inside `Proof` modules, forged recursor rules in a tampered `5b`
+> export are caught by `TrustedBoundary.lean` replay (on pinned runs) and
+> `nanoda_bin` (on unpinned and `--paranoid-quorum` runs), not by `con-ron` or
+> `check_inductive_block`. `--allow-unpinned-lean` runs on a `v4.35.0+`
+> sysroot bundling the binaries use the comparator alone (with
+> `SpecPreflight` also serving `"headers"`, `"spec-preflight"`, and
+> `"resolve-imports"`), and otherwise use replay alone. Retiring replay from
+> pinned verdicts awaits both comparator-side anti-vacuity / proof-module
+> checks and recursor-rule verification for proof-only inductives (either in
+> `con-ron` or via a second independent kernel such as `nanoda_bin`). See
 > [elaborator containment](elaborator-containment-design.md) and
 > [trust model](../trust-model.md).
 
@@ -105,8 +121,8 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
   │   3. Exact Proof.verify : Expected.claim, zero non-sysroot opaque or    │
   │      partial/unsafe, strict 3-axiom ceiling, specification bans         │
   │   4. Quotient primitive post-check (Quot, Quot.mk, Quot.lift, Quot.ind) │
-  │   5. Independent kernel replay: nanoda_bin + con-ron (stock v4.35.0+)   │
-  │      [+ optional `--paranoid-quorum`: con-leche + lean4lean --import]   │
+  │   5. Independent kernel replay: con-ron (+ nanoda_bin when unpinned)    │
+  │      [+ `--paranoid-quorum`: nanoda_bin, con-leche, lean4lean --import] │
   └────────────────────────────────────┬────────────────────────────────────┘
                                        ▼
                         Strict typed Receipt v3 JSON
@@ -188,8 +204,11 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
      appear in `expected_cone.ndjson`; every `expected_cone.ndjson` constant
      must have one of those two origins; canonical inputs must come from their
      designated roles, and the canonical root must be `CrateTheorem` or
-     `UnitTheorem` (applied to `Crate.mk`) or their Profile v2 counterparts
-     (applied to `CrateV2.mk`). Non-sysroot constants may not use
+     `UnitTheorem` (applied to `Crate.mk`), their Profile v2 counterparts
+     (applied to `CrateV2.mk`), or `Trusted.Framework.CrateMirEnvelopeTheorem` /
+     `Trusted.Framework.UnitMirEnvelopeTheorem` (applied to
+     `Trusted.Framework.MirEnvelope.mk`, accepted on pinned dual-engine runs
+     only). Non-sysroot constants may not use
      `KERNEL_ACCELERATED_NAMES`, `RESERVED_KERNEL_ROOTS` (scoping `Captured`
      to `Capture`, `Expected` to `Expected`, and `Proof` to `Proof`, and
      reserving `IncorrectnessCheck`, `IncorrectnessExpected`, `SpecPreflight`,
@@ -213,13 +232,18 @@ verifier backed by independent stock Lean `v4.35.0+` kernels.
   4. **Quotient primitive post-check:** Confirms `Quot`, `Quot.mk`,
      `Quot.lift`, and `Quot.ind` match the pinned kernel-synthesized primitive
      definitions and rejects any foreign `.quotInfo` declaration.
-  5. **Independent dual-kernel checking (`nanoda_bin` + `con-ron`):** Invokes
-     both **`nanoda_bin`** (memory-safe Rust checker configured with
+  5. **Independent kernel checking (`con-ron`, plus `nanoda_bin`):** Invokes
+     **`con-ron`** (`--verified`, formally verified Rust arena kernel bundled
+     in stock Lean `v4.35.0+`) over `proof_full.ndjson`, and also
+     **`nanoda_bin`** (memory-safe Rust checker configured with
      `"unpermitted_axiom_hard_error": true` and the closed 3-axiom allowlist)
-     and **`con-ron`** (`--verified`, formally verified Rust arena kernel
-     bundled in stock Lean `v4.35.0+`) over `proof_full.ndjson`. Both checkers
-     must exit `0` (with `con-ron` explicitly recorded in `kernelsSkipped`
-     only under tainted `--allow-sorry-in-proof` runs containing `sorryAx`).
+     on unpinned runs and under `--paranoid-quorum`. Every invoked checker must
+     exit `0`. Under tainted `--allow-sorry-in-proof` runs containing
+     `sorryAx`, `con-ron` is recorded in `kernelsSkipped` and `nanoda_bin` is
+     required instead. Pinned runs do not otherwise require `nanoda_bin`
+     because real proof exports overflow its fixed worker-thread stacks and
+     its single-threaded fallback takes minutes per unit; their verdicts are
+     also checked by Lean's own kernel during replay.
      Verdict serialization uses strict `#[serde(deny_unknown_fields)]` typed
      Rust structures recording binary SHA-256 digests rather than untyped JSON
      maps. As with `TrustedBoundary.lean`'s `"target-audit"`, the verdict
@@ -237,14 +261,13 @@ composition in pure Rust (see
 ### Optional paranoid multi-kernel CI mode
 
 Single-kernel verification remains vulnerable to an implementation bug in one
-checker. On Lean `v4.35.0+`, release cuts, merge queues, and nightly CI jobs
-can pass `--paranoid-quorum` (requiring `--allow-unpinned-lean` until a
-`v4.35.0+` toolchain is pinned in `foundation-lock.json`), invoking two
-additional independent kernels—**`con-leche`** and **`lean4lean --import`**—
-over `proof_full.ndjson` inside `ExecSeal` alongside `nanoda_bin` and `con-ron`
-for a four-independent-kernel quorum. The pure-Rust `5c` verifier remains the
-portable primary driver while `--paranoid-quorum` serves as a multi-kernel
-cross-check oracle.
+checker. On Lean `v4.35.0+`, release cuts, merge queues, and nightly CI jobs can
+pass `--paranoid-quorum`, invoking two additional independent
+kernels—**`con-leche`** and **`lean4lean --import`**— over `proof_full.ndjson`
+inside `ExecSeal` alongside `nanoda_bin` and `con-ron` for a
+four-independent-kernel quorum (on pinned runs, `nanoda_bin` itself runs only in
+this mode). The pure-Rust `5c` verifier remains the portable primary driver
+while `--paranoid-quorum` serves as a multi-kernel cross-check oracle.
 
 ### Retiring in-process `.olean` auditing and shrinking the runtime Lean TCB
 

@@ -82,6 +82,13 @@ fn discover_v435_lean_with_env(
         ));
     }
 
+    if let Some(raw) = get_env("ANNEAL_LEAN").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(raw);
+        if has_v435_comparator_tools(&p) {
+            return Ok(Some(p));
+        }
+    }
+
     let reason = if let Some(home) = get_env("HOME").filter(|v| !v.is_empty()) {
         let candidate =
             PathBuf::from(home).join(".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean");
@@ -303,6 +310,21 @@ fn new_v435_checker(lean: &Path) -> Checker {
     checker.set_allow_unpinned_lean(true);
     checker.set_sandbox_mode(SandboxMode::PreferBwrapOrLandlock);
     checker
+}
+
+/// Create a pinned-mode checker for `lean` when it is one of the pinned
+/// `LOCKED_LEAN_SHA256` binaries, whose admission requires and authenticates
+/// the bundled comparator binaries; returns `None` for any other toolchain
+/// (for example an `ANNEAL_LEAN_V435` override naming a newer release).
+fn new_pinned_v435_checker(lean: &Path) -> Option<Checker> {
+    let digest = cargo_anneal::sha256_file_deref(lean, "fixture").expect("hash lean");
+    if !cargo_anneal::LOCKED_LEAN_SHA256.contains(&digest.as_str()) {
+        eprintln!("[SKIP pinned] {} is not a pinned Lean binary ({digest})", lean.display());
+        return None;
+    }
+    let mut checker = Checker::new(&repo_root(), Some(lean)).expect("create checker");
+    checker.set_sandbox_mode(SandboxMode::PreferBwrapOrLandlock);
+    Some(checker)
 }
 
 #[path = "ndjson_comparator_e2e/scalar_and_adversarial_proofs.rs"]

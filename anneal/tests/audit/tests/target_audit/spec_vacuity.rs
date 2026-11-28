@@ -12,8 +12,11 @@ use super::*;
 
 /// Verifies `inspectSpecVacuity` handles `BitVec`, `Option`, `Exists`, `Nat.le`
 /// and `BitVec` inequalities/disjunctions while avoiding false positives on
-/// uninhabited `Fin 0` and custom opaque orderings, and surfaces truncation on
-/// opaque or over-long captured programs.
+/// uninhabited `Fin 0` and custom irreducible orderings, and surfaces
+/// truncation on irreducible or over-long captured programs. The fixtures
+/// make constants irreducible with `Classical.choice` rather than `opaque`,
+/// because the pinned NDJSON comparator forbids `opaque` declarations in the
+/// expected cone.
 #[test]
 fn inspect_spec_vacuity_handles_bitvec_option_exists_le_and_fin0() {
     let make_specs_fixture = |spec_expr: &str| {
@@ -35,7 +38,7 @@ fn inspect_spec_vacuity_handles_bitvec_option_exists_le_and_fin0() {
                overflowChecks : Bool\n  \
                panicStrategy : Nat\n  \
                hasLocalPanicHandler : Bool\n\
-             opaque customLe : Nat → Nat → Prop\n\
+             noncomputable def customLe : Nat → Nat → Prop := Classical.choice ⟨fun _ _ => True⟩\n\
              end Trusted.MirAst\n\
              namespace Trusted.MirSemantics\n\
              structure Val where\n  raw : Nat\n\
@@ -95,7 +98,7 @@ fn inspect_spec_vacuity_handles_bitvec_option_exists_le_and_fin0() {
     );
 
     // 2. Uninhabited `Fin 0`, modulo-wrapping `(256 : BitVec 8) = 0`, and
-    //    custom opaque `LE Nat` must NOT emit `unsatisfiable_safety`.
+    //    custom irreducible `LE Nat` must NOT emit `unsatisfiable_safety`.
     let rep_non_vacuous = make_specs_fixture(
         "prelude\nimport Model\n\
          def Spec.specs : Trusted.MirSemantics.Specs :=\n  \
@@ -266,7 +269,11 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
         f.set(
             "Captured",
             TargetRole::Capture,
-            &format!("prelude\nimport Model\ndef Captured.program : Trusted.MirAst.Program := {prog_expr}\n"),
+            // `noncomputable` admits the `Classical.choice`-backed bodies list.
+            &format!(
+                "prelude\nimport Model\n\
+                 noncomputable def Captured.program : Trusted.MirAst.Program := {prog_expr}\n"
+            ),
         );
         f.set(
             "Spec",
@@ -292,7 +299,7 @@ fn inspect_spec_vacuity_checks_bitvec_lt_and_truncation() {
         f
     };
     let f_trunc = make_trunc_prog_fixture(
-        "opaque opaqueBodies : List Nat := []\n",
+        "noncomputable def opaqueBodies : List Nat := Classical.choice ⟨[]⟩\n",
         "⟨Trusted.MirAst.opaqueBodies, 64, 1, 0, 0, false, 0, false⟩",
     );
     let rep_trunc = f_trunc.run().unwrap();

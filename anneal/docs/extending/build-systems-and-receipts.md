@@ -143,7 +143,7 @@ Five invariants govern build-system integration across all supported ecosystems:
 │   5a AnnealExportExpected: {Init,Trusted,Captured,Spec,Expected} -> NDJSON │
 │   5b AnnealExportProof (sandboxed): full proof closure -> NDJSON           │
 │   5c AnnealVerifyNdjson (pure Rust): DAG identity + pinned Init primitives │
-│      + stock v4.35.0+ independent kernels (nanoda_bin + con-ron)           │
+│      + stock v4.35.0+ independent kernels (con-ron; + nanoda_bin unpinned) │
 │   Emits: Orthogonal Receipt v3 JSON                                        │
 └────────────────────────────────────────────────────────────────────────────┘
 ```

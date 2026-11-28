@@ -127,6 +127,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
         "sha256_locked": [
             "Lean executable in foundation-lock.json",
             "Lean runtime shared libraries in LOCKED_LEAN_RUNTIMES",
+            "NDJSON comparator and kernel binaries (leanexport, nanoda_bin, con-ron, and quorum kernels when present) in LOCKED_LEAN_RUNTIMES",
             "foundation-lock.json modules",
             "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
             "imported library-lock.json modules"

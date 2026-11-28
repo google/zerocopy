@@ -48,9 +48,9 @@ and `"target-consts"`, which import the admitted sysroot and the compiled
 `Proof` `.olean`) to build constant-to-module indices. These pair with the
 pure-Rust Universal NDJSON Comparator
 (`trusted/cargo-anneal/src/ndjson_comparator.rs`) backed by `nanoda_bin` and
-`con-ron`, so no Lean process produces the verdict. Every other run,
-including every pinned Lean `v4.35.0` run, uses the `"target-export"` /
-`"target-audit"` blocks below.
+`con-ron`, so no Lean process produces the verdict. Every other run uses the
+`"target-export"` / `"target-audit"` blocks below; pinned Lean `v4.35.0` runs
+then also require the comparator to accept.
 
 Pinned to Lean 4.35.0, commit
 `leanprover/lean4@eb6cafb7290e8bd5f2937522d8d804f58f02bafc`. `anneal-audit`

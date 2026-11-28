@@ -281,6 +281,14 @@ fn rejects_tampered_lean_sysroot_outside_foundation_lock() {
     fs::create_dir_all(copied_lean.parent().unwrap()).unwrap();
     fs::copy(&real_lean, &copied_lean).unwrap();
     fs::set_permissions(&copied_lean, fs::Permissions::from_mode(0o755)).unwrap();
+    // Pinned admission also authenticates the bundled NDJSON comparator.
+    for tool in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+        let src = real_prefix.join("bin").join(tool);
+        if src.is_file() {
+            let dst = syn_prefix.join("bin").join(tool);
+            fs::hard_link(&src, &dst).or_else(|_| fs::copy(&src, &dst).map(|_| ())).unwrap();
+        }
+    }
 
     // `verify_sysroot_foundation_dir` forbids symlinks under
     // `lib/lean/{Init,Std,Lean}`, and compiling `TrustedBoundary.lean` in the

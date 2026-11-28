@@ -1284,10 +1284,11 @@ impl Checker {
         on_progress(TargetProgress::Toolchain);
         self.tool_admission()?;
         if canonical_root_is_envelope(&request.canonical_root)
+            && self.admitted()?.unpinned
             && self.admitted()?.ndjson_tools.is_some()
         {
             return Err(Failure::policy(
-                "ndjson-comparator",
+                "ndjson-comparator-unsupported",
                 "envelope canonical roots are not yet supported on the NDJSON comparator route",
             ));
         }
@@ -1541,16 +1542,54 @@ impl Checker {
         // type, permitted assumptions, or compiled source roles. Acceptance
         // is a separate inspection of the produced kernel declarations.
         //
-        // When toolchain admission adopted the NDJSON comparator tools (only
-        // under `--allow-unpinned-lean`, with Lean `v4.35.0+` bundling
-        // `<sysroot>/bin/{leanexport,nanoda_bin,con-ron}`), run the Universal
-        // NDJSON Comparator so no Lean process produces the verdict. Pinned
-        // admission sets `ndjson_tools: None` until comparator tool digests
-        // are pinned, so it always uses `TrustedBoundary.lean`
-        // `"target-audit"`.
+        // When toolchain admission adopted the NDJSON comparator tools
+        // (always in pinned mode, whose admission requires and authenticates
+        // `<sysroot>/bin/{leanexport,nanoda_bin,con-ron}`, and in unpinned
+        // mode when a Lean `v4.35.0+` sysroot bundles them), run the Universal
+        // NDJSON Comparator. Pinned mode first runs `TrustedBoundary.lean`
+        // `"target-audit"` as before, so a pinned target must pass both
+        // engines: the comparator rejects `opaque`, `partial`, and `unsafe`
+        // dependencies that in-process replay admits, while replay keeps its
+        // anti-vacuity specification lint, alternate-proof check, and checks
+        // of every proof-module declaration (the comparator inspects only the
+        // theorem's export cone). Only unpinned sysroots without the
+        // comparator binaries use `"target-audit"` alone.
         let use_ndjson_comparator = self.admitted()?.ndjson_tools.is_some();
         let mut report = if use_ndjson_comparator {
-            self.audit_target_ndjson(&filtered_request, &roles, &is_module)?
+            let replay = if self.admitted()?.unpinned {
+                None
+            } else {
+                Some(self.inspect_target_with_modes_inner(&filtered_request, &is_module, true)?)
+            };
+            let mut report = self.audit_target_ndjson(&filtered_request, &roles, &is_module)?;
+            if let Some(replay) = replay {
+                // Carry the replay-only results that receipts report.
+                let obj = report.as_object_mut().ok_or_else(|| {
+                    Failure::operational("target-audit", "non-object comparator result")
+                })?;
+                for key in ["specWarnings", "checkedAlternateProofs"] {
+                    let value = replay.get(key).ok_or_else(|| {
+                        Failure::operational("target-audit", format!("replay result lacks {key}"))
+                    })?;
+                    obj.insert(key.to_owned(), value.clone());
+                }
+                if canonical_root_is_envelope(&filtered_request.canonical_root) {
+                    for key in [
+                        "mirProfileVersion",
+                        "specificationUserDecls",
+                        "specificationEnvelope",
+                    ] {
+                        let value = replay.get(key).ok_or_else(|| {
+                            Failure::operational(
+                                "target-audit",
+                                format!("envelope replay result lacks {key}"),
+                            )
+                        })?;
+                        obj.insert(key.to_owned(), value.clone());
+                    }
+                }
+            }
+            report
         } else {
             if self.paranoid_quorum() {
                 return Err(Failure::operational(
@@ -1680,9 +1719,10 @@ impl Checker {
         Ok(report)
     }
 
-    /// Execute the Universal NDJSON Comparator (active only when toolchain
-    /// admission adopted the comparator tools under `--allow-unpinned-lean`
-    /// on Lean `v4.35.0+`), so no Lean process produces the verdict:
+    /// Execute the Universal NDJSON Comparator (active whenever toolchain
+    /// admission adopted the comparator tools: always in pinned mode, after
+    /// `TrustedBoundary.lean` replay, and in unpinned mode on Lean `v4.35.0+`
+    /// sysroots bundling them, where no Lean process produces the verdict):
     ///
     /// - `5-init`: clean sysroot export of all 39 [`PINNED_INIT_PRIMITIVES`]
     ///   (cached per `(sysroot, leanexport_sha256)`).
@@ -1701,10 +1741,12 @@ impl Checker {
     /// - `5-pin`: clean-sysroot re-export (zero target `.olean`s) of every
     ///   sysroot-named constant that `expected_cone` or `proof_full` uses.
     /// - `5c` (`AnnealVerifyNdjson`): pure safe Rust structural verification
-    ///   ([`verify_ndjson_structure`]) followed by dual independent kernels
-    ///   (`nanoda_bin` with `"unpermitted_axiom_hard_error": true` AND
-    ///   `con-ron --verified`), plus optional `--paranoid-quorum`
-    ///   (`con-leche` + `lean4lean --import`, all inside `ExecSeal`).
+    ///   ([`verify_ndjson_structure`]) followed by independent kernels:
+    ///   `con-ron --verified`, plus `nanoda_bin` (with
+    ///   `"unpermitted_axiom_hard_error": true`) on unpinned runs, under
+    ///   `--paranoid-quorum`, or when `sorryAx` is used, plus `con-leche` and
+    ///   `lean4lean --import` under `--paranoid-quorum` (all inside
+    ///   `ExecSeal`).
     fn audit_target_ndjson(
         &mut self,
         request: &TargetAuditRequest,
@@ -1845,22 +1887,33 @@ impl Checker {
         )?;
         let rust_compare_ms = t_cmp.elapsed().as_millis() as u64;
 
-        // Action 5c (Part 2): execute dual independent kernels by default:
-        // 1. `nanoda_bin` (Rust, `"unpermitted_axiom_hard_error": true`)
-        // 2. `con-ron` (formally verified Rust arena kernel, `--verified`)
+        // Action 5c (Part 2): independent NDJSON kernels.
+        // - `con-ron` (formally verified Rust arena kernel, `--verified`) is
+        //   required unless `sorryAx` is used.
+        // - `nanoda_bin` (Rust, `"unpermitted_axiom_hard_error": true`) runs
+        //   first on unpinned runs, under `--paranoid-quorum`, and whenever
+        //   `sorryAx` is used (only under `--allow-sorry-in-proof`, which
+        //   taints the receipt), because `con-ron --verified` declines
+        //   `sorryAx`. Pinned runs do not require it otherwise: real proof
+        //   exports overflow its fixed worker-thread stacks, and its
+        //   single-threaded fallback takes minutes per unit. Pinned verdicts
+        //   are also checked by Lean's kernel during `TrustedBoundary.lean`
+        //   replay.
         // Each kernel re-hashes its private copy against
         // `proof_ndjson_sha256`, the digest verified above.
-        let t_nanoda = Instant::now();
-        self.run_ndjson_nanoda(&proof_path, &proof_ndjson_sha256, request.allow_sorry_in_proof)?;
-        let nanoda_ms = t_nanoda.elapsed().as_millis() as u64;
-        let mut kernels_passed = vec!["nanoda_bin".to_owned()];
+        let paranoid_quorum = self.paranoid_quorum();
+        let unpinned = self.admitted()?.unpinned;
+        let mut kernels_passed = Vec::new();
         let mut kernels_skipped = Vec::new();
+        let nanoda_ms = if summary.sorry_used || paranoid_quorum || unpinned {
+            let t_nanoda = Instant::now();
+            self.run_ndjson_nanoda(&proof_path, &proof_ndjson_sha256, request.allow_sorry_in_proof)?;
+            kernels_passed.push("nanoda_bin".to_owned());
+            t_nanoda.elapsed().as_millis() as u64
+        } else {
+            0
+        };
         let con_ron_ms = if summary.sorry_used {
-            // `con-ron --verified` enforces `no_False_declaration` over the
-            // three standard axioms only and declines `sorryAx`. When
-            // `--allow-sorry-in-proof` is explicitly set (which unconditionally
-            // taints Receipt v3) and `sorryAx` is present, record the skip
-            // explicitly rather than misrepresenting kernel coverage.
             kernels_skipped.push(SkippedKernel {
                 kernel: "con-ron".to_owned(),
                 reason: "sorryAx_present_under_allow_sorry_in_proof".to_owned(),
@@ -1877,7 +1930,6 @@ impl Checker {
         // two additional independent bundled Lean `v4.35.0+` kernels
         // (`con-leche` and `lean4lean --import`) directly inside `ExecSeal`
         // for a four-independent-kernel quorum.
-        let paranoid_quorum = self.paranoid_quorum();
         let paranoid_quorum_ms = if paranoid_quorum {
             let t_pq = Instant::now();
             if summary.sorry_used {
@@ -1971,6 +2023,7 @@ impl Checker {
             &request.specification_declaration,
             &request.expected_declaration,
             request.allow_sorry_in_proof,
+            unpinned,
         )?;
         serde_json::to_value(&verdict)
             .map_err(|e| Failure::operational("ndjson-comparator", e.to_string()))
@@ -2129,11 +2182,10 @@ impl Checker {
         Ok((origins, index.compiler_overrides.into_iter().collect()))
     }
 
-    /// Test hook: run every kernel the comparator route invokes on
+    /// Test hook: run every kernel the comparator route can invoke on
     /// `proof_ndjson` (`nanoda_bin` and `con-ron`, plus `con-leche` and
-    /// `lean4lean` under `--paranoid-quorum`), exactly as `"target-audit"`
-    /// invokes them after the Rust comparator, and return each kernel's
-    /// verdict.
+    /// `lean4lean` under `--paranoid-quorum`), as `"target-audit"` invokes
+    /// them after the Rust comparator, and return each kernel's verdict.
     #[doc(hidden)]
     pub fn run_ndjson_kernels(
         &mut self,
@@ -3239,7 +3291,12 @@ exit 4
         let gcd_req = nat_shadow_false_proof_request(&base.join("pinned-gcd"), "gcd", 6, 4, 2);
         let pinned_err = pinned.run_target(&gcd_req).unwrap_err();
         assert_eq!(pinned_err.code, 1, "{pinned_err}");
-        assert!(pinned_err.message.contains("reserved kernel namespace Nat"), "{pinned_err}");
+        // The pinned comparator pins `Nat.gcd` to its clean sysroot definition.
+        assert!(
+            pinned_err.message.contains("reserved kernel namespace Nat")
+                || pinned_err.message.contains("pinned Init primitive `Nat.gcd`"),
+            "{pinned_err}"
+        );
     }
 
     #[test]
@@ -3482,6 +3539,14 @@ exit 4
         fs::create_dir_all(copied_lean.parent().unwrap()).unwrap();
         fs::copy(&real_lean, &copied_lean).unwrap();
         fs::set_permissions(&copied_lean, fs::Permissions::from_mode(0o755)).unwrap();
+        // Pinned admission also authenticates the bundled NDJSON comparator.
+        for tool in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+            let src = real_prefix.join("bin").join(tool);
+            if src.is_file() {
+                let dst = syn_prefix.join("bin").join(tool);
+                fs::hard_link(&src, &dst).or_else(|_| fs::copy(&src, &dst).map(|_| ())).unwrap();
+            }
+        }
 
         for src_sub in ["src/lean/Init", "src/lean/Std"] {
             copy_dir_filtered(&real_prefix.join(src_sub), &syn_prefix.join(src_sub), false);
@@ -3586,6 +3651,14 @@ exit 4
         fs::create_dir_all(copied_lean.parent().unwrap()).unwrap();
         fs::copy(&real_lean, &copied_lean).unwrap();
         fs::set_permissions(&copied_lean, fs::Permissions::from_mode(0o755)).unwrap();
+        // Pinned admission also authenticates the bundled NDJSON comparator.
+        for tool in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+            let src = real_prefix.join("bin").join(tool);
+            if src.is_file() {
+                let dst = syn_prefix.join("bin").join(tool);
+                fs::hard_link(&src, &dst).or_else(|_| fs::copy(&src, &dst).map(|_| ())).unwrap();
+            }
+        }
 
         copy_dir_filtered(
             &real_prefix.join("src/lean/Init"),
@@ -3805,6 +3878,128 @@ exit 4
             "{err_notbin}"
         );
         assert!(!notbin_adm.execution_began());
+    }
+
+    /// Regression test for pinned NDJSON comparator binary authentication in
+    /// `tool_admission` and `run_target`: tampering with, removing, or
+    /// symlinking `bin/{leanexport,nanoda_bin,con-ron}` on a pinned sysroot
+    /// must fail closed with operational code 2 (`"toolchain"`) so substituting
+    /// unauthenticated discovery at the admission call site fails this test.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn tool_admission_rejects_missing_tampered_or_symlinked_comparator_binary() {
+        let real_lean = fs::canonicalize(installed_lean()).unwrap();
+        let real_prefix_out =
+            std::process::Command::new(&real_lean).arg("--print-prefix").output().unwrap();
+        assert!(real_prefix_out.status.success());
+        let real_prefix = PathBuf::from(String::from_utf8(real_prefix_out.stdout).unwrap().trim());
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let syn_prefix = base.join("sysroot");
+        let copied_lean = syn_prefix.join("bin/lean");
+        fs::create_dir_all(copied_lean.parent().unwrap()).unwrap();
+        fs::copy(&real_lean, &copied_lean).unwrap();
+        fs::set_permissions(&copied_lean, fs::Permissions::from_mode(0o755)).unwrap();
+        for tool in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+            let src = real_prefix.join("bin").join(tool);
+            if src.is_file() {
+                let dst = syn_prefix.join("bin").join(tool);
+                fs::hard_link(&src, &dst).or_else(|_| fs::copy(&src, &dst).map(|_| ())).unwrap();
+            }
+        }
+        for src_sub in ["src/lean/Init", "src/lean/Std"] {
+            copy_dir_filtered(&real_prefix.join(src_sub), &syn_prefix.join(src_sub), false);
+        }
+        let dst_lib_lean = syn_prefix.join("lib/lean");
+        fs::create_dir_all(&dst_lib_lean).unwrap();
+        for entry in fs::read_dir(real_prefix.join("lib")).unwrap() {
+            let entry = entry.unwrap();
+            let src_path = entry.path();
+            if entry.file_type().unwrap().is_file() {
+                let dst_path = syn_prefix.join("lib").join(entry.file_name());
+                fs::hard_link(&src_path, &dst_path)
+                    .or_else(|_| fs::copy(&src_path, &dst_path).map(|_| ()))
+                    .unwrap();
+            }
+        }
+        for entry in fs::read_dir(real_prefix.join("lib/lean")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let src_path = entry.path();
+            let dst_path = dst_lib_lean.join(&name);
+            let ft = fs::symlink_metadata(&src_path).unwrap().file_type();
+            if matches!(name_str.as_ref(), "Init" | "Std" | "Lean") {
+                copy_dir_filtered(&src_path, &dst_path, name_str == "Lean");
+            } else if ["Init.", "Std.", "Lean."].iter().any(|p| name_str.starts_with(p)) {
+                if ft.is_file() {
+                    fs::copy(&src_path, &dst_path).unwrap();
+                }
+            } else if ft.is_file() {
+                fs::hard_link(&src_path, &dst_path)
+                    .or_else(|_| fs::copy(&src_path, &dst_path).map(|_| ()))
+                    .unwrap();
+            }
+        }
+
+        // Control: untampered copy passes full pinned admission.
+        let mut control = Checker::new(&repo_root(), Some(&copied_lean)).unwrap();
+        control.tool_admission().unwrap();
+
+        let req = minimal_request(&base.join("req"), None);
+        for tool in ["leanexport", "nanoda_bin", "con-ron"] {
+            let dst = syn_prefix.join("bin").join(tool);
+            let real_src = real_prefix.join("bin").join(tool);
+            assert!(dst.is_file(), "missing {tool}");
+
+            // 1. Tampered bytes must fail closed in both `tool_admission` and
+            // `run_target`.
+            fs::remove_file(&dst).unwrap();
+            fs::write(&dst, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut tampered_adm = Checker::new(&repo_root(), Some(&copied_lean)).unwrap();
+            let err_adm = tampered_adm.tool_admission().unwrap_err();
+            assert_eq!((err_adm.code, err_adm.phase.as_str()), (2, "toolchain"), "{tool}: {err_adm}");
+            assert!(err_adm.message.contains("SHA-256 differs from lock"), "{tool}: {err_adm}");
+
+            let mut tampered_target = Checker::new(&repo_root(), Some(&copied_lean)).unwrap();
+            let err_tgt = tampered_target.run_target(&req).unwrap_err();
+            assert_eq!((err_tgt.code, err_tgt.phase.as_str()), (2, "toolchain"), "{tool}: {err_tgt}");
+            assert!(err_tgt.message.contains("SHA-256 differs from lock"), "{tool}: {err_tgt}");
+
+            // 2. Missing required comparator binary must fail closed.
+            fs::remove_file(&dst).unwrap();
+            let mut missing_adm = Checker::new(&repo_root(), Some(&copied_lean)).unwrap();
+            let err_missing = missing_adm.tool_admission().unwrap_err();
+            assert_eq!(
+                (err_missing.code, err_missing.phase.as_str()),
+                (2, "toolchain"),
+                "{tool}: {err_missing}"
+            );
+            assert!(
+                err_missing.message.contains("incomplete Lean NDJSON comparator binaries"),
+                "{tool}: {err_missing}"
+            );
+
+            // 3. Symlinked comparator binary (even pointing to the genuine
+            // executable) must fail closed.
+            std::os::unix::fs::symlink(&real_src, &dst).unwrap();
+            let mut sym_adm = Checker::new(&repo_root(), Some(&copied_lean)).unwrap();
+            let err_sym = sym_adm.tool_admission().unwrap_err();
+            assert_eq!((err_sym.code, err_sym.phase.as_str()), (2, "toolchain"), "{tool}: {err_sym}");
+            assert!(
+                err_sym.message.contains("symlinked NDJSON comparator binary forbidden"),
+                "{tool}: {err_sym}"
+            );
+
+            // Restore genuine hardlink before testing the next binary.
+            fs::remove_file(&dst).unwrap();
+            fs::hard_link(&real_src, &dst)
+                .or_else(|_| fs::copy(&real_src, &dst).map(|_| ()))
+                .unwrap();
+        }
     }
 
     #[test]

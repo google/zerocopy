@@ -1127,6 +1127,50 @@ fn logical_lib_symlinks_stay_within(logical_lib: &Path, canon_lib: &Path) -> boo
     saw_symlink
 }
 
+/// Main-thread stack limit (`RLIMIT_STACK`) for the single-threaded
+/// `nanoda_bin` rerun after a worker stack overflow (16 GiB, clamped to the
+/// inherited hard limit). Only touched pages are committed, so the limit only
+/// bounds recursion depth; the stock 8 MiB default overflows on real
+/// `zerocopy` proof exports.
+const NANODA_STACK_RLIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+/// Whether a failed `nanoda_bin` run died from a thread overflowing its stack,
+/// as reported by the Rust runtime's stack-overflow handler. This only selects
+/// a single-threaded rerun; it never decides a verdict.
+fn nanoda_stack_overflowed(output: &Output) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains("has overflowed its stack")
+}
+
+/// Express absolute `target` relative to absolute directory `base` (for
+/// example `../../lib`), so a child running in `base` can name `target`
+/// without repeating any `:` from their shared ancestors.
+fn relative_path_from(base: &Path, target: &Path, phase: &str) -> Result<String, Failure> {
+    let base: Vec<_> = base.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    if !base.first().is_some_and(|c| matches!(c, Component::RootDir))
+        || !target_parts.first().is_some_and(|c| matches!(c, Component::RootDir))
+    {
+        return Err(Failure::operational(
+            phase,
+            format!("cannot relativize non-absolute path {}", target.display()),
+        ));
+    }
+    let common = base.iter().zip(&target_parts).take_while(|(a, b)| a == b).count();
+    let mut rel = PathBuf::new();
+    for _ in common..base.len() {
+        rel.push("..");
+    }
+    for part in &target_parts[common..] {
+        rel.push(part);
+    }
+    if rel.as_os_str().is_empty() {
+        rel.push(".");
+    }
+    rel.into_os_string()
+        .into_string()
+        .map_err(|_| Failure::operational(phase, "non-UTF-8 relative LEAN_PATH entry"))
+}
+
 /// Require a canonical pinned Lean executable to reside under
 /// `<prefix>/bin/<name>` so its `$ORIGIN/..` (ELF `DT_RUNPATH`) or
 /// `@executable_path/..` (Mach-O `LC_RPATH`) library search path resolves to a
@@ -2310,6 +2354,18 @@ impl Checker {
             ));
         }
 
+        // Every catalog pins the distribution's comparator binaries; the
+        // synthetic unit-test stubs again have none.
+        #[cfg(test)]
+        let ndjson_tools = if crate::toolchain::locked_lean_runtime(&lean_sha).is_some() {
+            Some(crate::toolchain::verify_pinned_ndjson_comparator_tools(&prefix, &lean_sha)?)
+        } else {
+            None
+        };
+        #[cfg(not(test))]
+        let ndjson_tools =
+            Some(crate::toolchain::verify_pinned_ndjson_comparator_tools(&prefix, &lean_sha)?);
+
         let library_lock_path = self.root.join("trusted/audit/library-lock.json");
         let library_lock = if fs::symlink_metadata(&library_lock_path).is_ok() {
             regular(&library_lock_path, "library-lock")?;
@@ -2346,7 +2402,7 @@ impl Checker {
             inspector_olean: None,
             runtime_libs_verified,
             spec_preflight_olean: None,
-            ndjson_tools: None,
+            ndjson_tools,
         });
         Ok(self.admitted.as_mut().unwrap())
     }
@@ -3598,12 +3654,22 @@ impl Checker {
     fn uses_spec_preflight(&self, mode: &str) -> Result<bool, Failure> {
         let adm = self.admitted()?;
         if adm.spec_preflight.is_none() {
+            if matches!(mode, "sysroot-consts" | "target-consts") {
+                return Err(Failure::operational(
+                    mode,
+                    "the NDJSON comparator requires trusted/audit/SpecPreflight.lean",
+                ));
+            }
             return Ok(false);
         }
         Ok(match mode {
             "sysroot-consts" | "target-consts" => true,
             "spec-preflight" if self.spec_preflight_mode_via_spec_preflight => true,
-            "headers" | "spec-preflight" | "resolve-imports" => adm.ndjson_tools.is_some(),
+            // Pinned mode keeps `TrustedBoundary.lean`'s preflight checks
+            // alongside the comparator (see `audit_elaborated_target`).
+            "headers" | "spec-preflight" | "resolve-imports" => {
+                adm.ndjson_tools.is_some() && adm.unpinned
+            }
             _ => false,
         })
     }
@@ -4253,10 +4319,30 @@ impl Checker {
         let mapper = PathMapper::new(&runtime, &ro_mounts, &rw_out, &rw_tmp);
 
         let sysroot_mapped = mapper.map_str(&sysroot_lib_lean)?;
-        let lean_path = if let Some(root) = extra_olean_root {
-            format!("{}:{sysroot_mapped}", mapper.map_str(root)?)
+        // Outside `bwrap`, mapped paths are host paths, and a `:` in one (for
+        // example from `TMPDIR`) would split `LEAN_PATH`. There the child runs
+        // in `tmp_dir`, so name the stage-local `.olean` root relative to it,
+        // as the inspector does with `"../in"`, and refuse any entry that
+        // still contains the delimiter.
+        let lean_path = if runtime.backend == ActiveSandbox::LinuxBwrap {
+            if let Some(root) = extra_olean_root {
+                format!("{}:{sysroot_mapped}", mapper.map_str(root)?)
+            } else {
+                sysroot_mapped
+            }
         } else {
-            sysroot_mapped
+            let mut entries = Vec::new();
+            if let Some(root) = extra_olean_root {
+                entries.push(relative_path_from(&tmp_dir, root, phase)?);
+            }
+            entries.push(sysroot_mapped);
+            if let Some(entry) = entries.iter().find(|e| e.contains(':')) {
+                return Err(Failure::operational(
+                    phase,
+                    format!("leanexport LEAN_PATH entry {entry} contains ':'"),
+                ));
+            }
+            entries.join(":")
         };
         let mut extra_env = BTreeMap::new();
         extra_env.insert("LEAN_ABORT_ON_PANIC".to_string(), "1".to_string());
@@ -4554,6 +4640,56 @@ impl Checker {
         allow_sorry_in_proof: bool,
     ) -> Result<(), Failure> {
         let phase = "ndjson-nanoda";
+        let input = (proof_ndjson_host, proof_ndjson_sha256);
+        // `nanoda_bin` checks on worker threads with a stack size it fixes
+        // itself (`RUST_MIN_STACK` does not raise it), and deep real-world
+        // exports overflow it. With one thread it checks on the main thread,
+        // whose stack `RLIMIT_STACK` bounds, but much more slowly. So check
+        // with several threads first and rerun single-threaded with a large
+        // stack limit only if a worker overflowed its stack. The rerun's own
+        // exit status is the verdict, so it cannot turn a rejection into an
+        // acceptance.
+        let workers = crate::toolchain::default_compile_workers(4);
+        let initial_stack = (workers == 1).then_some(NANODA_STACK_RLIMIT_BYTES);
+        let mut output =
+            self.run_ndjson_nanoda_once(input, allow_sorry_in_proof, workers, initial_stack)?;
+        if workers > 1 && !output.status.success() && nanoda_stack_overflowed(&output) {
+            output = self.run_ndjson_nanoda_once(
+                input,
+                allow_sorry_in_proof,
+                1,
+                Some(NANODA_STACK_RLIMIT_BYTES),
+            )?;
+        }
+        check_lean_stderr_panic(phase, &output)?;
+        if !output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(Failure::policy(
+                phase,
+                format!(
+                    "nanoda_bin rejected proof export (exit {:?}): {} {}",
+                    output.status.code(),
+                    stdout.trim(),
+                    stderr.trim()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run `nanoda_bin` once with `num_threads` workers and, if `stack_bytes`
+    /// is set, that main-thread stack limit, re-hashing the binary before and
+    /// after and enforcing empty `rw_out`. Returns the raw output; the caller
+    /// decides the verdict.
+    fn run_ndjson_nanoda_once(
+        &mut self,
+        (proof_ndjson_host, proof_ndjson_sha256): (&Path, &str),
+        allow_sorry_in_proof: bool,
+        num_threads: usize,
+        stack_bytes: Option<u64>,
+    ) -> Result<Output, Failure> {
+        let phase = "ndjson-nanoda";
         let (nanoda_host, expected_sha) = {
             let adm = self.admitted()?;
             let tools = adm.ndjson_tools.as_ref().ok_or_else(|| {
@@ -4586,11 +4722,7 @@ impl Checker {
         let mapper = PathMapper::new(&runtime, &ro_mounts, &rw_out, &rw_tmp);
 
         let mapped_ndjson = mapper.map_str(&in_ndjson)?;
-        let cfg = build_nanoda_config_json(
-            &mapped_ndjson,
-            allow_sorry_in_proof,
-            crate::toolchain::default_compile_workers(4),
-        );
+        let cfg = build_nanoda_config_json(&mapped_ndjson, allow_sorry_in_proof, num_threads);
         let cfg_host = in_dir.join("nanoda_config.json");
         let cfg_bytes = serde_json::to_vec(&cfg)
             .map_err(|e| Failure::operational(phase, format!("serialize nanoda config: {e}")))?;
@@ -4611,13 +4743,19 @@ impl Checker {
             extra_env,
             timeout: self.child_timeout,
         };
-        let output = runtime.execute_with_profile(&policy, SeccompProfile::PureKernel);
+        let output = match stack_bytes {
+            Some(stack_bytes) => runtime.execute_with_profile_and_stack_rlimit(
+                &policy,
+                SeccompProfile::PureKernel,
+                stack_bytes,
+            ),
+            None => runtime.execute_with_profile(&policy, SeccompProfile::PureKernel),
+        };
         let out_nonempty = fs::read_dir(&out_dir)
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(true);
         let _ = fs::remove_dir_all(&tmp_dir);
         let output = output?;
-        check_lean_stderr_panic(phase, &output)?;
         let post_sha = sha256_file_deref(&nanoda_host, phase)?;
         if !post_sha.eq_ignore_ascii_case(&expected_sha) {
             return Err(Failure::operational(
@@ -4628,20 +4766,7 @@ impl Checker {
         if out_nonempty {
             return Err(Failure::operational("door1", "unexpected output files from nanoda_bin"));
         }
-        if !output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Failure::policy(
-                phase,
-                format!(
-                    "nanoda_bin rejected proof export (exit {:?}): {} {}",
-                    output.status.code(),
-                    stdout.trim(),
-                    stderr.trim()
-                ),
-            ));
-        }
-        Ok(())
+        Ok(output)
     }
 
     /// Execute a standalone NDJSON kernel binary (`con-ron`, `con-leche`, or
@@ -6492,6 +6617,23 @@ exit 1
         let proof_args = build_lean_compile_args(setup, out, src, 2048, false, true, false);
         assert!(!proof_args.iter().any(|a| a.contains("autoImplicit")));
         assert!(!proof_args.iter().any(|a| a.contains("relaxedAutoImplicit")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nanoda_stack_overflow_is_recognized_only_from_the_runtime_message() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let output = |stderr: &str| Output {
+            status: std::process::ExitStatus::from_raw(libc::SIGABRT),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        assert!(nanoda_stack_overflowed(&output(
+            "\nthread '<unnamed>' has overflowed its stack\nfatal runtime error: stack overflow, aborting\n"
+        )));
+        assert!(!nanoda_stack_overflowed(&output("unpermitted axiom sorryAx\n")));
+        assert!(!nanoda_stack_overflowed(&output("")));
     }
 
     #[cfg(unix)]
