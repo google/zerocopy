@@ -536,3 +536,11 @@ fn max_steps_counts_ascii_conversions_and_tests() {
     .unwrap();
     assert!(l.spec_lean.contains("«ascii» - (32 : Int)"), "{}", l.spec_lean);
 }
+
+#[test]
+fn max_steps_matches_byte_literal_patterns() {
+    let l = lower_one(&wrap("max_steps = match c { b'a'..=b'z' => 2, _ => 1 }", "fn f(c: u8)"))
+        .unwrap();
+    let want = "((97 : Nat) ≤ «match» ∧ «match» ≤ (122 : Nat))";
+    assert!(l.spec_lean.contains(want), "missing {want} in\n{}", l.spec_lean);
+}

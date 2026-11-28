@@ -3126,6 +3126,71 @@ fn ascii_methods_are_checked_strictly() {
 }
 
 #[test]
+fn byte_literals_are_u8_literals() {
+    let lean = |clause: &str, sig: &str| {
+        lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean
+    };
+    let has = |text: &str, want: &str| assert!(text.contains(want), "missing {want} in\n{text}");
+    // A byte literal is the `u8` of its byte, escapes included.
+    for (lit, value) in [
+        ("b'a'", 97),
+        ("b'0'", 48),
+        (r"b'\n'", 10),
+        (r"b'\t'", 9),
+        (r"b'\0'", 0),
+        (r"b'\x7F'", 127),
+        (r"b'\xff'", 255),
+        (r"b'\\'", 92),
+        (r"b'\''", 39),
+        ("b' '", 32),
+    ] {
+        has(
+            &lean(&format!("requires(a == {lit})"), "fn f(a: u8)"),
+            &format!("((specInt (specArg q 0)) = ({value} : Int))"),
+        );
+    }
+    // Byte literals are patterns and range bounds, alone or joined with `|`.
+    let text = lean(
+        "ensures(|r| r == match a { b'0'..=b'9' => 1u8, b'a'..=b'f' | b'A'..=b'F' => 2u8, \
+         b'_' => 3u8, _ => 0u8 })",
+        "fn f(a: u8) -> u8",
+    );
+    has(&text, "((48 : Int) ≤ «match» ∧ «match» ≤ (57 : Int))");
+    has(
+        &text,
+        "(((97 : Int) ≤ «match» ∧ «match» ≤ (102 : Int)) ∨ ((65 : Int) ≤ «match» ∧ «match» ≤ \
+         (70 : Int)))",
+    );
+    has(&text, "(«match» = (95 : Int))");
+    // As `u8`s, they type untyped operands and scrutinees, take methods, and
+    // may be lifted into `math`.
+    for clause in [
+        "requires(match 5 { b'a' => true, _ => false })",
+        "requires(math(b'z') - math(b'a') == 25)",
+        "requires(b'a'.to_ascii_uppercase() == b'A')",
+        "requires(wrapping_sub(a, b'0') < 10)",
+        "requires(b'a' as u32 == 97u32)",
+        "requires(match a { n @ b'1'..=b'9' => math(100) / math(n) >= 1, _ => true })",
+    ] {
+        lean(clause, "fn f(a: u8) -> bool");
+    }
+    let sig = "fn f(a: u8, w: u16)";
+    for (clause, code) in [
+        ("requires(w == b'a')", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(match w { b'a' => true, _ => false })", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(match a { -b'a' => true, _ => false })", "E_ANNEAL_SPEC_LITERAL_RANGE"),
+        ("requires(a == 'a')", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(a == b'a'u8)", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(a == b\"a\")", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+        ("requires(match a { 'a' => true, _ => false })", "E_ANNEAL_SPEC_UNSUPPORTED_EXPR"),
+    ] {
+        expect_error(&wrap(clause, sig), code);
+    }
+    let r = expect_error(&wrap("requires(a == 'a')", sig), "E_ANNEAL_SPEC_UNSUPPORTED_EXPR");
+    assert!(r.contains("only integer, byte, and boolean literals"), "{r}");
+}
+
+#[test]
 fn match_range_patterns_lower_exactly() {
     let lean = |clause: &str, sig: &str| {
         lower_one(&wrap(clause, sig)).unwrap_or_else(|e| panic!("{clause}: {e:?}")).spec_lean

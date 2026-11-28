@@ -104,7 +104,8 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `abs_diff`, `wrapping_*`, `no_overflow_*`, or `saturating_*`, and its parameters may not be named `Int`, `Nat`, `True`, `False`, `Trusted`, `Min`, `Max`, `Spec`, `Specs`, or `_root_`. |
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
 
-Expressions: `true`/`false`, integer literals (with optional suffix), the
+Expressions: `true`/`false`, integer literals (with optional suffix), byte
+literals such as `b'a'`, which are `u8`s as in Rust, the
 integer constants `T::MIN`, `T::MAX`, and `T::BITS` for a fixed-width integer
 type `T`, parameters, the `ensures` binder, `!`, unary `-`, `&&`, `||`, `==>`
 (right-associative), `<==>`, comparisons, `+ - * / %`, `& | ^ << >>` and `!`
@@ -345,8 +346,8 @@ block.
 
 A `match` examines a `bool` or integer scrutinee and takes the first arm whose
 pattern matches. A pattern is `_`, a name, `true` or `false`, an integer
-literal (optionally negative or suffixed), an integer constant such as
-`u8::MAX`, or an inclusive range `lo..=hi` whose bounds are literals or
+literal (optionally negative or suffixed) or byte literal, an integer constant
+such as `u8::MAX`, or an inclusive range `lo..=hi` whose bounds are literals or
 constants, and literals and ranges may be joined with `|`. A name binds the
 scrutinee and follows the `let` rules. So does `name` in `name @ pattern`,
 which binds the scrutinee in an arm that tests any other pattern, as in

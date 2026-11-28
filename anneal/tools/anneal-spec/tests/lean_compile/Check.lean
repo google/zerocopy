@@ -494,6 +494,20 @@ example : pure_at_npot 1000 = 1024 := by unfold pure_at_npot; decide
 example : pure_at_npot 32768 = 32768 := by unfold pure_at_npot; decide
 example : pure_at_npot 32769 = 0 := by unfold pure_at_npot; decide
 
+-- Byte literals are the `u8`s of their bytes.
+example : pure_hex_val 48 = 0 := by unfold pure_hex_val; decide
+example : pure_hex_val 57 = 9 := by unfold pure_hex_val; decide
+example : pure_hex_val 97 = 10 := by unfold pure_hex_val; decide
+example : pure_hex_val 102 = 15 := by unfold pure_hex_val; decide
+example : pure_hex_val 65 = 10 := by unfold pure_hex_val; decide
+example : pure_hex_val 70 = 15 := by unfold pure_hex_val; decide
+example : pure_hex_val 103 = 255 := by unfold pure_hex_val; decide
+example : pure_hex_val 47 = 255 := by unfold pure_hex_val; decide
+example : pure_is_sep 10 := by unfold pure_is_sep; decide
+example : pure_is_sep 44 := by unfold pure_is_sep; decide
+example : pure_is_sep 92 := by unfold pure_is_sep; decide
+example : ¬ pure_is_sep 11 := by unfold pure_is_sep; decide
+
 -- The `u8` ASCII classes at the boundaries of every class (bit `i` is the
 -- `i`-th class in `ascii_bits`), and the case conversions around the letters.
 example : pure_ascii_bits 0 = 1025 := by unfold pure_ascii_bits; decide

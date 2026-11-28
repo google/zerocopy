@@ -806,6 +806,22 @@ anneal::external_spec! {
         a.to_ascii_lowercase()
     }
 
+    // Byte literals, as values and as patterns.
+    #[anneal::pure]
+    fn hex_val(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => wrapping_sub(c, b'0'),
+            b'a'..=b'f' => wrapping_add(wrapping_sub(c, b'a'), 10),
+            b'A'..=b'F' => wrapping_add(wrapping_sub(c, b'A'), 10),
+            _ => 255,
+        }
+    }
+
+    #[anneal::pure]
+    fn is_sep(c: u8) -> bool {
+        c == b'\n' || c == b',' || c == b'\\'
+    }
+
     #[anneal::pure]
     fn npot_u64(a: u64) -> u64 {
         match a {

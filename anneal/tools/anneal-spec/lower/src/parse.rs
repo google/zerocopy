@@ -697,10 +697,10 @@ fn parse_arms(stream: TokenStream, span: Span) -> Result<Vec<Arm>, Diagnostic> {
 /// The diagnostic for an unsupported pattern.
 fn unsupported_pat(span: Span, msg: &str) -> Diagnostic {
     Diagnostic::new("E_ANNEAL_SPEC_UNSUPPORTED_EXPR", span, msg).help(
-        "a pattern may be `_`, a name, `true`, `false`, an integer literal, an integer constant \
-         such as `u8::MAX`, an inclusive range of them such as `0..=9`, or several of the \
-         literals and ranges joined with `|`, and a name may bind any but `_` or a name, as in \
-         `n @ 1..=9` or `n @ (2 | 4)`",
+        "a pattern may be `_`, a name, `true`, `false`, an integer or byte literal, an integer \
+         constant such as `u8::MAX`, an inclusive range of them such as `0..=9`, or several of \
+         the literals and ranges joined with `|`, and a name may bind any but `_` or a name, as \
+         in `n @ 1..=9` or `n @ (2 | 4)`",
     )
 }
 
@@ -1054,10 +1054,16 @@ fn parse_literal(lit: proc_macro2::Literal, span: Span) -> Result<Expr, Diagnost
             };
             Ok(Expr { kind: ExprKind::Int(value, suffix), span })
         }
+        // As in Rust, a byte literal such as `b'a'` is a `u8`. Rust rejects
+        // a suffix on one, so this does too.
+        syn::Lit::Byte(b) if b.suffix().is_empty() => {
+            let ty = int_ty("u8").expect("`u8` is an integer type");
+            Ok(Expr { kind: ExprKind::Int(u128::from(b.value()), Some(ty)), span })
+        }
         _ => Err(Diagnostic::new(
             "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
             span,
-            "only integer and boolean literals are supported in profile v1",
+            "only integer, byte, and boolean literals are supported in profile v1",
         )),
     }
 }
