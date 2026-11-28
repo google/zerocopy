@@ -632,7 +632,8 @@ applies symmetric transitive library bans in `"sysroot-consts"` and
      `System.SearchPath`, `System.Uri`, `System.Platform.*` (except
      `System.Platform.{numBits, getNumBits, numBits_eq}`), and
      `forbiddenPureIdentifiers` (`includeStr`, `loadDynlib`, `loadPlugin`,
-     `dbgTrace*`, `dbgSleep`, `dbgStackTrace*`, and `lean_*` externs), and
+     `dbgTrace*`, `dbgSleep`, `dbgStackTrace*`, `withPtrAddr*`, `withPtrEq*`,
+     `ptrAddrUnsafe`, `ptrEq*`, `isExclusiveUnsafe`, and `lean_*` externs), and
      free of disallowed `Lean.aliasExtension` exports (`Trusted`-root,
      reserved-root, disallowed/`autoParam`/panic, `unsafe`, `partial`,
      unapproved-axiom, non-allowlisted `opaque`, and non-foundation `@[extern]`

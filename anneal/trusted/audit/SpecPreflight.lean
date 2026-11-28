@@ -292,16 +292,21 @@ open via `import all`. -/
 def allowedTheoryImportAllModules : List Name :=
   [`Init.Data.Nat.Bitwise.Basic]
 
-/-- Pure-signature debug, dynamic-library loading, and file-embedding
-identifiers rejected explicitly in `"spec-preflight"`, closing
-`Init/Util.lean`'s
-`lean_dbg_*` externs, `Lean.LoadDynlib` / `loadDynlib` / `loadPlugin`, and
+/-- Pure-signature debug, pointer-identity/reference-count inspection,
+dynamic-library loading, and file-embedding identifiers rejected explicitly in
+`"spec-preflight"`, closing `Init/Util.lean`'s `lean_dbg_*` and
+`lean_ptr_addr`/`lean_is_exclusive_obj` externs (`withPtrAddr`, `withPtrEq`,
+`withPtrEqDecEq`), `Lean.LoadDynlib` / `loadDynlib` / `loadPlugin`, and
 `includeStr`. -/
 def forbiddenPureIdentifiers : List Name := [
   `dbgTrace, `dbgTraceVal, `dbgTraceIfShared,
   `dbgStackTrace, `dbgStackTraceIf, `dbgSleep,
   `lean_dbg_trace, `lean_dbg_trace_if_shared,
   `lean_dbg_stack_trace, `lean_dbg_sleep,
+  `withPtrAddr, `withPtrEq, `withPtrEqDecEq,
+  `ptrAddrUnsafe, `withPtrAddrUnsafe, `withPtrEqUnsafe,
+  `ptrEq, `ptrEqList, `isExclusiveUnsafe,
+  `lean_ptr_addr, `lean_is_exclusive_obj,
   `loadDynlib, `loadPlugin,
   `lean_load_dynlib, `lean_load_plugin,
   `lean_dynlib_load, `lean_dynlib_get, `lean_dynlib_symbol_run_as_init,
@@ -536,6 +541,7 @@ beneath them. -/
 def forbiddenSpecDeclRootNamespaces : List Name :=
   forbiddenSpecRootNamespaces ++ [
     `Trusted, `Anneal, `Proof, `Expected, `Captured,
+    `IncorrectnessCheck, `IncorrectnessExpected,
     `SpecPreflight, `TrustedBoundary, `Init, `Std,
     `Nat, `String, `Char, `Bool, `Int, `Int8, `Int16, `Int32, `Int64, `ISize,
     `UInt8, `UInt16, `UInt32, `UInt64, `USize, `BitVec, `Float, `Float32,
@@ -1518,7 +1524,8 @@ def reservedKernelRoots : List Name :=
    `LeanIR, `System, `IO, `Task, `Thunk, `Unit, `PUnit, `Empty, `PEmpty, `True,
    `False, `And, `Or, `Not, `Iff, `Exists, `Sigma, `PSigma, `Decidable,
    `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,
-   `Expected, `Captured, `SpecPreflight, `TrustedBoundary]
+   `Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected,
+   `SpecPreflight, `TrustedBoundary]
 
 /-- Return `true` when `n` (ignoring private prefixes) names `Lean.Syntax` or a
 declaration beneath `Lean.Syntax`. -/
@@ -2086,6 +2093,8 @@ def collectTargetConsts (j : Json) (foundation : Array Name) : IO Json := do
         let badAliasReserved :=
           if aliasRoot == `Captured then targetRole != "capture"
           else if aliasRoot == `Expected then targetRole != "expected"
+          else if aliasRoot == `Proof then
+            targetRole != "proof" || isAnnealModuleName t
           else reservedKernelRoots.contains aliasRoot
         if badAliasReserved then
           fail (s!"target module {t} cannot export alias " ++

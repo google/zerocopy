@@ -914,15 +914,21 @@ def forbiddenPureTermKinds : NameSet := .ofList [
   `Lean.Parser.Term.doDbgTrace, `Lean.Parser.Term.doIdbg,
   `Lean.Parser.Tactic.dbgTrace, `termPrintln!__]
 
-/-- Pure-signature debug, dynamic-library loading, and file-embedding
-identifiers rejected explicitly in both Pass-1 `"preflight"` and
-`"spec-preflight"`, closing `Init/Util.lean`'s `lean_dbg_*` externs,
-`Lean.LoadDynlib` / `loadDynlib` / `loadPlugin`, and `includeStr`. -/
+/-- Pure-signature debug, pointer-identity/reference-count inspection,
+dynamic-library loading, and file-embedding identifiers rejected explicitly in
+both Pass-1 `"preflight"` and `"spec-preflight"`, closing `Init/Util.lean`'s
+`lean_dbg_*` and `lean_ptr_addr`/`lean_is_exclusive_obj` externs (`withPtrAddr`,
+`withPtrEq`, `withPtrEqDecEq`), `Lean.LoadDynlib` / `loadDynlib` / `loadPlugin`,
+and `includeStr`. -/
 def forbiddenPureIdentifiers : List Name := [
   `dbgTrace, `dbgTraceVal, `dbgTraceIfShared,
   `dbgStackTrace, `dbgStackTraceIf, `dbgSleep,
   `lean_dbg_trace, `lean_dbg_trace_if_shared,
   `lean_dbg_stack_trace, `lean_dbg_sleep,
+  `withPtrAddr, `withPtrEq, `withPtrEqDecEq,
+  `ptrAddrUnsafe, `withPtrAddrUnsafe, `withPtrEqUnsafe,
+  `ptrEq, `ptrEqList, `isExclusiveUnsafe,
+  `lean_ptr_addr, `lean_is_exclusive_obj,
   `loadDynlib, `loadPlugin,
   `lean_load_dynlib, `lean_load_plugin,
   `lean_dynlib_load, `lean_dynlib_get, `lean_dynlib_symbol_run_as_init,
@@ -991,6 +997,38 @@ partial def stripRootAndPrivatePrefixes (n : Name) : Name :=
   if p == s then s
   else stripRootAndPrivatePrefixes p
 
+/-- Return `true` when any string component of `id` contains `'!'` (blocking
+panicking partial helpers such as `head!`, `get!`, `getElem!`, `back!`,
+`getLast!`, `tail!`, `get!Internal`, etc.). -/
+def hasBangComponent (id : Name) : Bool :=
+  id.components.any fun
+    | .str .anonymous seg => seg.contains '!'
+    | _ => false
+
+/-- Runtime panic primitives and panicking helpers rejected in repository
+source preflight (`"preflight"` and `"correspondence-preflight"`) and compiled
+repository `.olean` audits (`"audit"` and `"correspondence-audit"`). Kept
+separate from `forbiddenPureIdentifiers` because
+`isForbiddenSpecTransitiveConst` walks `Init`/`Std` foundation helpers
+transitively, where `deriving Repr` in target specifications legitimately
+reaches `Init.Data.String` internals referencing `panicWithPosWithDecl`. -/
+def forbiddenRepoPanicIdentifiers : List Name := [
+  `panic, `panicCore, `panicWithPos, `panicWithPosWithDecl,
+  `outOfBounds, `mkPanicMessage, `mkPanicMessageWithDecl,
+  `String.Pos.sliceOrPanic, `String.Slice.Pos.sliceOrPanic]
+
+/-- Return `true` when `n` (ignoring `_root_` and `_private` prefixes) names a
+panic primitive in `forbiddenRepoPanicIdentifiers`, a `.sliceOrPanic` helper,
+or any `'!'`-containing helper (`hasBangComponent`, such as `GetElem?.getElem!`,
+`List.head!`, or `Option.get!`). -/
+def isForbiddenRepoPanicRef (n : Name) : Bool :=
+  let u := stripRootAndPrivatePrefixes n
+  forbiddenRepoPanicIdentifiers.contains u ||
+    hasBangComponent u ||
+    u.components.any fun
+      | .str .anonymous seg => seg == "sliceOrPanic"
+      | _ => false
+
 /-- Return `true` when normalized constant or alias name `u` (after
 `stripRootAndPrivatePrefixes`) is empty, retains a malformed `_private` prefix
 without a numeric module separator, or embeds a non-leading `_root_`
@@ -1051,7 +1089,15 @@ def reservedKernelRoots : List Name :=
    `LeanIR, `System, `IO, `Task, `Thunk, `Unit, `PUnit, `Empty, `PEmpty, `True,
    `False, `And, `Or, `Not, `Iff, `Exists, `Sigma, `PSigma, `Decidable,
    `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,
-   `Expected, `Captured, `SpecPreflight, `TrustedBoundary]
+   `Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected,
+   `SpecPreflight, `TrustedBoundary]
+
+/-- Target verification and refutation root namespaces that no Anneal
+repository module (`trusted/`, `theory/`, or `correspondence/`) may declare
+constants or export aliases under. -/
+def reservedRepoTargetDeclRoots : List Name :=
+  [`Expected, `Captured, `Proof, `IncorrectnessCheck, `IncorrectnessExpected,
+   `Spec, `Specs, `SpecPreflight, `TrustedBoundary]
 
 /-- Kernel-accelerated constant names in Lean's C++ reducer (`reduce_nat` and
 `reduce_string`). Even a `theorem` with one of these names triggers kernel WHNF
@@ -1263,7 +1309,8 @@ def validateRepoExport (currNs : Name) (openDecls : List OpenDecl)
   for itemId in itemIds do
     unless isValidSourceIdent itemId do
       fail s!"invalid export item {itemId}"
-    if forbiddenPureIdentifiers.contains itemId || itemId == `autoParam ||
+    if forbiddenPureIdentifiers.contains itemId ||
+        isForbiddenRepoPanicRef itemId || itemId == `autoParam ||
         itemId == `optParam then
       fail s!"disallowed export item {itemId}"
   for ns in candidateOpenNamespaces currNs openDecls nsId do
@@ -1271,7 +1318,8 @@ def validateRepoExport (currNs : Name) (openDecls : List OpenDecl)
       fail s!"cannot export from forbidden namespace {ns}"
     for itemId in itemIds do
       let full := ns ++ itemId
-      if forbiddenPureIdentifiers.contains full || full == `autoParam ||
+      if forbiddenPureIdentifiers.contains full ||
+          isForbiddenRepoPanicRef full || full == `autoParam ||
           full == `optParam ||
           isForbiddenPureNamespace full (banLeanRoot := true) then
         fail s!"disallowed export item {full}"
@@ -1282,10 +1330,12 @@ def validateRepoExport (currNs : Name) (openDecls : List OpenDecl)
       fail (s!"non-Trusted module cannot export alias {aliasName} in " ++
         "Trusted namespace")
     if kernelAcceleratedNames.contains aliasName ||
-        reservedKernelRoots.contains aliasRoot then
+        reservedKernelRoots.contains aliasRoot ||
+        reservedRepoTargetDeclRoots.contains aliasRoot then
       fail (s!"cannot export alias {aliasName} in reserved kernel " ++
         s!"namespace {aliasRoot}")
     if forbiddenPureIdentifiers.contains aliasName ||
+        isForbiddenRepoPanicRef aliasName ||
         aliasName == `autoParam || aliasName == `optParam ||
         isForbiddenPureNamespace aliasName (banLeanRoot := true) then
       fail s!"disallowed export alias {aliasName}"
@@ -1304,14 +1354,20 @@ def allowedRepoSurfaceLeanDecls : List Name := [
   `Lean.Order.FlatOrder.instCCPO,
   `Lean.Order.FlatOrder.rel.refl]
 
-/-- Reject `val` if `cand` matches `forbiddenPureIdentifiers`, `autoParam`,
+/-- Reject `val` if `cand` matches `forbiddenPureIdentifiers`,
+`isForbiddenRepoPanicRef` (outside an exact record-field or dotted-constructor
+slot `allowedFieldOrCtor?`—compiled `.olean` audit still checks every resolved
+constant unconditionally via `isForbiddenRepoMetaConst`), `autoParam`,
 `optParam`, or `isForbiddenPureNamespace (banLeanRoot := true)` (outside
 `allowedRepoSurfaceLeanDecls` when `allowRepoSurfaceLean` is `true`). -/
 def checkPureIdentRef (val cand : Name)
-    (allowRepoSurfaceLean : Bool := false) : IO Unit := do
+    (allowRepoSurfaceLean : Bool := false)
+    (allowedFieldOrCtor? : Option Name := none) : IO Unit := do
   let u := stripLeadingRootPrefix cand
-  if forbiddenPureIdentifiers.contains u || u == `autoParam ||
-      u == `optParam ||
+  let panicBlocked :=
+    isForbiddenRepoPanicRef u && allowedFieldOrCtor? != some val
+  if forbiddenPureIdentifiers.contains u || panicBlocked ||
+      u == `autoParam || u == `optParam ||
       (isForbiddenPureNamespace u (banLeanRoot := true) &&
         !(allowRepoSurfaceLean && allowedRepoSurfaceLeanDecls.contains u)) then
     fail s!"disallowed reference {val}"
@@ -1341,7 +1397,8 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
     (requirePrelude : Bool := true)
     (currNs : Name := .anonymous) (openDecls : List OpenDecl := [])
     (checkPureRefs : Bool := true) (isTrusted : Bool := false)
-    (allowLocalSemireducible : Bool := false) :
+    (allowLocalSemireducible : Bool := false)
+    (allowedFieldOrCtor? : Option Name := none) :
     IO Unit := do
   match s with
   | .missing => fail "unexpected missing syntax node"
@@ -1351,9 +1408,9 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       fail s!"invalid identifier {val}"
     if checkPureRefs then
       let allowLean := requirePrelude && !isTrusted
-      checkPureIdentRef val val allowLean
+      checkPureIdentRef val val allowLean allowedFieldOrCtor?
       for cand in candidateOpenNamespaces currNs openDecls val do
-        checkPureIdentRef val cand allowLean
+        checkPureIdentRef val cand allowLean allowedFieldOrCtor?
   | .node _ k args =>
     -- The one admitted `local` attribute (see `localSemireducibleAllowlist`).
     -- `allowLocalSemireducible` is set only for top-level commands of
@@ -1399,6 +1456,32 @@ partial def inspectSyntax (allowedKinds : NameSet) (s : Syntax)
       for child in args do
         inspectSyntax allowedKinds child requirePrelude currNs openDecls
           checkPureRefs isTrusted
+    else if k == ``Parser.Term.structInstField && args.size == 2 &&
+        !args[1]!.isNone &&
+        args[0]!.isOfKind ``Parser.Term.structInstLVal &&
+        args[0]!.getArgs.size == 2 then
+      let lval := args[0]!
+      unless allowedKinds.contains ``Parser.Term.structInstLVal do
+        fail s!"unsupported syntax kind {``Parser.Term.structInstLVal}"
+      inspectNodeKind ``Parser.Term.structInstLVal lval.getArgs requirePrelude
+      inspectSyntax allowedKinds lval[0] requirePrelude currNs openDecls
+        checkPureRefs isTrusted (allowedFieldOrCtor? := some `panic)
+      inspectSyntax allowedKinds lval[1] requirePrelude currNs openDecls
+        checkPureRefs isTrusted
+      inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted
+    else if k == ``Parser.Term.proj && args.size == 3 then
+      inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted
+      inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted
+      inspectSyntax allowedKinds args[2]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted (allowedFieldOrCtor? := some `panic)
+    else if k == ``Parser.Term.dotIdent && args.size == 2 then
+      inspectSyntax allowedKinds args[0]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted
+      inspectSyntax allowedKinds args[1]! requirePrelude currNs openDecls
+        checkPureRefs isTrusted (allowedFieldOrCtor? := some `outOfBounds)
     else
       for child in args do
         inspectSyntax allowedKinds child requirePrelude currNs openDecls
@@ -1676,10 +1759,16 @@ partial def applyCommandScope (scopedNamespaces scopedPrefixes : NameSet)
         applyCommandScope scopedNamespaces scopedPrefixes tmpEnv tmpScopes child
     return (Parser.parserExtension.popScope tmpEnv, scopes)
   else if k == ``Parser.Command.declaration then
+    let currNs := scopes.head!.currNamespace
+    let declRoot := match declarationIdent? stx with
+      | some id =>
+        (currNs ++ id.replacePrefix rootNamespace .anonymous).getRoot
+      | none => currNs.getRoot
+    if reservedRepoTargetDeclRoots.contains declRoot then
+      fail s!"cannot declare in reserved kernel namespace {declRoot}"
     match declarationIdent? stx with
     | some id =>
-      let env ← checkDeclNamespacePrefixes scopedNamespaces
-        scopes.head!.currNamespace id parserEnv
+      let env ← checkDeclNamespacePrefixes scopedNamespaces currNs id parserEnv
       return (env, scopes)
     | none => return (parserEnv, scopes)
   else
@@ -1964,6 +2053,7 @@ beneath them. -/
 def forbiddenSpecDeclRootNamespaces : List Name :=
   forbiddenSpecRootNamespaces ++ [
     `Trusted, `Anneal, `Proof, `Expected, `Captured,
+    `IncorrectnessCheck, `IncorrectnessExpected,
     `SpecPreflight, `TrustedBoundary, `Init, `Std,
     `Nat, `String, `Char, `Bool, `Int, `Int8, `Int16, `Int32, `Int64, `ISize,
     `UInt8, `UInt16, `UInt32, `UInt64, `USize, `BitVec, `Float, `Float32,
@@ -2147,14 +2237,6 @@ def isQuotationKind (k : SyntaxNodeKind) : Bool :=
 def hasUnsafeRecComponent (id : Name) : Bool :=
   id.components.any fun
     | .str .anonymous seg => seg == "_unsafe_rec"
-    | _ => false
-
-/-- Return `true` when any string component of `id` contains `'!'` (blocking
-panicking partial helpers such as `head!`, `get!`, `getElem!`, `back!`,
-`getLast!`, `tail!`, `get!Internal`, etc.). -/
-def hasBangComponent (id : Name) : Bool :=
-  id.components.any fun
-    | .str .anonymous seg => seg.contains '!'
     | _ => false
 
 /-- Return `true` when any string component of `id` belongs to
@@ -3290,18 +3372,34 @@ def isAllowedRepoLeanHelper (env : Environment) (n : Name) : Bool :=
               (cu.getRoot == `Lean && !isAllowedRepoLeanHelperName cu)
       | none => false
 
+/-- Return `true` when `n` is the `Init.GetElem` constant `List.get!Internal`,
+which `Lean.Meta.mkStringLitNeProof` (`simp` on distinct `String` literals)
+synthesizes inside proof-irrelevant `.thmInfo` proof values:
+https://github.com/leanprover/lean4/blob/5045d0056413266e57c625dcd7c365b10e377c52/src/Lean/Meta/StringLitProof.lean#L55-L62
+Admitted strictly inside `.thmInfo` proof values—never in surface syntax,
+declaration types, executable `.defnInfo` bodies, `autoParam` tactics, or
+`export` aliases. -/
+def isAllowedRepoThmProofConst (env : Environment) (n : Name) : Bool :=
+  n == ``List.get!Internal &&
+    match env.getModuleIdxFor? n with
+    | some idx => env.header.moduleNames[idx.toNat]? == some `Init.GetElem
+    | none => false
+
 /-- Return `true` when `n` references any `Lean.*` declaration (other than
 `isAllowedRepoLeanHelper`), `Init.System.*`, `Init.Meta.*`, `Std.Internal.UV.*`,
 `Std.Async.*`, `Std.Http.*`, `Dynlib`, effectful root namespaces, `autoParam`,
-or `forbiddenPureIdentifiers` (matching repository preflight's
-`banLeanRoot := true`). -/
-def isForbiddenRepoMetaConst (env : Environment) (n : Name) : Bool :=
-  if isAllowedRepoLeanHelper env n then
+`forbiddenPureIdentifiers`, or `isForbiddenRepoPanicRef` (admitting
+`isAllowedRepoThmProofConst` strictly when `inThmProofValue` is `true`). -/
+def isForbiddenRepoMetaConst (env : Environment) (n : Name)
+    (inThmProofValue : Bool := false) : Bool :=
+  if isAllowedRepoLeanHelper env n ||
+      (inThmProofValue && isAllowedRepoThmProofConst env n) then
     false
   else
     let u := stripRootAndPrivatePrefixes n
     hasMalformedRootOrPrivate u ||
-      forbiddenPureIdentifiers.contains u || u == `autoParam ||
+      forbiddenPureIdentifiers.contains u || isForbiddenRepoPanicRef u ||
+      u == `autoParam ||
       u == `Init.Meta || (`Init.Meta).isPrefixOf u ||
       isForbiddenPureNamespace u (banLeanRoot := true)
 
@@ -3451,6 +3549,7 @@ private partial def inspectDecodedAutoPreresolved (stx : Syntax) : IO Unit := do
         let u := stripRootAndPrivatePrefixes c0
         if hasEmbeddedRootOrScope || privModForbidden ||
             forbiddenPureIdentifiers.contains u ||
+            isForbiddenRepoPanicRef u ||
             u == `autoParam || u == `optParam ||
             isForbiddenPureNamespace u (banLeanRoot := true) then
           fail s!"disallowed reference {val}"
@@ -3467,18 +3566,19 @@ references to `autoParam`, `_auto_<N>`, `Lean.Syntax*`, `Lean.Name*`,
 `Lean.Elab*`, `Lean.Macro*`, or `Init.System*`. -/
 private partial def checkRepoExprAutoAndMeta (env : Environment)
     (validatedAutos : NameSet) (isFoundationAuto : Name → Bool)
-    (modName cName : Name) (rootExpr : Expr) : IO Unit := do
+    (modName cName : Name) (rootExpr : Expr)
+    (inThmProofValue : Bool := false) : IO Unit := do
   let used := rootExpr.getUsedConstants
   let hasAuto := used.any fun n =>
     isAutoParamConst n || validatedAutos.contains n ||
       (isAutoParamAuxName n && isFoundationAuto n)
   if !hasAuto then
     for n in used do
-      if isForbiddenRepoMetaConst env n then
+      if isForbiddenRepoMetaConst env n inThmProofValue then
         fail (s!"disallowed reference {n} in compiled declaration " ++
           s!"{cName} ({modName})")
     if let some (.proj s _ _) := rootExpr.find? (fun
-        | .proj s _ _ => isForbiddenRepoMetaConst env s
+        | .proj s _ _ => isForbiddenRepoMetaConst env s inThmProofValue
         | _ => false) then
       fail (s!"disallowed reference {s} in compiled declaration " ++
         s!"{cName} ({modName})")
@@ -3504,7 +3604,7 @@ private partial def checkRepoExprAutoAndMeta (env : Environment)
           (isAutoParamAuxName n && isFoundationAuto n) then
         fail (s!"disallowed direct reference to autoParam tactic {n} in " ++
           s!"{cName} ({modName})")
-      if isForbiddenRepoMetaConst env n then
+      if isForbiddenRepoMetaConst env n inThmProofValue then
         fail s!"disallowed reference {n} in compiled declaration {cName} ({modName})"
     | .app a b | .forallE _ a b _ | .lam _ a b _ =>
       stack := a :: b :: stack
@@ -3513,7 +3613,7 @@ private partial def checkRepoExprAutoAndMeta (env : Environment)
     | .mdata _ b =>
       stack := b :: stack
     | .proj s _ b =>
-      if isForbiddenRepoMetaConst env s then
+      if isForbiddenRepoMetaConst env s inThmProofValue then
         fail s!"disallowed reference {s} in compiled declaration {cName} ({modName})"
       stack := b :: stack
     | .bvar _ | .fvar _ | .mvar _ | .sort _ | .lit _ => pure ()
@@ -3588,7 +3688,7 @@ def validateRepoAutoParamAndMeta (env : Environment) (roles : Std.HashMap Name �
         ci.name ci.type
       if let some val := ci.value? (allowOpaque := true) then
         checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto m.module
-          ci.name val
+          ci.name val (inThmProofValue := ci matches .thmInfo _)
       if let .recInfo rv := ci then
         for rule in rv.rules do
           checkRepoExprAutoAndMeta env validatedAutos isFoundationAuto
@@ -3704,6 +3804,7 @@ def validateRepoConstant (env : Environment) (allMatchers : NameSet)
     fail (s!"non-Trusted module {m} cannot declare constant {ci.name} " ++
       "in Trusted namespace")
   if kernelAcceleratedNames.contains userName ||
+      reservedRepoTargetDeclRoots.contains userRoot ||
       (reservedKernelRoots.contains userRoot &&
         !isRealizedOrCompilerHelper env allMatchers isFoundationConst ci) then
     fail (s!"repository module {m} cannot declare constant {ci.name} " ++
@@ -4174,10 +4275,12 @@ def validateRepoAliases (env : Environment)
         fail (s!"non-Trusted module {m} cannot export alias {aliasName} " ++
           "in Trusted namespace")
       if kernelAcceleratedNames.contains aliasUser ||
-          reservedKernelRoots.contains aliasRoot then
+          reservedKernelRoots.contains aliasRoot ||
+          reservedRepoTargetDeclRoots.contains aliasRoot then
         fail (s!"repository module {m} cannot export alias {aliasName} " ++
           s!"in reserved kernel namespace {aliasRoot}")
       if forbiddenPureIdentifiers.contains aliasUser ||
+          isForbiddenRepoPanicRef aliasUser ||
           aliasUser == `autoParam || aliasUser == `optParam ||
           isForbiddenPureNamespace aliasUser (banLeanRoot := true) then
         fail s!"disallowed export alias {aliasName} in {m}"
@@ -7919,7 +8022,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     (fun r => r matches .source .capture)
   let isExpectedConst := constHasRole env roles
     (fun r => r matches .source .expected)
-  let isReservedTargetRootForbidden (targetRole : TargetRole)
+  let isReservedTargetRootForbidden (modName : Name) (targetRole : TargetRole)
       (ci : ConstantInfo) (allowUnimportedProofSparse : Bool := false) : Bool :=
     let userRoot := (stripRootAndPrivatePrefixes ci.name).getRoot
     if userRoot == `Captured then
@@ -7930,6 +8033,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
       targetRole != .expected &&
         !isRealizedOrCompilerHelper env allMatchers isExpectedConst ci
           allowUnimportedProofSparse
+    else if userRoot == `Proof then
+      targetRole != .proof || isAnnealModuleName modName
     else
       reservedKernelRoots.contains userRoot &&
         !isRealizedOrCompilerHelper env allMatchers isSysrootConst ci
@@ -8025,7 +8130,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             !isRealizedOrCompilerHelper env allMatchers isModelConst ci then
           fail (s!"non-model target module {m.module} cannot declare " ++
             s!"constant {ci.name} in Trusted namespace")
-        if isReservedTargetRootForbidden targetRole ci then
+        if isReservedTargetRootForbidden m.module targetRole ci then
           fail (s!"target module {m.module} cannot declare constant " ++
             s!"{ci.name} in reserved kernel namespace {userRoot}")
         let actualOrig ← origin env ci.name
@@ -8097,7 +8202,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             (allowUnimportedProofSparse := true) then
         fail (s!"non-model target module {pm.moduleName} cannot declare " ++
           s!"constant {ci.name} in Trusted namespace")
-      if isReservedTargetRootForbidden .proof ci
+      if isReservedTargetRootForbidden pm.moduleName .proof ci
           (allowUnimportedProofSparse := true) then
         fail (s!"target module {pm.moduleName} cannot declare constant " ++
           s!"{ci.name} in reserved kernel namespace {userRoot}")
@@ -8331,7 +8436,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let mut specRoots : List Name := []
   for n in reached do
     let ci ← lookup n
-    let (_, role) ← provenance n
+    let (origMod, role) ← provenance n
     match role with
     | .foundation => pure ()
     | .library | .source _ =>
@@ -8346,7 +8451,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
               (allowUnimportedProofSparse := (proofConsts.get? n).isSome) then
           fail (s!"non-model target dependency {n} cannot live in " ++
             "Trusted namespace")
-        if isReservedTargetRootForbidden targetRole ci
+        if isReservedTargetRootForbidden origMod targetRole ci
             (allowUnimportedProofSparse := (proofConsts.get? n).isSome) then
           fail (s!"target dependency {n} cannot live in reserved kernel " ++
             s!"namespace {userRoot}")
@@ -8459,6 +8564,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
             let badAliasReserved :=
               if aliasRoot == `Captured then targetRole != TargetRole.capture
               else if aliasRoot == `Expected then targetRole != TargetRole.expected
+              else if aliasRoot == `Proof then
+                targetRole != TargetRole.proof || isAnnealModuleName m.module
               else reservedKernelRoots.contains aliasRoot
             if badAliasReserved then
               fail (s!"target module {m.module} cannot export alias " ++

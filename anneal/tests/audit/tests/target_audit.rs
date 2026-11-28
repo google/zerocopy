@@ -170,6 +170,8 @@ mod forged_library_replay;
 mod library_inventory;
 #[path = "target_audit/module_headers.rs"]
 mod module_headers;
+#[path = "target_audit/reserved_target_roots.rs"]
+mod reserved_target_roots;
 #[path = "target_audit/role_and_origin_gates.rs"]
 mod role_and_origin_gates;
 #[path = "target_audit/spec_and_phase_gates.rs"]

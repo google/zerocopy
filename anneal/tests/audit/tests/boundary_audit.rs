@@ -56,6 +56,8 @@ mod foundation_and_sysroot;
 mod pass1_mir_wp_gates;
 #[path = "boundary_audit/pass1_preflight.rs"]
 mod pass1_preflight;
+#[path = "boundary_audit/pass1_root_and_util_guards.rs"]
+mod pass1_root_and_util_guards;
 #[path = "boundary_audit/pass1_tiers_and_theory.rs"]
 mod pass1_tiers_and_theory;
 #[path = "boundary_audit/pass1_universes_and_framework.rs"]
