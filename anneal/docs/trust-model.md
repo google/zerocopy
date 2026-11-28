@@ -103,7 +103,12 @@ flowchart TD
      states `theorem Proof.verify_crate : Trusted.CrateTheorem Mir.crate` for
      whole-crate `.crate` captures, or the corresponding `Trusted.UnitTheorem`
      obligation for selected proof-unit `.unit` captures, and calls into
-     `theory/` to prove it).
+     `theory/` to prove it). A `.crate` capture includes every executable body
+     of the crate, except that `--exclude-trait` may omit the local `Debug`,
+     `Display`, and `Error` impls. Items containing `unsafe` code or inline
+     assembly are never omitted. Capture then fails closed unless no included
+     body can reach an omitted item, and the receipt lists the omitted traits
+     and items as unverified assumptions.
    - Because `trusted/rustc-capture/` generates `Mir.lean` and `Proof.lean`
      directly, the theorem *statement* (`ConstantInfo.type`) is guaranteed to
      be `Trusted.CrateTheorem Mir.crate` (or `Trusted.UnitTheorem Mir.crate`

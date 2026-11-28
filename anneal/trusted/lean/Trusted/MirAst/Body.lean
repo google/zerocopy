@@ -131,7 +131,16 @@ def stringAppend (a b : String) : String :=
 Whether a `.crate` capture actually includes every executable body and
 reachable callee in the compiled crate is an external obligation of the
 capture producer (such as a future `anneal-rustc-capture` emitter), not
-checked by the Lean semantics alone. -/
+checked by the Lean semantics alone.
+
+The one sanctioned exception is `anneal-rustc-capture --exclude-trait`, which
+may omit the local impls of `core::fmt::Debug`, `core::fmt::Display`, and
+`core::error::Error` (and items nested in them) from a `.crate` capture. The
+omitted items must contain no `unsafe` functions, user-written `unsafe`
+blocks, or inline assembly, the producer must show that no included body,
+constant, or promoted body can reach an omitted item, and the receipt must
+list the excluded traits and items as unverified. Such a capture covers every
+executable body except those omitted impls. -/
 inductive VerificationScope where
   | unit
   | crate
@@ -220,7 +229,8 @@ contract), `scope`, `entryDefId`, `overflowChecks` (from the compiler session),
 `BasicBlock.cleanup` (from `BasicBlockData::is_cleanup`), and
 `Place.projection` (from `Place::projection`). Likewise, when `scope = .crate`,
 completeness of `bodies` (ensuring every executable body and reachable callee
-in the crate is included) is an external producer obligation, not checked by
+in the crate is included, apart from the `--exclude-trait` impls described on
+`VerificationScope`) is an external producer obligation, not checked by
 `Trusted.MirSemantics` alone. -/
 structure Program where
   bodies : List Body
