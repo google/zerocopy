@@ -58,6 +58,10 @@
       "sha256": "7628b78b199fd7ecd6fd423dc164105489acc02b12bc53c0a0ce4700d4a3b143"
     },
     {
+      "path": "theory/Anneal/Framework/Link.lean",
+      "sha256": "b84b8a4d9b9d91b9425081a9db6febc00001b7d9b9f396f5c112b65253653ca3"
+    },
+    {
       "path": "theory/Anneal/Framework/StepWp.lean",
       "sha256": "ddd07897cd8fb07d6447741271db0dfd514f37103ac500ef63503f58f630e524"
     },
