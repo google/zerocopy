@@ -617,7 +617,8 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hArgs : checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true)
     (hRefs : refsValidInMemList (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
@@ -700,7 +701,7 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock} {frame : Fram
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
       a.allocId ∈ allocIdsOf callerMem.allocations := by
       exact fun _ ha => rm2_mem_allocIdsOf ha) :
@@ -1895,7 +1896,7 @@ private theorem pb_refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !isHeapHandleTyV2 (.array (.int .i8 false) 4))
+      !isOwnedDataTyV2 (.array (.int .i8 false) 4))
     (by decide), (show layoutOfTyV2 (.array (.int .i8 false) 4) = some ⟨4, 0⟩
       from rfl)] at hRef
   dsimp only at hRef
@@ -2043,7 +2044,7 @@ private theorem pb_refValidInMem_digest_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy pb_digestTy &&
-      !isHeapHandleTyV2 pb_digestTy) (by decide)] at hRef
+      !isOwnedDataTyV2 pb_digestTy) (by decide)] at hRef
   rw [pb_layoutOfTyV2_digest] at hRef
   dsimp only at hRef
   cases hAid : p.allocId with
@@ -2139,7 +2140,7 @@ private theorem pb_refValid_arr_of {m : MemoryState} {p : PtrVal} {aid : AllocId
   unfold refValidInMem
   dsimp only
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !isHeapHandleTyV2 (.array (.int .i8 false) 4))
+      !isOwnedDataTyV2 (.array (.int .i8 false) 4))
     (by decide), (show layoutOfTyV2 (.array (.int .i8 false) 4) = some ⟨4, 0⟩
       from rfl)]
   dsimp only
@@ -2150,6 +2151,7 @@ private theorem pb_refValid_arr_of {m : MemoryState} {p : PtrVal} {aid : AllocId
   rw [ite_bool_false]; rotate_left; rfl
   rw [pb_drop_take_four_of_getElem hg0 hg1 hg2 hg3]
   rw [pb_decodeValV2_u8x4_init b0 b1 b2 b3 p0 p1 p2 p3]
+  rfl
 
 private theorem pb_loadIndirect_arr_of {m : MemoryState} {aid : AllocId}
     {a : Allocation} {off : Nat} {b0 b1 b2 b3 : UInt8} {p0 p1 p2 p3 : Option AllocId}
@@ -2286,7 +2288,7 @@ private theorem pb_evalCallV2_ok {p : Program} {body calleeBody : Body} {frame :
     (hChk : checkArgsMatchV2 vals ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = true)
     (hRefs : refsValidInMemList mem1
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList mem1
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals) = true)
     (hLocs : initLocalsLoop calleeBody vals 0 calleeBody.locals = calleeLocals)
     {u : UnwindAction} {v : Option Val}
@@ -2522,7 +2524,8 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
       (List.take Captured.body_4.argumentCount (List.drop 1 Captured.body_4.locals))
       [.ptr pa, .ptr pb] = true := by
     rw [hList] at hRefs; exact hRefs
-  have hDisjC : spansPairwiseDisjoint (refAccessSpansList
+  have hDisjC : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       (List.take Captured.body_4.argumentCount (List.drop 1 Captured.body_4.locals))
       [.ptr pa, .ptr pb]) = true := by
     rw [hList] at hDisj; exact hDisj

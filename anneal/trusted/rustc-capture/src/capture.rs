@@ -3462,7 +3462,10 @@ fn collect(
         let selected = match scope {
             ir::Scope::Crate { .. } => is_required && excluded_by.is_none(),
             ir::Scope::SelectedUnit { roots, .. } => {
-                let matched = roots.contains(&path);
+                // A struct field shares its path with a same-named method
+                // (`MemoryId::id` names both), and a field is never a
+                // callable root, so it never matches a selection.
+                let matched = roots.contains(&path) && !matches!(kind, DefKind::Field);
                 if matched {
                     found.insert(path.clone());
                 }

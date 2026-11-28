@@ -200,6 +200,11 @@ mutual
       change (StructLayout.beq l l && MirTy.beqList fs fs) = true
       rw [StructLayout.beq_refl, MirTy.beqList_refl fs]
       rfl
+    | recAdt i d =>
+      change (Nat.beq i i && MirTy.beq d d) = true
+      rw [Nat.beq_refl, MirTy.beq_refl d]
+      rfl
+    | recSelf i => exact Nat.beq_refl i
     | unsupported => rfl
 
   theorem MirTy.beqList_refl
@@ -315,6 +320,20 @@ mutual
         cases h_l : StructLayout.beq l₁ l₂ <;> rw [h_l] at h
         · cases h
         · rw [StructLayout.eq_of_beq h_l, MirTy.eq_of_beqList h]
+      | _ => cases h
+    | recAdt i₁ d₁ =>
+      cases b with
+      | recAdt i₂ d₂ =>
+        change (Nat.beq i₁ i₂ && MirTy.beq d₁ d₂) = true at h
+        cases h_i : Nat.beq i₁ i₂ <;> rw [h_i] at h
+        · cases h
+        · rw [Nat.eq_of_beq_eq_true h_i, MirTy.eq_of_beq h]
+      | _ => cases h
+    | recSelf i₁ =>
+      cases b with
+      | recSelf i₂ =>
+        change Nat.beq i₁ i₂ = true at h
+        rw [Nat.eq_of_beq_eq_true h]
       | _ => cases h
     | unsupported => cases b <;> first | rfl | cases h
 
@@ -757,6 +776,14 @@ mutual
       let ⟨h_sub_fs, _⟩ := collectTyList_spec acc fs
       exact ⟨SubTable.trans h_sub_fs
           (subTable_insertTy (.struct_ l fs) (collectTyList acc fs)),
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | recAdt i d =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.recAdt i d) acc,
+        fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
+    | recSelf i =>
+      dsimp only [collectTy]
+      exact ⟨subTable_insertTy (.recSelf i) acc,
         fun _ h_sub => getElem?_lookupTyId_of_subTable h_sub⟩
 
   theorem collectTyList_spec (acc : List MirTy) (tys : List MirTy) :
@@ -1313,6 +1340,12 @@ mutual
       dsimp only [collectTy]
       exact typesAreCanonical_insertTy (.struct_ l fs) (collectTyList acc fs)
         (collectTyList_canonical acc fs h)
+    | recAdt i d =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.recAdt i d) acc h
+    | recSelf i =>
+      dsimp only [collectTy]
+      exact typesAreCanonical_insertTy (.recSelf i) acc h
 
   theorem collectTyList_canonical (acc : List MirTy) (tys : List MirTy)
       (h : typesAreCanonical acc = true) :

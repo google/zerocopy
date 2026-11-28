@@ -514,7 +514,8 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hArgs : checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true)
     (hRefs : refsValidInMemList (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hAct : assertConditionTypesValid body = true := by decide)
     (hNoRaw : tyListHasRawPtrV2
@@ -594,7 +595,7 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock} {frame : Fram
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal =
       .done (.returned
         ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) := by
@@ -2251,7 +2252,7 @@ private theorem refValidInMem_u8x4_inv {m : MemoryState} {p : PtrVal}
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !isHeapHandleTyV2 (.array (.int .i8 false) 4))
+      !isOwnedDataTyV2 (.array (.int .i8 false) 4))
     (by decide), layoutOfTyV2_u8x4] at hRef
   dsimp only at hRef
   cases hAid : p.allocId with
@@ -2553,7 +2554,7 @@ private theorem matches_pattern_correct (q : Query)
                 unfold refValidInMem
                 dsimp only
                 rw [ite_bool_false (b := !isSupportedV2PointeeTy (.array (.int .i8 false) 4) &&
-      !isHeapHandleTyV2 (.array (.int .i8 false) 4))
+      !isOwnedDataTyV2 (.array (.int .i8 false) 4))
                   (by decide), layoutOfTyV2_u8x4]
                 dsimp only
                 rw [hPaId]; dsimp only
@@ -2563,6 +2564,7 @@ private theorem matches_pattern_correct (q : Query)
                 try dsimp only [intLayout]
                 rw [drop_take_four_of_getElem hg0 hg1 hg2 hg3]
                 rw [decodeValV2_u8x4_init b0 b1 b2 b3 p0 p1 p2 p3]
+                rfl
               have hRefRo : refValidInMem
                   { nextAllocId := roAid + 1, allocations := roAlloc :: q.callerMem.allocations }
                   .shared (.array (.int .i8 false) 4) (.ptr ⟨some roAid, UInt64.ofNat 0, .isize⟩) = .ok () := by

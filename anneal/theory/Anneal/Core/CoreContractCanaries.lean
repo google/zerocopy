@@ -652,7 +652,7 @@ theorem canary_univariant_and_nested_option_refused :
       } : Body).locals.all isSupportedV2LocalTy = false := rfl
   unfold BodyStaticAdmittedV2
   dsimp only
-  rw [hAll, Bool.and_false]
+  rw [hAll, Bool.and_false, Bool.false_and]
 
 /-- Canary 10: local tuples (`(bool, u64, u32)`, `(&[u8], &[u8])`), local
 `Range<usize>`, `Option<u64>`, and `&mut Option<u64>` remain admitted. -/

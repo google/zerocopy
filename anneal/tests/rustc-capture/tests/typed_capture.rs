@@ -6142,11 +6142,6 @@ fn profile_v2_refuses_unsupported_array_and_rodata_shapes() {
             "PlaceMention with projections is unsupported",
         ),
         (
-            "slice-of-arrays",
-            "pub fn selected(s: &[[u8; 2]]) -> usize { s.len() }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
             "array-of-refs-partial-eq",
             "pub fn selected<'a>(a: &[&'a u8; 2], b: &[&'a u8; 2]) -> bool { a == b }\n",
             "outside the Profile v2 type fragment",
@@ -7012,10 +7007,6 @@ fn profile_v2_refuses_nested_and_unsupported_vec_box_shapes() {
             "pub fn selected<'a>(b: Box<&'a u8>) -> u8 { **b }\n",
         ),
         (
-            "nested-vec",
-            "pub fn selected(v: Vec<Vec<u8>>) -> usize { v.len() }\n",
-        ),
-        (
             "non-box-transmute",
             "pub unsafe fn selected(v: Vec<u8>) -> [u8; 24] {\n\
                  unsafe { core::mem::transmute::<Vec<u8>, [u8; 24]>(v) }\n\
@@ -7069,6 +7060,150 @@ fn profile_v2_refuses_vec_box_handle_raw_pointers_and_non_usize_index() {
             .arg("--panic=abort")
             .output()
             .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// Owned data: structs with `Box`/`Vec` fields, `Box<[S]>`/`Vec<S>` and `&[S]`
+/// of a data struct `S`, nested `Vec<Vec<T>>`, and `Option` of a handle are
+/// admitted, mirroring `Trusted.MirSemantics.isOwnedDataTyV2`. A shared
+/// `*b` of a projected `Box` field (`&self.hashes`) is promoted to
+/// `CastKind::BoxAsRef`.
+#[test]
+fn profile_v2_admits_owned_heap_field_structs_and_struct_elements() {
+    let src = br#"
+        #[derive(Clone, Copy)]
+        pub struct Hash(pub [u8; 32]);
+
+        pub fn clone_boxed_hashes(hashes: &[Hash]) -> Box<[Hash]> {
+            let mut copy = Vec::with_capacity(hashes.len());
+            copy.extend_from_slice(hashes);
+            <Box<[Hash]> as From<Vec<Hash>>>::from(copy)
+        }
+
+        pub struct Verifier {
+            hashes: Box<[Hash]>,
+        }
+
+        impl Verifier {
+            pub fn hash_count(&self) -> usize {
+                self.hashes.len()
+            }
+
+            pub fn hashes(&self) -> &[Hash] {
+                &self.hashes
+            }
+
+            pub fn dup(&self) -> Verifier {
+                Verifier { hashes: clone_boxed_hashes(&self.hashes) }
+            }
+        }
+
+        pub struct ReadSized {
+            read_size: usize,
+            bytes_per_hash: u32,
+            hashes: Box<[Hash]>,
+        }
+
+        impl ReadSized {
+            pub fn read_size(&self) -> usize {
+                self.read_size
+            }
+
+            pub fn bytes_per_hash(&self) -> u32 {
+                self.bytes_per_hash
+            }
+
+            pub fn hash_count(&self) -> usize {
+                self.hashes.len()
+            }
+        }
+
+        pub fn nested_len(v: &Vec<Vec<u8>>) -> usize {
+            v.len()
+        }
+
+        pub fn opt_ref(o: &Option<Box<u8>>) -> &Option<Box<u8>> {
+            o
+        }
+
+        pub fn opt_move_box(o: Option<Box<u8>>) -> u8 {
+            if let Some(b) = o { *b } else { 0 }
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "owned heap-field structs should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in ["CastKind.boxAsRef", "MirTy.struct_", "MirTy.box", "MirTy.option"] {
+        assert!(lean.contains(needle), "missing {needle} in Captured.lean:\n{lean}");
+    }
+}
+
+/// Owned data that contains a handle stays out of raw-pointer pointees,
+/// array elements, and `Option` payloads other than a bare handle. A `Vec`
+/// counts as a reference, so it may not share a body with raw pointers, and
+/// a constant of a struct owning a heap buffer is refused.
+#[test]
+fn profile_v2_refuses_owned_heap_data_outside_its_fragment() {
+    let prelude = "pub struct Verifier { hashes: Box<[u8]> }\n\
+                   impl Verifier { pub fn n(&self) -> usize { self.hashes.len() } }\n";
+    for (name, body, needle) in [
+        (
+            "raw-ptr-to-heap-struct",
+            "pub fn selected(p: *const Verifier) -> *const Verifier { p }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "array-of-boxes",
+            "pub fn selected(a: &[Box<u8>; 2]) -> &[Box<u8>; 2] { a }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "option-of-heap-struct",
+            "pub fn selected(o: &Option<Verifier>) -> &Option<Verifier> { o }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "vec-with-raw-ptr",
+            "pub fn selected(v: Vec<u8>, p: *const u8) -> Vec<u8> { let _q = p; v }\n",
+            "body mixes reference and raw-pointer locals",
+        ),
+        (
+            "heap-struct-constant",
+            "pub struct Hold { v: Vec<u8> }\n\
+             const EMPTY: Hold = Hold { v: Vec::new() };\n\
+             pub fn selected() -> Hold { EMPTY }\n",
+            "constant of a struct owning a heap buffer",
+        ),
+        (
+            "indirect-option-downcast-move",
+            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n\
+                 let r = &o;\n\
+                 let _ = matches!(r, Some(_));\n\
+                 match o {\n\
+                     Some(b) => Some(b),\n\
+                     None => None,\n\
+                 }\n\
+             }\n",
+            "projected move operands",
+        ),
+    ] {
+        let fixture = Capture::new(format!("{prelude}{body}").as_bytes());
+        let output = fixture.selected_command().arg("--panic=abort").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
@@ -7134,11 +7269,11 @@ fn profile_v2_clone_based_alloc_ops_require_trivial_clone_elements() {
     }
 }
 
-/// Slices of every scalar element type are admitted local types, but the
-/// modeled slice functions such as `<[T]>::len` still require integer
-/// elements.
+/// Slices of every scalar, array, and data-struct element type are admitted
+/// local types, and `<[T]>::len` (which reads only the slice metadata) is
+/// modeled for all of them.
 #[test]
-fn profile_v2_admits_scalar_slices_but_slice_len_requires_int_elements() {
+fn profile_v2_admits_scalar_slices_and_metadata_only_slice_len() {
     let admitted = Capture::new(
         b"pub fn selected<'a>(s: &'a [bool]) -> &'a [bool] { s }\n",
     );
@@ -7149,12 +7284,16 @@ fn profile_v2_admits_scalar_slices_but_slice_len_requires_int_elements() {
     let lean = std::fs::read_to_string(admitted.output.join("Captured.lean")).unwrap();
     assert!(lean.contains("MirTy.slice Trusted.MirAst.MirTy.bool"), "{lean}");
 
-    let refused = Capture::new(b"pub fn selected(s: &[bool]) -> usize { s.len() }\n");
-    let output = refused.selected_command().arg("--panic=abort").output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let failure = status(&output);
-    assert_eq!(failure["status"], "unsupported", "{failure}");
-    refused.assert_no_capture_artifacts();
+    for source in [
+        "pub fn selected(s: &[bool]) -> usize { s.len() }\n",
+        "pub fn selected(s: &[[u8; 2]]) -> usize { s.len() }\n",
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let out = fixture.selected_command().arg("--panic=abort").output().unwrap();
+        assert!(out.status.success(), "{source}: {}\n{}", stdout(&out), stderr(&out));
+        let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+        assert!(lean.contains("CoreCallOp.sliceLen"), "{lean}");
+    }
 }
 
 #[test]
@@ -7552,8 +7691,10 @@ fn profile_v2_refuses_unsupported_structs_and_calls() {
 
 #[test]
 fn profile_v2_refuses_recursive_structs_without_overflow() {
-    // Structs that reach themselves through a pointer must fail closed under
-    // both `--select` and `--scope=crate` instead of recursing without bound.
+    // Structs that reach themselves through a pointer, or through a handle in
+    // a shape other than a direct `Box<Self>`/`Vec<Self>` field, must fail
+    // closed under both `--select` and `--scope=crate` instead of recursing
+    // without bound.
     let sources: [(&str, &[u8]); 4] = [
         (
             "self-raw-pointer",
@@ -7597,35 +7738,37 @@ fn profile_v2_refuses_recursive_structs_without_overflow() {
         crate_scope.assert_no_capture_artifacts();
     }
 
-    // Owning `Box`/`Vec` handles do not trip the pointer-field refusal, so
-    // recursion through them must hit the re-entry check instead.
-    let heap_sources: [(&str, &[u8]); 3] = [
+    // Recursion through an owning handle other than a direct `Box<Self>` or
+    // `Vec<Self>` field (`Trusted.MirSemantics.recTyWfV2`), and mutual
+    // recursion, must hit the re-entry checks instead.
+    let heap_sources: [(&str, &[u8], &str); 3] = [
         (
-            "self-box",
-            b"pub struct List { pub next: Box<List>, pub v: u8 }\n\
-              pub fn selected(l: &List) -> u8 { l.v }\n",
-        ),
-        (
-            "self-option-box",
-            b"pub struct Node { pub next: Option<Box<Node>>, pub v: u8 }\n\
-              pub fn selected(n: &Node) -> u8 { n.v }\n",
-        ),
-        (
-            "self-vec",
-            b"pub struct Tree { pub children: Vec<Tree>, pub v: u8 }\n\
+            "self-boxed-slice",
+            b"pub struct Tree { pub children: Box<[Tree]>, pub v: u8 }\n\
               pub fn selected(t: &Tree) -> u8 { t.v }\n",
+            "recursive struct types are unsupported except through a direct",
+        ),
+        (
+            "self-vec-option",
+            b"pub struct Tree { pub children: Vec<Option<Tree>>, pub v: u8 }\n\
+              pub fn selected(t: &Tree) -> u8 { t.v }\n",
+            "recursive struct types are unsupported except through a direct",
+        ),
+        (
+            "mutual-option-box",
+            b"pub struct A { pub b: Option<Box<B>>, pub v: u8 }\n\
+              pub struct B { pub a: Option<Box<A>>, pub v: u8 }\n\
+              pub fn selected(a: &A) -> u8 { a.v }\n",
+            "mutually recursive struct types are unsupported",
         ),
     ];
-    for (name, source) in heap_sources {
+    for (name, source, needle) in heap_sources {
         let selected = Capture::new(source);
         let output = selected.selected_command().output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
         let failure = status(&output);
         assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
-        assert!(
-            failure.to_string().contains("recursive struct types are unsupported"),
-            "{name}: {failure}"
-        );
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
         selected.assert_no_capture_artifacts();
 
         let crate_scope = Capture::new(source);
@@ -7635,6 +7778,217 @@ fn profile_v2_refuses_recursive_structs_without_overflow() {
         assert_eq!(failure["status"], "unsupported", "{name} (crate): {failure}");
         crate_scope.assert_no_capture_artifacts();
     }
+}
+
+/// Collect every `rec_adt` type object (`Trusted.MirAst.MirTy.recAdt`) in a
+/// capture manifest, keyed by binder id.
+fn collect_rec_adts(v: &Value, out: &mut Vec<(u64, Value)>) {
+    match v {
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str) == Some("rec_adt") {
+                out.push((map["id"].as_u64().expect("rec_adt id"), v.clone()));
+            }
+            for child in map.values() {
+                collect_rec_adts(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_rec_adts(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Self-recursive structs reached through a direct `Box<Self>`,
+/// `Option<Box<Self>>`, or `Vec<Self>` field capture as the closed
+/// `MirTy.recAdt id defn` with `MirTy.recSelf id` back edges. Every
+/// occurrence of a struct, in any body or nested as a field of another
+/// recursive struct, is the same term, so `MirTy.beq` is type equality.
+#[test]
+fn profile_v2_captures_self_recursive_structs_canonically() {
+    let src = br#"
+        pub struct Node {
+            pub id: u64,
+            pub parent: Option<Box<Node>>,
+        }
+
+        impl Node {
+            pub fn id(&self) -> u64 {
+                self.id
+            }
+
+            pub fn parent(&self) -> &Option<Box<Node>> {
+                &self.parent
+            }
+
+            pub fn leaf(id: u64) -> Node {
+                Node { id, parent: None }
+            }
+        }
+
+        pub struct List {
+            pub v: u8,
+            pub next: Box<List>,
+        }
+
+        pub fn list_v(l: &List) -> u8 {
+            l.v
+        }
+
+        pub struct Tree {
+            pub v: u8,
+            pub children: Vec<Tree>,
+        }
+
+        pub fn tree_children(t: &Tree) -> &Vec<Tree> {
+            &t.children
+        }
+
+        pub struct Outer {
+            pub inner: Node,
+            pub next: Option<Box<Outer>>,
+        }
+
+        pub fn outer_inner_id(o: &Outer) -> u64 {
+            o.inner.id
+        }
+
+        pub struct Forest {
+            pub kids: Vec<Box<Forest>>,
+        }
+
+        pub fn forest_kids(f: &Forest) -> &Vec<Box<Forest>> {
+            &f.kids
+        }
+    "#;
+    let fixture = Capture::new(src);
+    let out = fixture
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "self-recursive structs should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in ["MirTy.recAdt", "MirTy.recSelf"] {
+        assert!(lean.contains(needle), "missing {needle} in Captured.lean:\n{lean}");
+    }
+    let mut binders = Vec::new();
+    collect_rec_adts(&fixture.manifest(), &mut binders);
+    let ids: std::collections::BTreeSet<u64> = binders.iter().map(|(id, _)| *id).collect();
+    // `Node`, `List`, `Tree`, `Outer`, and `Forest` (whose back edge sits
+    // behind two handles) are each recursive.
+    assert_eq!(ids.len(), 5, "{binders:?}");
+    for (id, term) in &binders {
+        let first = &binders.iter().find(|(other, _)| other == id).unwrap().1;
+        assert_eq!(term, first, "binder {id} is not canonical");
+    }
+    // `Node` occurs on its own and also nested, closed, as a field of
+    // `Outer`'s definition; both occurrences are the same term.
+    let nested: Vec<u64> = binders
+        .iter()
+        .flat_map(|(_, t)| t["defn"]["fields"].as_array().cloned().unwrap_or_default())
+        .filter(|f| f["kind"] == "rec_adt")
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(nested.len(), 1, "{binders:?}");
+    let node_id = nested[0];
+    assert!(binders.iter().filter(|(id, _)| *id == node_id).count() >= 3, "{binders:?}");
+}
+
+/// Borrowing or reading an `Option` payload through a reference
+/// (`match &self.parent { Some(p) => ... }`, MIR `&((*r) as Some).0`)
+/// captures for niche (`Box`) and direct-tag (`u32`) payloads, whose offset
+/// `Trusted.MirSemantics.optionSomeOffsetV2` models. The in-memory payloads
+/// of `Option<bool>`, `Option<()>`, and `Option<Vec<()>>` are not modeled
+/// and fail closed.
+#[test]
+fn profile_v2_captures_option_payload_borrows_through_references() {
+    let fixture = Capture::new(
+        b"pub struct Node { pub id: u64, pub parent: Option<Box<Node>> }\n\
+          pub fn parent_id(n: &Node) -> u64 {\n\
+              match &n.parent { Some(p) => { let _q: &Box<Node> = p; 1 } None => 0 }\n\
+          }\n\
+          pub fn payload(o: &Option<u32>) -> u32 {\n\
+              match o { Some(x) => *x, None => 0 }\n\
+          }\n",
+    );
+    let out = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    for name in ["parent_id", "payload"] {
+        assert!(
+            bodies.iter().any(|b| b["identity"].as_str().unwrap().ends_with(name)),
+            "missing {name}: {manifest}"
+        );
+    }
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("ProjectionElem.downcast 1"), "{lean}");
+
+    for (name, source) in [
+        (
+            "bool",
+            &b"pub fn payload(o: &Option<bool>) -> bool {\n\
+                   match o { Some(x) => *x, None => false }\n\
+               }\n"[..],
+        ),
+        (
+            "unit",
+            &b"pub fn payload(o: &Option<()>) -> u8 {\n\
+                   match o { Some(x) => { let _y: &() = x; 1 } None => 0 }\n\
+               }\n"[..],
+        ),
+        (
+            "vec-zst",
+            &b"pub fn payload(o: &Option<Vec<()>>) -> usize {\n\
+                   match o { Some(v) => { let _w: &Vec<()> = v; 1 } None => 0 }\n\
+               }\n"[..],
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let out = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
+        let failure = status(&out);
+        assert!(failure.to_string().contains("in-memory downcast"), "{name}: {failure}");
+    }
+}
+
+/// A struct field shares its path with a same-named method (`Node::id`
+/// names both, as with Starnix's `MemoryId::id`), and `--select` never
+/// matches a field, so selecting the method captures exactly the method. A
+/// root that names only a field still fails closed.
+#[test]
+fn select_matches_methods_not_fields_sharing_their_path() {
+    let fixture = Capture::new(
+        b"pub struct Node { id: u64 }\n\
+          impl Node { pub fn id(&self) -> u64 { self.id } }\n",
+    );
+    let out = fixture.command().arg("--select=Node::id").output().unwrap();
+    assert!(out.status.success(), "{}\n{}", stdout(&out), stderr(&out));
+    let manifest = fixture.manifest();
+    let bodies = manifest["program"]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{manifest}");
+    assert!(bodies[0]["identity"].as_str().unwrap().ends_with("Node::id"), "{manifest}");
+
+    let fixture = Capture::new(
+        b"pub struct Node { val: u64 }\n\
+          pub fn read(n: &Node) -> u64 { n.val }\n",
+    );
+    let out = fixture.command().arg("--select=Node::val").output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let failure = status(&out);
+    assert!(
+        failure.to_string().contains("selected definitions not found"),
+        "{failure}"
+    );
+    fixture.assert_no_capture_artifacts();
 }
 
 #[test]
@@ -8662,8 +9016,10 @@ fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_p
 }
 
 /// `Drop` of heap-owning places runs the modeled drop glue: `Vec` and `Box`
-/// locals, a tuple holding a `Vec`, and `*v = ...` through `&mut Vec<u8>`
-/// (whose old value is dropped through the reference). A conditional drop
+/// locals, a tuple holding a `Vec`, owned data nesting handles (an
+/// `Option<Vec<u8>>`, a `Vec<Vec<u8>>`, and a struct with `Vec` and
+/// `Box<[u8]>` fields), and `*v = ...` through `&mut Vec<u8>` (whose old
+/// value is dropped through the reference). A conditional drop
 /// after a possible move is already lowered by drop elaboration to an
 /// explicit boolean flag local and `SwitchInt`, and a moved-out local is never
 /// dropped again.
@@ -8692,7 +9048,11 @@ fn profile_v2_captures_heap_owning_drop_glue() {
         pub fn tuple_with_vec() -> u8 {\n\
             let t: (Vec<u8>, u8) = (Vec::new(), 1);\n\
             t.1\n\
-        }\n";
+        }\n\
+        pub fn option_vec_drop(_o: Option<Vec<u8>>) {}\n\
+        pub fn nested_vec_drop(_v: Vec<Vec<u8>>) {}\n\
+        pub struct S { pub v: Vec<u8>, pub b: Box<[u8]> }\n\
+        pub fn struct_drop(_s: S) {}\n";
     let cap = Capture::new(src);
     let out = cap
         .command()
@@ -8720,6 +9080,9 @@ fn profile_v2_captures_heap_owning_drop_glue() {
         "rust-path-v1::box_drop",
         "rust-path-v1::box_slice_drop",
         "rust-path-v1::tuple_with_vec",
+        "rust-path-v1::option_vec_drop",
+        "rust-path-v1::nested_vec_drop",
+        "rust-path-v1::struct_drop",
     ] {
         assert_eq!(drops(identity), 1, "{identity}: {manifest}");
     }
@@ -8742,9 +9105,8 @@ fn profile_v2_captures_heap_owning_drop_glue() {
 }
 
 /// Drop glue the model does not run is refused: a `Drop` impl on a type that
-/// the type fragment otherwise admits (a fieldless enum), an `Option` whose
-/// payload has drop glue, and owned handles outside the Profile v2 owned-type
-/// fragment (`Vec<Vec<u8>>` and a struct with a `Vec` field).
+/// the type fragment otherwise admits (a fieldless enum), alone or in a
+/// tuple, or on a struct owning a `Vec`.
 #[test]
 fn profile_v2_refuses_unmodeled_drop_glue() {
     for (name, source, needle) in [
@@ -8763,20 +9125,11 @@ fn profile_v2_refuses_unmodeled_drop_glue() {
             "Drop of a type with a Drop impl",
         ),
         (
-            "option-vec",
-            "pub fn selected() { let _o: Option<Vec<u8>> = None; }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
-            "nested-vec",
-            "pub fn selected() { let _v: Vec<Vec<u8>> = Vec::new(); }\n",
-            "outside the Profile v2 type fragment",
-        ),
-        (
-            "struct-with-vec",
+            "heap-struct-drop-impl",
             "pub struct S { pub v: Vec<u8> }\n\
-             pub fn selected() { let _s = S { v: Vec::new() }; }\n",
-            "outside the Profile v2 data fragment",
+             impl Drop for S { fn drop(&mut self) {} }\n\
+             pub fn selected(_s: S) {}\n",
+            "structs with a Drop impl are unsupported",
         ),
     ] {
         let fixture = Capture::new(source.as_bytes());
@@ -8979,4 +9332,81 @@ fn captures_array_index_range_and_range_from_in_profile_v2() {
     let failure = status(&neg_out);
     assert_eq!(failure["status"], "unsupported", "{failure}");
     neg_fixture.assert_no_capture_artifacts();
+}
+
+/// Captures field assignment on an immediate self-recursive struct local
+/// (`mut n: Node; n.id = 42; n`) and `Option<Vec<u8>>` `None`/`Some(v)`
+/// construction under `--panic=abort`.
+#[test]
+fn captures_rec_struct_field_assign_and_option_vec_aggregates() {
+    let src = b"\
+        extern crate alloc;\n\
+        use alloc::boxed::Box;\n\
+        use alloc::vec::Vec;\n\
+        pub struct Node { pub id: u64, pub next: Option<Box<Node>> }\n\
+        pub fn with_id(mut n: Node) -> Node { n.id = 42; n }\n\
+        pub fn none_vec() -> Option<Vec<u8>> { None }\n\
+        pub fn some_vec(v: Vec<u8>) -> Option<Vec<u8>> { Some(v) }\n";
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rec struct field write and Option<Vec<u8>> capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("MirTy.recAdt"), "{lean}");
+    assert!(lean.contains("Rvalue.aggregateOption"), "{lean}");
+}
+
+/// Captures standalone addressable `&Option<Box<T>>`, `&Option<Box<[T]>>`,
+/// `&Option<Vec<T>>` (both non-ZST and ZST), struct fields containing them,
+/// and recursive structs with `Option<Box<Self>>` / `Option<Vec<Self>>`,
+/// exercising `verify_addressable_option_layout` against `rustc`'s
+/// `tcx.layout_of`.
+#[test]
+fn captures_addressable_option_heap_handles_with_layout_verification() {
+    let src = b"\
+        extern crate alloc;\n\
+        use alloc::boxed::Box;\n\
+        use alloc::vec::Vec;\n\
+        pub struct Holder {\n\
+            pub b: Option<Box<u8>>,\n\
+            pub bs: Option<Box<[u8]>>,\n\
+            pub v: Option<Vec<u8>>,\n\
+            pub vz: Option<Vec<()>>,\n\
+        }\n\
+        pub struct RecVec {\n\
+            pub id: u64,\n\
+            pub kids: Option<Vec<RecVec>>,\n\
+        }\n\
+        pub fn ref_opt_box_u8(x: &Option<Box<u8>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_opt_box_zst(x: &Option<Box<()>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_opt_box_slice(x: &Option<Box<[u8]>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_opt_box_zst_slice(x: &Option<Box<[()]>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_opt_vec_u8(x: &Option<Vec<u8>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_opt_vec_zst(x: &Option<Vec<()>>) -> bool { matches!(x, Some(_)) }\n\
+        pub fn ref_holder(h: &Holder) -> bool { match &h.v { Some(_) => true, None => false } }\n\
+        pub fn ref_rec_vec(r: &RecVec) -> bool { match &r.kids { Some(_) => true, None => false } }\n";
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "addressable Option<Box/Vec> capture should pass rustc layout cross-check:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = cap.lean_source();
+    assert!(lean.contains("MirTy.option (Trusted.MirAst.MirTy.box"), "{lean}");
+    assert!(lean.contains("MirTy.option (Trusted.MirAst.MirTy.vec"), "{lean}");
+    assert!(lean.contains("MirTy.recAdt"), "{lean}");
 }

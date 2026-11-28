@@ -307,10 +307,10 @@ impl StructTy {
         }
         let mut occupied: Vec<(usize, usize)> = Vec::with_capacity(fields.len());
         for (index, (field, &offset)) in fields.iter().zip(&field_offsets).enumerate() {
-            if !field.is_supported_v2_data() {
+            if !field.is_owned_data() {
                 return Err(format!(
-                    "struct field {index} of type {field:?} is outside the Profile v2 data \
-                     fragment"
+                    "struct field {index} of type {field:?} is outside the Profile v2 owned \
+                     data fragment"
                 ));
             }
             let Some((field_size, field_align_log2)) = field.v2_layout() else {
@@ -387,6 +387,113 @@ fn serialize_ty_slice<S: Serializer>(vals: &[Ty], serializer: S) -> Result<S::Ok
     seq.end()
 }
 
+/// Size of the model's `Vec<T>` handle (`Trusted.MirSemantics.layoutOfTyV2`).
+pub const VEC_SIZE: usize = 24;
+/// Alignment (log2) of the model's `Vec<T>` handle.
+pub const VEC_ALIGN_LOG2: u32 = 3;
+/// Byte offset of a `Vec` handle's capacity word
+/// (`Trusted.MirSemantics.vecCapOffsetV2`).
+pub const VEC_CAP_OFFSET: u64 = 0;
+/// Byte offset of a `Vec` handle's buffer pointer word
+/// (`Trusted.MirSemantics.vecPtrOffsetV2`).
+pub const VEC_PTR_OFFSET: u64 = 8;
+/// Byte offset of a `Vec` handle's length word
+/// (`Trusted.MirSemantics.vecLenOffsetV2`).
+pub const VEC_LEN_OFFSET: u64 = 16;
+
+/// Check `rustc`'s layout of a `Vec<T>` against the model's handle: size,
+/// alignment, and the offsets of the capacity, buffer pointer, and length
+/// words (`Trusted.MirSemantics.encodeVecHandleV2`), each of which must be
+/// one 8-byte word (`word_sizes`, in the order capacity, pointer, length).
+/// Rust leaves the field order unspecified, so a compiler that reorders them
+/// is refused here rather than modeled with the wrong order.
+pub fn check_vec_layout(
+    size: u64,
+    align_log2: u32,
+    cap: u64,
+    ptr: u64,
+    len: u64,
+    word_sizes: [u64; 3],
+) -> Result<(), String> {
+    let expected =
+        (VEC_SIZE as u64, VEC_ALIGN_LOG2, VEC_CAP_OFFSET, VEC_PTR_OFFSET, VEC_LEN_OFFSET);
+    if (size, align_log2, cap, ptr, len) != expected || word_sizes != [8; 3] {
+        return Err(format!(
+            "rustc's Vec layout (size {size}, align 2^{align_log2}, cap@{cap}, ptr@{ptr}, \
+             len@{len}, word sizes {word_sizes:?}) disagrees with the model's {expected:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// `rustc`'s niche value for `Option<Vec<T>>::None` in `RawVecInner.cap`
+/// (`UsizeNoHighBit`, valid range `0..=isize::MAX`; `Niche::reserve` assigns
+/// `u64::MAX = 2^64 - 1`, matching `Trusted.MirSemantics.vecNoneNicheV2`).
+pub const VEC_NONE_NICHE: u128 = u64::MAX as u128;
+
+/// Kind of owned heap handle whose `Option<H>` uses a niche layout in Profile
+/// v2 (`Trusted.MirSemantics.{Layout,Bytes,Step}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionHandleNicheKind {
+    /// `Option<Box<T>>` or `Option<Box<[T]>>`: null pointer niche
+    /// (`niche_start == 0`) at byte offset `0`.
+    Box,
+    /// `Option<Vec<T>>`: `RawVecInner.cap : UsizeNoHighBit` niche
+    /// (`niche_start == VEC_NONE_NICHE`) at `VEC_CAP_OFFSET` (`0`).
+    Vec,
+}
+
+/// Cross-check `rustc`'s niche-encoded `Option<Box<...>>` or `Option<Vec<T>>`
+/// layout against the Profile v2 model
+/// (`Trusted.MirSemantics.{Layout,Bytes,Step}`): `Some` (`variant 1`) is
+/// untagged, `None` (`variant 0`) is the sole niche variant, the niche tag is
+/// 8 bytes at byte offset `0` (`VEC_CAP_OFFSET` for `Vec`) with
+/// `niche_start == 0` for `Box` and `niche_start == VEC_NONE_NICHE` for `Vec`,
+/// and the `Some` payload starts at byte offset `0` (`optionSomeOffsetV2`).
+#[allow(clippy::too_many_arguments)]
+pub fn check_niche_option_handle_layout(
+    kind: OptionHandleNicheKind,
+    tag_bytes: u64,
+    tag_offset: u64,
+    untagged_variant: usize,
+    niche_variants: (usize, usize),
+    niche_start: u128,
+    some_payload_offset: Option<u64>,
+) -> Result<(), String> {
+    let expected_tag_offset = match kind {
+        OptionHandleNicheKind::Box => 0,
+        OptionHandleNicheKind::Vec => VEC_CAP_OFFSET,
+    };
+    if untagged_variant != 1 || niche_variants != (0, 0) {
+        return Err(format!(
+            "Option<{kind:?}> niche variants (untagged={untagged_variant}, \
+             niche={niche_variants:?}) disagree with modeled (None=0 niche, Some=1 untagged)"
+        ));
+    }
+    if tag_bytes != 8 || tag_offset != expected_tag_offset {
+        return Err(format!(
+            "Option<{kind:?}> niche tag (size={tag_bytes}, offset={tag_offset}) \
+             disagrees with modeled (size=8, offset={expected_tag_offset})"
+        ));
+    }
+    let niche_ok = match kind {
+        OptionHandleNicheKind::Box => niche_start == 0,
+        OptionHandleNicheKind::Vec => niche_start == VEC_NONE_NICHE,
+    };
+    if !niche_ok {
+        return Err(format!(
+            "Option<{kind:?}> niche_start ({niche_start:#x}) disagrees with modeled niche range"
+        ));
+    }
+    if some_payload_offset != Some(0) {
+        return Err(format!(
+            "Option<{kind:?}> Some payload offset ({some_payload_offset:?}) \
+             disagrees with modeled offset 0"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Ty {
@@ -447,6 +554,19 @@ pub enum Ty {
         #[serde(serialize_with = "serialize_boxed_ty")]
         elem: Box<Ty>,
     },
+    /// A crate-local, non-generic, self-recursive struct
+    /// (`Trusted.MirAst.MirTy.recAdt`): the closed term `μ id. defn`, where
+    /// `defn` is the struct's own [`Self::Struct`] (with
+    /// [`StructLayout::id`] `id`) and each recursive occurrence of the struct
+    /// in it is [`Self::RecSelf`] `id`, directly under a `Box` or `Vec`.
+    RecAdt {
+        id: u32,
+        #[serde(serialize_with = "serialize_boxed_ty")]
+        defn: Box<Ty>,
+    },
+    /// The recursive occurrence of the enclosing [`Self::RecAdt`] with the
+    /// same `id` (`Trusted.MirAst.MirTy.recSelf`).
+    RecSelf { id: u32 },
 }
 
 impl Ty {
@@ -483,6 +603,9 @@ impl Ty {
             | Self::Range { .. } => true,
             Self::Option { elem } => elem.is_retag_noop(),
             Self::Ref { .. } | Self::Box { .. } => false,
+            // A recursive struct owns a `Box` or `Vec` of itself; `RecSelf`
+            // only occurs under one.
+            Self::RecAdt { .. } | Self::RecSelf { .. } => false,
             Self::Array { elem, .. } => elem.is_retag_noop(),
             Self::Tuple { fields } => fields.iter().all(Self::is_retag_noop),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_retag_noop),
@@ -515,6 +638,7 @@ impl Ty {
             Self::Array { elem, .. } => elem.is_sized(),
             Self::Tuple { fields } => fields.iter().all(Self::is_sized),
             Self::Struct(sty) => sty.fields().iter().all(Self::is_sized),
+            Self::RecAdt { .. } | Self::RecSelf { .. } => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -585,7 +709,9 @@ impl Ty {
             | Self::Range { .. }
             | Self::Option { .. }
             | Self::Vec { .. }
-            | Self::Box { .. } => false,
+            | Self::Box { .. }
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. } => false,
         }
     }
 
@@ -617,6 +743,9 @@ impl Ty {
                 Some((size, align_log2))
             }
             Self::Struct(sty) => Some((sty.layout().size(), sty.layout().align_log2())),
+            Self::RecAdt { defn, .. } => defn.v2_layout(),
+            // An inline recursive occurrence would have infinite layout.
+            Self::RecSelf { .. } => None,
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
                 Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
                     (16, 3)
@@ -627,7 +756,7 @@ impl Ty {
             Self::Box { pointee } => Some(
                 if matches!(&**pointee, Self::Slice { .. } | Self::Str) { (16, 3) } else { (8, 3) },
             ),
-            Self::Vec { .. } => Some((24, 3)),
+            Self::Vec { .. } => Some((VEC_SIZE, VEC_ALIGN_LOG2)),
             Self::RangeTo { elem } | Self::RangeFrom { elem }
                 if matches!(
                     &**elem,
@@ -639,19 +768,28 @@ impl Ty {
             {
                 Some((8, 3))
             }
-            Self::Option { elem } => {
-                if !elem.is_sized_no_ref() || !elem.is_option_payload_supported_v2() {
-                    return None;
+            Self::Option { elem } => match &**elem {
+                // `Option<Box<T>>` and `Option<Vec<T>>` are niche-encoded
+                // owned handles; other payloads must be sized, reference-free,
+                // and option-payload-supported.
+                Self::Box { pointee } => {
+                    Some(if matches!(&**pointee, Self::Slice { .. } | Self::Str) {
+                        (16, 3)
+                    } else {
+                        (8, 3)
+                    })
                 }
-                match &**elem {
-                    Self::Bool | Self::Unit => Some((1, 0)),
-                    inner => {
-                        let (size, align_log2) = inner.v2_layout()?;
-                        let tag_bytes = 1usize.checked_shl(align_log2)?;
-                        Some((tag_bytes.checked_add(size)?, align_log2))
+                Self::Vec { .. } => Some((24, 3)),
+                Self::Bool | Self::Unit => Some((1, 0)),
+                inner => {
+                    if !inner.is_sized_no_ref() || !inner.is_option_payload_supported_v2() {
+                        return None;
                     }
+                    let (size, align_log2) = inner.v2_layout()?;
+                    let tag_bytes = 1usize.checked_shl(align_log2)?;
+                    Some((tag_bytes.checked_add(size)?, align_log2))
                 }
-            }
+            },
             Self::Tuple { .. }
             | Self::Slice { .. }
             | Self::Str
@@ -699,7 +837,9 @@ impl Ty {
             | Self::RawPtr { .. }
             | Self::Slice { .. }
             | Self::Str
-            | Self::Struct(_) => false,
+            | Self::Struct(_)
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. } => false,
         }
     }
 
@@ -730,13 +870,51 @@ impl Ty {
         }
     }
 
-    /// Whether this type may sit behind a pointer, `Vec`, `Box`, or slice: a
-    /// supported scalar or unit type other than an overflow pair, whose
-    /// layout capture never checks (see [`Self::is_supported_v2_local`]).
-    /// Mirrors `Trusted.MirSemantics.isSupportedPointeeTy` and the pointee
-    /// arms of `Trusted.MirSemantics.isSupportedV2LocalTy`.
-    pub fn is_supported_pointee(&self) -> bool {
-        !matches!(self, Self::OverflowPair(_)) && self.is_supported_scalar_or_unit()
+    /// Whether this type is owned Profile v2 data
+    /// (`Trusted.MirSemantics.isOwnedDataTyV2`): a data type
+    /// ([`Self::is_supported_v2_data`]), a `Vec<T>`, `Box<T>`, or `Box<[T]>`
+    /// handle whose element is owned data, or a struct whose fields are all
+    /// owned data. Owned data may be a `Vec`/`Box` element, a struct field, a
+    /// local, or a reference pointee, but never a raw-pointer pointee or an
+    /// array element unless it is plain data, so the model's handle encoding
+    /// is never observable by reinterpreting bytes.
+    pub fn is_owned_data(&self) -> bool {
+        match self {
+            Self::Vec { elem } => match &**elem {
+                // A back edge of a recursive struct: its pointee is the
+                // enclosing binder (`Self::rec_ty_wf` binds it).
+                Self::RecSelf { .. } => true,
+                other => other.is_owned_data(),
+            },
+            Self::Box { pointee } => match &**pointee {
+                Self::Slice { elem } => elem.is_owned_data(),
+                Self::RecSelf { .. } => true,
+                other => other.is_owned_data(),
+            },
+            Self::RecAdt { defn, .. } => defn.is_owned_data(),
+            Self::Struct(sty) => sty.fields().iter().all(Self::is_owned_data),
+            // `Option<Box<T>>` and `Option<Vec<T>>` use the handle's niche
+            // (`Trusted.MirSemantics.encodeValV2`).
+            Self::Option { elem } => {
+                matches!(&**elem, Self::Vec { .. } | Self::Box { .. }) && elem.is_owned_data()
+            }
+            _ => self.is_supported_v2_data(),
+        }
+    }
+
+    /// For a `Vec<T>`, `Box<[T]>`, or `Box<T>`, whether `T` is owned data,
+    /// mirroring the `.vec`/`.box` arms of
+    /// `Trusted.MirSemantics.isSupportedV2LocalTy` (unlike `is_owned_data`, a
+    /// bare back edge `RecSelf` is not); `false` for any other type.
+    fn handle_payload_is_owned_data(&self) -> bool {
+        match self {
+            Self::Vec { elem } => elem.is_owned_data(),
+            Self::Box { pointee } => match &**pointee {
+                Self::Slice { elem } => elem.is_owned_data(),
+                other => other.is_owned_data(),
+            },
+            _ => false,
+        }
     }
 
     /// Whether this type is admitted as a Profile v2 local type (matching
@@ -771,13 +949,11 @@ impl Ty {
             | Self::Enum(_)
             | Self::OverflowPair(_) => true,
             Self::Array { elem, .. } => elem.is_supported_v2_data(),
-            Self::Struct(_) => self.is_supported_v2_data(),
+            Self::Struct(_) => self.is_owned_data(),
             Self::Tuple { fields } => fields.iter().all(Self::is_supported_v2_local),
-            Self::Vec { elem } => elem.is_supported_pointee(),
-            Self::Box { pointee } => match &**pointee {
-                Self::Slice { elem } => elem.is_supported_pointee(),
-                other => other.is_supported_pointee(),
-            },
+            // As in Lean, the payload itself must be owned data, so a bare
+            // back edge (`Box<RecSelf>`) is not a local type.
+            Self::Vec { .. } | Self::Box { .. } => self.handle_payload_is_owned_data(),
             // References to `Vec`/`Box` are admitted, but raw pointers to them
             // are not: `Vec`'s layout is unspecified ("The order of these
             // fields is completely unspecified",
@@ -786,13 +962,11 @@ impl Ty {
             // could reinterpret the handle's bytes in a way the model's
             // encoding (`Trusted.MirSemantics.encodeValV2`) does not match.
             Self::Ref { mutability, pointee } => match &**pointee {
-                Self::Slice { elem } => elem.is_sized_no_ref(),
+                Self::Slice { elem } => elem.is_sized_no_ref() || elem.is_owned_data(),
                 Self::Str if *mutability == Mutability::Shared => true,
-                Self::Vec { elem } => elem.is_supported_pointee(),
-                Self::Box { pointee: inner } => match &**inner {
-                    Self::Slice { elem } => elem.is_supported_pointee(),
-                    other => other.is_supported_pointee(),
-                },
+                Self::Vec { .. } | Self::Box { .. } => {
+                    pointee.handle_payload_is_owned_data()
+                }
                 Self::Ref {
                     mutability: inner_mut,
                     pointee: inner_pt,
@@ -802,7 +976,7 @@ impl Ty {
                 {
                     true
                 }
-                other => other.is_supported_v2_pointee(),
+                other => other.is_supported_v2_pointee() || other.is_owned_data(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
                 Self::Slice { elem } => elem.is_sized_no_ref(),
@@ -813,8 +987,13 @@ impl Ty {
             }
             Self::Option { elem } => {
                 elem.is_supported_v2_local() && elem.is_option_payload_supported_v2()
+                    || self.is_owned_data()
             }
-            Self::Slice { .. } | Self::Str => false,
+            // A recursive struct is owned data
+            // (`Trusted.MirSemantics.isOwnedDataTyV2`); an inline back edge
+            // never is.
+            Self::RecAdt { .. } => self.is_owned_data(),
+            Self::Slice { .. } | Self::RecSelf { .. } | Self::Str => false,
         }
     }
 
@@ -829,6 +1008,7 @@ impl Ty {
     pub fn needs_drop_v2(&self) -> bool {
         match self {
             Self::Vec { .. } | Self::Box { .. } => true,
+            Self::RecAdt { .. } | Self::RecSelf { .. } => true,
             Self::Tuple { fields } => fields.iter().any(Self::needs_drop_v2),
             Self::Struct(sty) => sty.fields().iter().any(Self::needs_drop_v2),
             Self::Array { elem, len } => *len != 0 && elem.needs_drop_v2(),
@@ -853,19 +1033,24 @@ impl Ty {
 
     /// Whether this type is a reference or a `Box` (which the aliasing models
     /// retag like a unique reference), or an `Option`, range, tuple, array,
-    /// struct, or `Vec` containing one, mirroring
+    /// struct (recursive or not), or `Vec` containing one, mirroring
     /// `Trusted.MirSemantics.tyHasRefV2`.
     pub fn has_ref_v2(&self) -> bool {
         match self {
-            Self::Ref { .. } | Self::Box { .. } => true,
+            // A `Vec`'s handle bytes are model-internal, so, like a `Box`, it
+            // counts as a reference and may not share a body with raw
+            // pointers (`Trusted.MirSemantics.tyHasRefV2`).
+            Self::Ref { .. } | Self::Box { .. } | Self::Vec { .. } => true,
             Self::Array { elem, .. } => elem.has_ref_v2(),
             Self::Option { elem }
             | Self::RangeTo { elem }
             | Self::RangeFrom { elem }
             | Self::Range { elem } => elem.has_ref_v2(),
             Self::Tuple { fields } => fields.iter().any(Self::has_ref_v2),
-            Self::Vec { elem } => elem.has_ref_v2(),
             Self::Struct(sty) => sty.fields().iter().any(Self::has_ref_v2),
+            Self::RecAdt { defn, .. } => defn.has_ref_v2(),
+            // A back edge is under a `Box` or `Vec` of its binder, already
+            // counted.
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -876,12 +1061,13 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::RawPtr { .. }
             | Self::Slice { .. }
+            | Self::RecSelf { .. }
             | Self::Str => false,
         }
     }
 
     /// Whether this type is a raw pointer or an `Option`, range, tuple, array,
-    /// struct, `Vec`, or `Box` containing one, mirroring
+    /// struct (recursive or not), `Vec`, or `Box` containing one, mirroring
     /// `Trusted.MirSemantics.tyHasRawPtrV2`.
     pub fn has_raw_ptr_v2(&self) -> bool {
         match self {
@@ -895,6 +1081,9 @@ impl Ty {
             Self::Vec { elem } => elem.has_raw_ptr_v2(),
             Self::Box { pointee } => pointee.has_raw_ptr_v2(),
             Self::Struct(sty) => sty.fields().iter().any(Self::has_raw_ptr_v2),
+            Self::RecAdt { defn, .. } => defn.has_raw_ptr_v2(),
+            // A back edge stands for its enclosing binder, whose `defn` is
+            // scanned by the `RecAdt` arm.
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -905,6 +1094,7 @@ impl Ty {
             | Self::OverflowPair(_)
             | Self::Ref { .. }
             | Self::Slice { .. }
+            | Self::RecSelf { .. }
             | Self::Str => false,
         }
     }
@@ -944,7 +1134,9 @@ impl Ty {
             | Self::RangeTo { .. }
             | Self::RangeFrom { .. }
             | Self::Range { .. }
-            | Self::Option { .. } => true,
+            | Self::Option { .. }
+            | Self::RecAdt { .. }
+            | Self::RecSelf { .. } => true,
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -967,6 +1159,142 @@ impl Ty {
                 out.insert(ety.id());
             }
         });
+    }
+
+    /// Well-formedness of self-recursive structs, mirroring
+    /// `Trusted.MirSemantics.recTyWfV2`: `scope` is the id of the innermost
+    /// enclosing [`Self::RecAdt`]. Every [`Self::RecSelf`] must be the direct
+    /// pointee of a `Box` or `Vec` (possibly inside `Option`) and name the
+    /// innermost binder, so each type is closed and a binder's definition
+    /// mentions no outer binder; a binder must not rebind an enclosing id, and
+    /// its definition must be the struct with layout id equal to its id.
+    pub fn rec_ty_wf(&self, scope: Option<u32>) -> bool {
+        match self {
+            Self::RecSelf { .. } => false,
+            Self::Box { pointee: inner } | Self::Vec { elem: inner } => match &**inner {
+                Self::RecSelf { id } => scope == Some(*id),
+                other => other.rec_ty_wf(scope),
+            },
+            Self::RecAdt { id, defn } => {
+                scope != Some(*id)
+                    && matches!(&**defn, Self::Struct(sty) if sty.layout().id() == *id)
+                    && defn.rec_ty_wf(Some(*id))
+            }
+            Self::Tuple { fields } => fields.iter().all(|t| t.rec_ty_wf(scope)),
+            Self::Struct(sty) => sty.fields().iter().all(|t| t.rec_ty_wf(scope)),
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => pointee.rec_ty_wf(scope),
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Option { elem } => elem.rec_ty_wf(scope),
+            Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::Enum(_)
+            | Self::OverflowPair(_) => true,
+        }
+    }
+
+    /// Replace every [`Self::RecSelf`] `id` by `r`, leaving nested binders
+    /// unchanged (`Trusted.MirSemantics.substRecSelfV2`).
+    fn subst_rec_self(&self, id: u32, r: &Ty) -> Ty {
+        let sub = |t: &Ty| Box::new(t.subst_rec_self(id, r));
+        match self {
+            Self::RecSelf { id: j } if *j == id => r.clone(),
+            Self::Tuple { fields } => Self::Tuple {
+                fields: fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
+            },
+            Self::Ref { mutability, pointee } => Self::Ref {
+                mutability: *mutability,
+                pointee: sub(pointee),
+            },
+            Self::RawPtr { mutability, pointee } => Self::RawPtr {
+                mutability: *mutability,
+                pointee: sub(pointee),
+            },
+            Self::Slice { elem } => Self::Slice { elem: sub(elem) },
+            Self::Array { elem, len } => Self::Array {
+                elem: sub(elem),
+                len: *len,
+            },
+            Self::Vec { elem } => Self::Vec { elem: sub(elem) },
+            Self::Box { pointee } => Self::Box { pointee: sub(pointee) },
+            Self::RangeTo { elem } => Self::RangeTo { elem: sub(elem) },
+            Self::RangeFrom { elem } => Self::RangeFrom { elem: sub(elem) },
+            Self::Range { elem } => Self::Range { elem: sub(elem) },
+            Self::Option { elem } => Self::Option { elem: sub(elem) },
+            Self::Struct(sty) => Self::Struct(StructTy {
+                layout: sty.layout.clone(),
+                fields: sty.fields.iter().map(|t| t.subst_rec_self(id, r)).collect(),
+            }),
+            other => other.clone(),
+        }
+    }
+
+    /// One unfolding of a [`Self::RecAdt`]
+    /// (`Trusted.MirSemantics.unfoldRecV2`): its definition with each back
+    /// edge replaced by the closed binder.
+    pub fn unfold_rec(&self) -> Option<Ty> {
+        match self {
+            Self::RecAdt { id, defn } => Some(defn.subst_rec_self(*id, self)),
+            _ => None,
+        }
+    }
+
+    /// Collect the `(id, defn)` of every [`Self::RecAdt`] binder in this type,
+    /// and the layout ids of the structs that do not head a binder's
+    /// definition, mirroring `Trusted.MirSemantics.recAdtKeysV2`.
+    fn collect_rec_keys<'a>(&'a self, binders: &mut Vec<(u32, &'a Ty)>, plain: &mut Vec<u32>) {
+        match self {
+            Self::RecAdt { id, defn } => {
+                binders.push((*id, defn));
+                match &**defn {
+                    Self::Struct(sty) => {
+                        for field in sty.fields() {
+                            field.collect_rec_keys(binders, plain);
+                        }
+                    }
+                    other => other.collect_rec_keys(binders, plain),
+                }
+            }
+            Self::Struct(sty) => {
+                plain.push(sty.layout().id());
+                for field in sty.fields() {
+                    field.collect_rec_keys(binders, plain);
+                }
+            }
+            Self::Tuple { fields } => {
+                for field in fields {
+                    field.collect_rec_keys(binders, plain);
+                }
+            }
+            Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } | Self::Box { pointee } => {
+                pointee.collect_rec_keys(binders, plain);
+            }
+            Self::Slice { elem }
+            | Self::Array { elem, .. }
+            | Self::Vec { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem }
+            | Self::Option { elem } => elem.collect_rec_keys(binders, plain),
+            Self::RecSelf { .. }
+            | Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::Enum(_)
+            | Self::OverflowPair(_) => {}
+        }
     }
 
     /// Record every nominal [`StructLayout::id`] embedded in this type.
@@ -1006,6 +1334,10 @@ impl Ty {
             | Self::Option { elem } => {
                 elem.for_each_nested(f);
             }
+            Self::RecAdt { defn, .. } => {
+                defn.for_each_nested(f);
+            }
+            Self::RecSelf { .. } => {}
             Self::Bool
             | Self::Char
             | Self::Ordering
@@ -1043,6 +1375,8 @@ impl Ty {
             Self::Struct(st) => {
                 1 + st.fields().len() + st.fields().iter().map(Self::ast_nodes).sum::<usize>()
             }
+            Self::RecAdt { defn, .. } => 2 + defn.ast_nodes(),
+            Self::RecSelf { .. } => 2,
         }
     }
 }
@@ -1109,6 +1443,30 @@ pub fn check_place_mention(local_ty: &Ty) -> Result<(), String> {
 fn admit_place_mention(is_sized: bool) -> Result<(), String> {
     if !is_sized {
         return Err("PlaceMention on unsized locals is unsupported".into());
+    }
+    Ok(())
+}
+
+/// Check the self-recursive struct types in `tys`, mirroring
+/// `Trusted.MirSemantics.programRecTysAdmittedV2`: every type is well-formed
+/// ([`Ty::rec_ty_wf`]), all binders with the same id have the same
+/// definition, and no plain struct reuses a binder's layout id.
+pub fn check_rec_tys<'a>(tys: impl IntoIterator<Item = &'a Ty>) -> Result<(), String> {
+    let mut binders = Vec::new();
+    let mut plain = Vec::new();
+    for ty in tys {
+        if !ty.rec_ty_wf(None) {
+            return Err(format!("ill-formed recursive struct type {ty:?}"));
+        }
+        ty.collect_rec_keys(&mut binders, &mut plain);
+    }
+    for (id, defn) in &binders {
+        if binders.iter().any(|(other, d)| other == id && d != defn) {
+            return Err(format!("recursive struct {id} has two different definitions"));
+        }
+        if plain.contains(id) {
+            return Err(format!("recursive struct id {id} is reused by a plain struct"));
+        }
     }
     Ok(())
 }
@@ -1180,6 +1538,12 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
                 Err("ZeroSized constant requires a zero-sized struct type".into())
             }
         }
+        // A struct owning a `Vec`/`Box` buffer would decode `rustc`'s byte
+        // image under the model-internal handle encoding, so its constants
+        // are refused (`Trusted.MirSemantics.evalOperandToSlotV2`).
+        (Ty::Struct(_), ConstLit::RodataBytes { .. }) if !ty.is_supported_v2_data() => {
+            Err("constant of a struct owning a heap buffer is unsupported".into())
+        }
         (Ty::Struct(sty), ConstLit::RodataBytes { bytes }) => {
             let size = sty.layout().size();
             if size == 0 {
@@ -1195,6 +1559,9 @@ pub fn validate_constant(ty: &Ty, lit: &ConstLit) -> Result<(), String> {
         }
         (Ty::Struct(_), _) => {
             Err("struct constant must use ZeroSized or RodataBytes literal".into())
+        }
+        (Ty::RecAdt { .. } | Ty::RecSelf { .. }, _) => {
+            Err("recursive struct constants are unsupported".into())
         }
         (Ty::Array { elem, .. }, ConstLit::RodataBytes { bytes }) => {
             if !elem.is_supported_v2_data() {
@@ -2369,7 +2736,9 @@ fn check_switch_targets(discr_ty: &Ty, targets: &[(u128, u32)]) -> Result<(), St
         | Ty::RangeTo { .. }
         | Ty::RangeFrom { .. }
         | Ty::Range { .. }
-        | Ty::Option { .. } => Err(format!(
+        | Ty::Option { .. }
+        | Ty::RecAdt { .. }
+        | Ty::RecSelf { .. } => Err(format!(
             "SwitchInt operand type {discr_ty:?} is not primitive-switchable"
         )),
     }
@@ -2708,6 +3077,24 @@ impl Body {
         let fake_meta_locals =
             collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_with_exemptions(&local_tys, &fake_meta_locals)?;
+        // Locals whose address may be taken (`promoteLocalToMemory` in
+        // `Step.lean`, invoked exclusively by `Rvalue::Ref` and
+        // `Rvalue::AddressOf` when `place.projection` does not begin with
+        // `PlaceElem::Deref`). Moving out of `(x as Some).0` is modeled only
+        // for immediate `Option` locals (`allowDowncastMove`), so any
+        // `Option` local whose address is taken anywhere in the body stays
+        // refused for downcast moves.
+        let mut promoted_locals = BTreeSet::new();
+        for block in &blocks {
+            for stmt in &block.statements {
+                if let Statement::Assign { value, .. } | Statement::AssignPlace { value, .. } = stmt
+                    && let Rvalue::Ref { place, .. } | Rvalue::AddressOf { place, .. } = value
+                    && !matches!(place.projection.first(), Some(PlaceElem::Deref))
+                {
+                    promoted_locals.insert(place.local);
+                }
+            }
+        }
         // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
         // `&&int` references are admitted only as intra-body temporaries (for
         // `<&T as PartialEq>`), never in return or parameter signatures.
@@ -2736,6 +3123,7 @@ impl Body {
             let base = check_local(local_tys, place.local, role)?;
             let mut cur = base.clone();
             let mut saw_deref = false;
+            let mut saw_slice_deref = false;
             let mut downcast_variant: Option<usize> = None;
             for (step, elem) in place.projection.iter().enumerate() {
                 match elem {
@@ -2762,17 +3150,38 @@ impl Body {
                                         "unsized deref of {pointee:?} is unsupported here"
                                     ));
                                 }
+                                saw_slice_deref = !pointee.is_sized();
                                 cur = (**pointee).clone();
                             }
                             _ => return Err(format!("cannot deref non-pointer local type {cur:?}")),
                         }
                     }
                     PlaceElem::Downcast { variant_idx } => {
-                        if saw_deref || downcast_variant.is_some() {
-                            return Err("nested or post-deref downcast projections are unsupported".into());
+                        // A downcast through a pointer reads the `Option` in
+                        // memory (`Trusted.MirSemantics.projectMemoryPlaceV2`),
+                        // which Profile v2 models for reads and borrows but
+                        // not for writes.
+                        if (saw_deref && require_mut_deref) || downcast_variant.is_some() {
+                            return Err("nested downcast projections, or a write through a \
+                                        post-deref downcast, are unsupported"
+                                .into());
                         }
                         if !matches!(cur, Ty::Option { .. }) || *variant_idx != 1 {
                             return Err(format!("unsupported downcast variant {variant_idx} on {cur:?}"));
+                        }
+                        // In memory, the payload of `Option<bool>`,
+                        // `Option<()>`, and `Option<Vec<ZST>>` has no modeled
+                        // offset (`Trusted.MirSemantics.optionSomeOffsetV2`),
+                        // and a slice element place is resolved without
+                        // downcasts (`Trusted.MirSemantics.sliceElemAddrV2`).
+                        let in_memory = saw_deref || role == "ref";
+                        let unmodeled_payload = matches!(&cur, Ty::Option { elem } if match &**elem {
+                            Ty::Bool | Ty::Unit => true,
+                            Ty::Vec { elem } => elem.v2_layout().is_none_or(|(size, _)| size == 0),
+                            _ => false,
+                        });
+                        if in_memory && (unmodeled_payload || saw_slice_deref) {
+                            return Err(format!("in-memory downcast of {cur:?} is unsupported"));
                         }
                         downcast_variant = Some(*variant_idx);
                     }
@@ -2799,6 +3208,13 @@ impl Body {
                         let expected_field = match &cur {
                             Ty::Tuple { fields } => fields.get(*index).cloned(),
                             Ty::Struct(sty) => sty.fields().get(*index).cloned(),
+                            // `Trusted.MirSemantics.stepProjectedTyV2`: a
+                            // recursive struct's fields are those of its
+                            // one-step unfolding.
+                            Ty::RecAdt { .. } => match cur.unfold_rec() {
+                                Some(Ty::Struct(sty)) => sty.fields().get(*index).cloned(),
+                                _ => None,
+                            },
                             Ty::OverflowPair(ity) if *index == 0 => Some(Ty::Int(*ity)),
                             Ty::OverflowPair(_) if *index == 1 => Some(Ty::Bool),
                             Ty::RangeTo { elem: e } | Ty::RangeFrom { elem: e }
@@ -2880,7 +3296,7 @@ impl Body {
             }
             Ok(cur)
         }
-        fn check_operand<'a>(local_tys: &'a [Ty], op: &'a Operand) -> Result<Ty, String> {
+        let check_operand = |local_tys: &[Ty], op: &Operand| -> Result<Ty, String> {
             match op {
                 Operand::Copy { local } | Operand::Move { local } => {
                     Ok(check_local(local_tys, *local, "operand")?.clone())
@@ -2888,15 +3304,16 @@ impl Body {
                 Operand::CopyPlace { place } => check_place(local_tys, place, "operand", false, false),
                 // `Trusted.MirSemantics.readPlaceV2` models a move out of one
                 // field of a tuple local (`move (_t.1)`, which rustc emits for
-                // overflow checks) by deinitializing just that field. The
-                // local is not caller memory, so a verified body, which never
-                // reads the moved field again, behaves the same whether or
-                // not MIR deinitializes it. Every other projected move
-                // (`move (*p)`, nested fields, ranges) stays `.unsupported`:
+                // overflow checks) by deinitializing just that field, and a
+                // move out of `(x as Some).0` on an immediate `Option` local
+                // (`allowDowncastMove`) by deinitializing the whole local.
+                // Every other projected move (`move (*p)`, nested fields,
+                // ranges, or an in-memory `Option` local) stays `.unsupported`:
                 // moving out of `*p` may deinitialize caller memory, which
-                // MIR leaves unspecified. Refuse those here so capture fails
-                // instead of emitting an obligation no execution can
-                // discharge.
+                // MIR leaves unspecified, and moving out of an `.indirect`
+                // `Option` would leave a live copy in memory. Refuse those
+                // here so capture fails instead of emitting an obligation no
+                // execution can discharge.
                 Operand::MovePlace { place }
                     if matches!(place.projection.as_slice(), [PlaceElem::Field { .. }])
                         && matches!(
@@ -2906,10 +3323,24 @@ impl Body {
                 {
                     check_place(local_tys, place, "operand", false, false)
                 }
+                Operand::MovePlace { place }
+                    if matches!(
+                        place.projection.as_slice(),
+                        [
+                            PlaceElem::Downcast { variant_idx: 1 },
+                            PlaceElem::Field { index: 0, .. },
+                        ]
+                    ) && matches!(
+                        local_tys.get(place.local as usize),
+                        Some(Ty::Option { .. })
+                    ) && !promoted_locals.contains(&place.local) =>
+                {
+                    check_place(local_tys, place, "operand", false, false)
+                }
                 Operand::MovePlace { .. } => Err(
                     "projected move operands other than a field of a tuple local \
-                     (`move (*p)`, nested fields) are unsupported: Profile v2 models \
-                     partial deinitialization by a move only for tuple locals"
+                     or an immediate Option downcast (`move (*p)`, nested fields, \
+                     in-memory Option downcast) are unsupported"
                         .into(),
                 ),
                 Operand::Constant { ty, lit } => {
@@ -2917,8 +3348,8 @@ impl Body {
                     Ok(ty.clone())
                 }
             }
-        }
-        fn check_rvalue(local_tys: &[Ty], dst_ty: &Ty, value: &Rvalue) -> Result<(), String> {
+        };
+        let check_rvalue = |local_tys: &[Ty], dst_ty: &Ty, value: &Rvalue| -> Result<(), String> {
             let usize_ty = Ty::Int(IntTy {
                 width: IntWidth::Isize,
                 signed: false,
@@ -2991,9 +3422,6 @@ impl Body {
                     }
                 }
                 Rvalue::Ref { mutability, place } => {
-                    if place.projection.iter().any(|e| matches!(e, PlaceElem::Downcast { .. })) {
-                        return Err("unsupported projection in Rvalue::Ref".into());
-                    }
                     // `check_place` admits a deref only as the first
                     // projection, so a borrow through a deref reborrows the
                     // base local.
@@ -3164,8 +3592,15 @@ impl Body {
                     }
                 }
                 Rvalue::AggregateStruct { ty, fields } => {
-                    let Ty::Struct(sty) = ty else {
-                        return Err(format!("AggregateStruct requires a struct type, got {ty:?}"));
+                    // A recursive struct's fields are those of its one-step
+                    // unfolding (`Trusted.MirSemantics.evalRvalueV2`), whose
+                    // back edges are the closed `RecAdt`.
+                    let unfolded = ty.unfold_rec();
+                    let sty = match (ty, &unfolded) {
+                        (Ty::Struct(sty), _) | (Ty::RecAdt { .. }, Some(Ty::Struct(sty))) => sty,
+                        _ => {
+                            return Err(format!("AggregateStruct requires a struct type, got {ty:?}"));
+                        }
                     };
                     if ty != dst_ty {
                         return Err(format!(
@@ -3288,7 +3723,7 @@ impl Body {
                 }
             }
             Ok(())
-        }
+        };
         let num_blocks = blocks.len();
         let check_block = |target: u32| -> Result<(), String> {
             if (target as usize) >= num_blocks {
@@ -3404,8 +3839,10 @@ impl Body {
                         (
                             CoreCallOp::SliceLen,
                             [Ty::Ref { pointee, .. }],
-                        ) if matches!(&**pointee, Ty::Slice { elem: e } if matches!(&**e, Ty::Int(_)))
-                            && dst_ty == usize_ty => {}
+                        ) if matches!(
+                            &**pointee,
+                            Ty::Slice { elem: e } if e.is_sized_no_ref() || e.is_owned_data()
+                        ) && dst_ty == usize_ty => {}
                         (
                             CoreCallOp::SliceGetUncheckedRangeTo,
                             [Ty::Ref {
@@ -3766,10 +4203,10 @@ impl Body {
                             ],
                         ) if **pt1 == Ty::Unit && **pt2 == Ty::Unit && dst_ty == Ty::Bool => {}
                         (CoreCallOp::VecNew { elem }, [])
-                            if elem.is_supported_pointee()
+                            if elem.is_owned_data()
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
                         (CoreCallOp::VecWithCapacity { elem }, [cap_ty])
-                            if elem.is_supported_pointee()
+                            if elem.is_owned_data()
                                 && *cap_ty == usize_ty
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
                         (CoreCallOp::VecLen, [Ty::Ref { pointee, .. }])
@@ -3906,7 +4343,7 @@ impl Body {
                             if matches!(&**pointee, Ty::Box { .. }) && **pointee == dst_ty => {}
                         (CoreCallOp::BoxNew { pointee }, [val_ty])
                             if *val_ty == *pointee
-                                && pointee.is_supported_pointee()
+                                && pointee.is_owned_data()
                                 && dst_ty
                                     == Ty::Box {
                                         pointee: Box::new(pointee.clone()),
@@ -4524,6 +4961,7 @@ impl Program {
                 ));
             }
         }
+        check_rec_tys(bodies.iter().flat_map(|b| b.local_tys.iter()))?;
         for body in &bodies {
             for block in &body.blocks {
                 if let Terminator::Call {
@@ -4842,6 +5280,149 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vec_layout_check_accepts_only_the_model_word_order() {
+        assert!(check_vec_layout(24, 3, 0, 8, 16, [8; 3]).is_ok());
+        assert!(check_vec_layout(24, 3, 0, 8, 16, [8, 4, 8]).is_err());
+        // The model's former `{ptr, cap, len}` order.
+        assert!(check_vec_layout(24, 3, 8, 0, 16, [8; 3]).is_err());
+        assert!(check_vec_layout(24, 3, 0, 16, 8, [8; 3]).is_err());
+        assert!(check_vec_layout(32, 3, 0, 8, 16, [8; 3]).is_err());
+        assert!(check_vec_layout(24, 2, 0, 8, 16, [8; 3]).is_err());
+    }
+
+    #[test]
+    fn niche_option_handle_layout_check_enforces_tag_niche_and_payload_offset() {
+        // Valid Box<T>/Box<[T]> (null niche at offset 0) and Vec<T>
+        // (exact VEC_NONE_NICHE = u64::MAX).
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Box,
+                8,
+                0,
+                1,
+                (0, 0),
+                0,
+                Some(0),
+            )
+            .is_ok()
+        );
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                8,
+                0,
+                1,
+                (0, 0),
+                VEC_NONE_NICHE,
+                Some(0),
+            )
+            .is_ok()
+        );
+        // Any other high-bit value (such as 2^63) disagrees with
+        // vecNoneNicheV2 = u64::MAX and must be rejected.
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                8,
+                0,
+                1,
+                (0, 0),
+                1u128 << 63,
+                Some(0),
+            )
+            .is_err()
+        );
+        // Wrong untagged/niche variants.
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Box,
+                8,
+                0,
+                0,
+                (1, 1),
+                0,
+                Some(0),
+            )
+            .is_err()
+        );
+        // Wrong tag size or offset.
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                4,
+                0,
+                1,
+                (0, 0),
+                u64::MAX as u128,
+                Some(0),
+            )
+            .is_err()
+        );
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                8,
+                8,
+                1,
+                (0, 0),
+                u64::MAX as u128,
+                Some(0),
+            )
+            .is_err()
+        );
+        // Wrong niche_start (non-zero for Box; <= isize::MAX for Vec).
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Box,
+                8,
+                0,
+                1,
+                (0, 0),
+                1,
+                Some(0),
+            )
+            .is_err()
+        );
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                8,
+                0,
+                1,
+                (0, 0),
+                (1u128 << 63) - 1,
+                Some(0),
+            )
+            .is_err()
+        );
+        // Wrong Some payload offset (must be 0 to match optionSomeOffsetV2).
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Box,
+                8,
+                0,
+                1,
+                (0, 0),
+                0,
+                Some(8),
+            )
+            .is_err()
+        );
+        assert!(
+            check_niche_option_handle_layout(
+                OptionHandleNicheKind::Vec,
+                8,
+                0,
+                1,
+                (0, 0),
+                u64::MAX as u128,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn validate_local_tys_rejects_mixed_refs_and_raw_ptrs() {
         let u8_ty = Ty::Int(IntTy {
             width: IntWidth::I8,
@@ -4893,8 +5474,13 @@ mod tests {
         assert!(Ty::Vec { elem: Box::new(shared_ref.clone()) }.has_ref_v2());
         assert!(Ty::Box { pointee: Box::new(shared_ref) }.has_ref_v2());
         assert!(Ty::Vec { elem: Box::new(raw_ptr.clone()) }.has_raw_ptr_v2());
-        assert!(Ty::Box { pointee: Box::new(raw_ptr) }.has_raw_ptr_v2());
-        assert!(!Ty::Box { pointee: Box::new(u8_ty) }.has_raw_ptr_v2());
+        assert!(Ty::Box { pointee: Box::new(raw_ptr.clone()) }.has_raw_ptr_v2());
+        assert!(!Ty::Box { pointee: Box::new(u8_ty.clone()) }.has_raw_ptr_v2());
+        // A `Vec` of scalars counts as a reference, like a `Box`.
+        let scalar_vec = Ty::Vec { elem: Box::new(u8_ty) };
+        assert!(scalar_vec.has_ref_v2());
+        let vec_raw = validate_local_tys(&[scalar_vec, raw_ptr]);
+        assert!(vec_raw.unwrap_err().contains("body mixes reference and raw-pointer locals"));
     }
 
     #[test]
@@ -5211,6 +5797,72 @@ mod tests {
             }],
         };
         body(tuple_locals.clone(), Operand::MovePlace { place: field.clone() }).unwrap();
+        // `move ((_1 as Some).0)` out of an immediate `Option<Box<u8>>` local
+        // is admitted, while the same move on an `Option` local whose address
+        // is taken in the body is refused.
+        let box_u8 = Ty::Box {
+            pointee: Box::new(u8_ty.clone()),
+        };
+        let opt_box_u8 = Ty::Option {
+            elem: Box::new(box_u8.clone()),
+        };
+        let opt_downcast = Place {
+            local: 1,
+            projection: vec![
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field {
+                    index: 0,
+                    ty: box_u8.clone(),
+                },
+            ],
+        };
+        body(
+            vec![box_u8.clone(), opt_box_u8.clone()],
+            Operand::MovePlace {
+                place: opt_downcast.clone(),
+            },
+        )
+        .unwrap();
+        let promoted_opt_err = Body::try_new(
+            1,
+            false,
+            vec![
+                box_u8,
+                opt_box_u8.clone(),
+                Ty::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: Box::new(opt_box_u8),
+                },
+            ],
+            vec![Block {
+                statements: vec![
+                    Statement::Assign {
+                        local: 2,
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Shared,
+                            place: Place {
+                                local: 1,
+                                projection: vec![],
+                            },
+                        },
+                    },
+                    Statement::Assign {
+                        local: 0,
+                        value: Rvalue::Use {
+                            operand: Operand::MovePlace { place: opt_downcast },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::promoted_opt_move".into(),
+        )
+        .unwrap_err();
+        assert!(
+            promoted_opt_err.contains("projected move operands"),
+            "{promoted_opt_err}"
+        );
         // Refused: `move (*_1)` through a `*const u8`, a nested field move
         // `move ((_1.0).0)`, and a field move out of a non-tuple
         // `RangeFrom<usize>` local.
@@ -7584,6 +8236,95 @@ mod tests {
         )
         .unwrap_err();
         assert!(dangling_downcast.contains("must be followed by field projection"));
+
+        // Through a reference, a downcast may be read
+        // (`Trusted.MirSemantics.projectMemoryPlaceV2`) but not written.
+        let u32_int = IntTy { width: IntWidth::I32, signed: false };
+        let u32_ty = Ty::Int(u32_int);
+        let opt_u32 = Ty::Option { elem: Box::new(u32_ty.clone()) };
+        let payload = Place {
+            local: 1,
+            projection: vec![
+                PlaceElem::Deref,
+                PlaceElem::Downcast { variant_idx: 1 },
+                PlaceElem::Field { index: 0, ty: u32_ty.clone() },
+            ],
+        };
+        let ref_to = |mutability| Ty::Ref { mutability, pointee: Box::new(opt_u32.clone()) };
+        let read = Body::try_new(
+            1,
+            false,
+            vec![u32_ty.clone(), ref_to(Mutability::Shared)],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::Use {
+                        operand: Operand::CopyPlace { place: payload.clone() },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::option_downcast_through_ref".into(),
+        );
+        assert!(read.is_ok(), "{read:?}");
+        let write = Body::try_new(
+            1,
+            false,
+            vec![Ty::Unit, ref_to(Mutability::Mut)],
+            vec![Block {
+                statements: vec![Statement::AssignPlace {
+                    place: payload,
+                    value: Rvalue::Use {
+                        operand: Operand::Constant { ty: u32_ty.clone(), lit: ConstLit::Scalar { bits: 1 } },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::option_downcast_write_through_ref".into(),
+        )
+        .unwrap_err();
+        assert!(write.contains("post-deref downcast"), "{write}");
+
+        // A downcast within a slice element is refused: `sliceElemAddrV2`
+        // resolves element places without downcasts.
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let slice_elem = Body::try_new(
+            2,
+            false,
+            vec![
+                u32_ty.clone(),
+                Ty::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: Box::new(Ty::Slice { elem: Box::new(opt_u32.clone()) }),
+                },
+                usize_ty,
+            ],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::Use {
+                        operand: Operand::CopyPlace {
+                            place: Place {
+                                local: 1,
+                                projection: vec![
+                                    PlaceElem::Deref,
+                                    PlaceElem::Index { local: 2 },
+                                    PlaceElem::Downcast { variant_idx: 1 },
+                                    PlaceElem::Field { index: 0, ty: u32_ty.clone() },
+                                ],
+                            },
+                        },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::option_downcast_in_slice_element".into(),
+        )
+        .unwrap_err();
+        assert!(slice_elem.contains("in-memory downcast"), "{slice_elem}");
     }
 
     #[test]
@@ -9109,7 +9850,9 @@ mod tests {
             "{post_field_write_err}"
         );
 
-        // `check_place` rejects post-deref and nested `Downcast`.
+        // `check_place` admits a read through a post-deref `Downcast`, which
+        // `Trusted.MirSemantics.projectMemoryPlaceV2` models, and rejects a
+        // nested `Downcast`.
         let opt_u8 = Ty::Option {
             elem: Box::new(u8_ty.clone()),
         };
@@ -9117,9 +9860,9 @@ mod tests {
             mutability: Mutability::Shared,
             pointee: Box::new(opt_u8.clone()),
         };
-        for (label, arg_ty, projection) in [
+        for (label, arg_ty, projection, refused) in [
             (
-                "post_deref_downcast",
+                "post_deref_downcast_read",
                 ref_opt_u8,
                 vec![
                     PlaceElem::Deref,
@@ -9129,6 +9872,7 @@ mod tests {
                         ty: u8_ty.clone(),
                     },
                 ],
+                false,
             ),
             (
                 "nested_downcast",
@@ -9141,9 +9885,10 @@ mod tests {
                         ty: u8_ty.clone(),
                     },
                 ],
+                true,
             ),
         ] {
-            let err = Body::try_new(
+            let result = Body::try_new(
                 1,
                 false,
                 vec![u8_ty.clone(), arg_ty],
@@ -9162,13 +9907,14 @@ mod tests {
                     }],
                     terminator: Terminator::Ret,
                 }],
-                "rust-path-v1::bad_downcast_read".into(),
-            )
-            .unwrap_err();
-            assert!(
-                err.contains("nested or post-deref downcast projections are unsupported"),
-                "{label}: {err}"
+                "rust-path-v1::downcast_read".into(),
             );
+            if refused {
+                let err = result.unwrap_err();
+                assert!(err.contains("nested downcast projections"), "{label}: {err}");
+            } else {
+                assert!(result.is_ok(), "{label}: {result:?}");
+            }
         }
     }
 
@@ -9619,15 +10365,32 @@ mod tests {
     }
 
     #[test]
-    fn is_supported_pointee_refuses_overflow_pairs_and_non_scalars() {
+    fn is_owned_data_admits_handles_and_refuses_pointers_and_overflow_pairs() {
         let u8_ty = Ty::Int(IntTy {
             width: IntWidth::I8,
             signed: false,
         });
-        for ty in [u8_ty.clone(), Ty::Bool, Ty::Char, Ty::Unit] {
-            assert!(ty.is_supported_pointee(), "{ty:?}");
-        }
         let boxed = || Box::new(u8_ty.clone());
+        for ty in [
+            u8_ty.clone(),
+            Ty::Bool,
+            Ty::Char,
+            Ty::Unit,
+            Ty::Array {
+                elem: boxed(),
+                len: 2,
+            },
+            Ty::Vec { elem: boxed() },
+            Ty::Box { pointee: boxed() },
+            Ty::Box {
+                pointee: Box::new(Ty::Slice { elem: boxed() }),
+            },
+            Ty::Option {
+                elem: Box::new(Ty::Box { pointee: boxed() }),
+            },
+        ] {
+            assert!(ty.is_owned_data(), "{ty:?}");
+        }
         for ty in [
             Ty::OverflowPair(IntTy {
                 width: IntWidth::I8,
@@ -9645,15 +10408,15 @@ mod tests {
                 pointee: boxed(),
             },
             Ty::Slice { elem: boxed() },
-            Ty::Array {
-                elem: boxed(),
-                len: 2,
-            },
-            Ty::Vec { elem: boxed() },
-            Ty::Box { pointee: boxed() },
             Ty::Option { elem: boxed() },
+            Ty::Vec {
+                elem: Box::new(Ty::RawPtr {
+                    mutability: Mutability::Shared,
+                    pointee: boxed(),
+                }),
+            },
         ] {
-            assert!(!ty.is_supported_pointee(), "{ty:?}");
+            assert!(!ty.is_owned_data(), "{ty:?}");
         }
     }
 
@@ -9865,6 +10628,147 @@ mod tests {
         Ty::Int(IntTy { width: IntWidth::Isize, signed: false })
     }
 
+    /// A struct type with layout id `id`, built directly so that tests can
+    /// form fields that `StructTy::try_new` would reject.
+    fn raw_struct(id: u32, size: usize, field_offsets: Vec<usize>, fields: Vec<Ty>) -> Ty {
+        Ty::Struct(StructTy {
+            layout: StructLayout { id, size, align_log2: 3, field_offsets },
+            fields,
+        })
+    }
+
+    /// `struct Node { id: u64, parent: Option<Box<Node>> }` as layout id `7`.
+    fn rec_node(field_offsets: Vec<usize>) -> Ty {
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        let parent = Ty::Option {
+            elem: Box::new(Ty::Box { pointee: Box::new(Ty::RecSelf { id: 7 }) }),
+        };
+        Ty::RecAdt { id: 7, defn: Box::new(raw_struct(7, 16, field_offsets, vec![u64_ty, parent])) }
+    }
+
+    #[test]
+    fn check_rec_tys_admits_closed_guarded_coherent_recursion() {
+        let node = rec_node(vec![0, 8]);
+        let shared = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(node.clone()) };
+        assert_eq!(check_rec_tys([&node, &shared]), Ok(()));
+        // A closed recursive struct nested as a field of another one.
+        let outer = Ty::RecAdt {
+            id: 8,
+            defn: Box::new(raw_struct(
+                8,
+                24,
+                vec![0, 16],
+                vec![node.clone(), Ty::Box { pointee: Box::new(Ty::RecSelf { id: 8 }) }],
+            )),
+        };
+        assert_eq!(check_rec_tys([&outer, &node]), Ok(()));
+        // One unfolding closes the definition.
+        let Some(Ty::Struct(unfolded)) = node.unfold_rec() else { panic!("unfold") };
+        assert_eq!(
+            unfolded.fields()[1],
+            Ty::Option { elem: Box::new(Ty::Box { pointee: Box::new(node.clone()) }) }
+        );
+    }
+
+    /// The recursive-struct and handle arms of `has_ref_v2`,
+    /// `has_raw_ptr_v2`, and `is_supported_v2_local` mirror Lean's
+    /// `tyHasRefV2`, `tyHasRawPtrV2`, and `isSupportedV2LocalTy`.
+    #[test]
+    fn rec_adt_local_predicates_mirror_lean() {
+        let node = rec_node(vec![0, 8]);
+        // `parent: Option<Box<Node>>` holds a `Box`, which counts as a
+        // reference.
+        assert!(node.has_ref_v2());
+        assert!(!node.has_raw_ptr_v2());
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let raw = Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(u8_ty) };
+        let with_raw = Ty::RecAdt {
+            id: 9,
+            defn: Box::new(raw_struct(
+                9,
+                16,
+                vec![0, 8],
+                vec![raw, Ty::Box { pointee: Box::new(Ty::RecSelf { id: 9 }) }],
+            )),
+        };
+        assert!(with_raw.has_raw_ptr_v2());
+        assert!(node.is_supported_v2_local());
+        assert!(Ty::Box { pointee: Box::new(node.clone()) }.is_supported_v2_local());
+        // A bare back edge is not a local type, even behind a handle.
+        let back = Ty::Box { pointee: Box::new(Ty::RecSelf { id: 7 }) };
+        assert!(!back.is_supported_v2_local());
+        assert!(!Ty::Vec { elem: Box::new(Ty::RecSelf { id: 7 }) }.is_supported_v2_local());
+        let shared_back = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(back) };
+        assert!(!shared_back.is_supported_v2_local());
+    }
+
+    #[test]
+    fn check_rec_tys_refuses_ill_formed_or_incoherent_recursion() {
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        let back = |id| Ty::Box { pointee: Box::new(Ty::RecSelf { id }) };
+        let cases: [(&str, Vec<Ty>, &str); 7] = [
+            (
+                "inline back edge",
+                vec![Ty::RecAdt {
+                    id: 7,
+                    defn: Box::new(raw_struct(7, 8, vec![0], vec![Ty::RecSelf { id: 7 }])),
+                }],
+                "ill-formed",
+            ),
+            ("unbound back edge", vec![back(7)], "ill-formed"),
+            (
+                "mutual recursion",
+                vec![Ty::RecAdt {
+                    id: 7,
+                    defn: Box::new(raw_struct(
+                        7,
+                        8,
+                        vec![0],
+                        vec![Ty::Box {
+                            pointee: Box::new(Ty::RecAdt {
+                                id: 8,
+                                defn: Box::new(raw_struct(8, 8, vec![0], vec![back(7)])),
+                            }),
+                        }],
+                    )),
+                }],
+                "ill-formed",
+            ),
+            (
+                "rebinding",
+                vec![Ty::RecAdt {
+                    id: 7,
+                    defn: Box::new(raw_struct(
+                        7,
+                        8,
+                        vec![0],
+                        vec![Ty::Box { pointee: Box::new(rec_node(vec![0, 8])) }],
+                    )),
+                }],
+                "ill-formed",
+            ),
+            (
+                "head mismatch",
+                vec![Ty::RecAdt { id: 7, defn: Box::new(raw_struct(8, 8, vec![0], vec![back(7)])) }],
+                "ill-formed",
+            ),
+            (
+                "two definitions",
+                vec![rec_node(vec![0, 8]), rec_node(vec![8, 0])],
+                "two different definitions",
+            ),
+            (
+                "plain struct reuses the id",
+                vec![rec_node(vec![0, 8]), raw_struct(7, 8, vec![0], vec![u64_ty])],
+                "reused by a plain struct",
+            ),
+        ];
+        for (name, tys, needle) in cases {
+            let err = check_rec_tys(tys.iter()).expect_err(name);
+            assert!(err.contains(needle), "{name}: {err}");
+        }
+    }
+
     /// `struct Pair { a: u8, b: u32 }` with `rustc`'s reordered layout
     /// (`b` at offset 0, `a` at offset 4).
     fn pair_ty() -> Ty {
@@ -9928,8 +10832,18 @@ mod tests {
         assert!(err(StructTy::try_new(1, 1 << 61, 0, vec![], vec![])).contains("2^61"));
         let shared_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) };
         assert!(
-            err(StructTy::try_new(1, 8, 3, vec![0], vec![shared_ref])).contains("Profile v2 data")
+            err(StructTy::try_new(1, 8, 3, vec![0], vec![shared_ref]))
+                .contains("Profile v2 owned data")
         );
+        // Owned `Box<[T]>` and `Vec<T>` fields of data elements are admitted,
+        // but a `Box` of a reference is not.
+        let boxed_slice = Ty::Box { pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty()) }) };
+        let vec_u8 = Ty::Vec { elem: Box::new(u8_ty()) };
+        assert!(StructTy::try_new(1, 40, 3, vec![0, 16], vec![boxed_slice, vec_u8]).is_ok());
+        let box_ref = Ty::Box {
+            pointee: Box::new(Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(u8_ty()) }),
+        };
+        assert!(err(StructTy::try_new(1, 8, 3, vec![0], vec![box_ref])).contains("owned data"));
         // Zero-sized fields may share offsets with other fields.
         assert!(StructTy::try_new(1, 4, 2, vec![0, 0], vec![u32_ty(), Ty::Unit]).is_ok());
         // Nested structs and arrays of structs are data types.
@@ -9994,6 +10908,31 @@ mod tests {
             aggregate(u8_ty(), vec![Operand::Copy { local: 1 }])
                 .unwrap_err()
                 .contains("requires a struct type")
+        );
+
+        // A recursive struct aggregate takes the fields of its one-step
+        // unfolding.
+        let node = rec_node(vec![0, 8]);
+        let u64_ty = Ty::Int(IntTy { width: IntWidth::I64, signed: false });
+        let Some(Ty::Struct(unfolded)) = node.unfold_rec() else { panic!("unfold") };
+        let parent = unfolded.fields()[1].clone();
+        let rec_aggregate = |fields: Vec<Operand>| {
+            single_block_body(
+                2,
+                vec![node.clone(), u64_ty.clone(), parent.clone()],
+                vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::AggregateStruct { ty: node.clone(), fields },
+                }],
+                Terminator::Ret,
+                "rust-path-v1::make_node",
+            )
+        };
+        rec_aggregate(vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }]).unwrap();
+        assert!(
+            rec_aggregate(vec![Operand::Copy { local: 2 }, Operand::Copy { local: 1 }])
+                .unwrap_err()
+                .contains("AggregateStruct field type")
         );
 
         // `_0 = copy (_1.1)` reads the declaration-order field `b: u32`.
@@ -11350,5 +12289,13 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn option_box_str_v2_layout_matches_wide_box_str() {
+        let box_str = Ty::Box { pointee: Box::new(Ty::Str) };
+        let opt_box_str = Ty::Option { elem: Box::new(box_str.clone()) };
+        assert_eq!(box_str.v2_layout(), Some((16, 3)));
+        assert_eq!(opt_box_str.v2_layout(), Some((16, 3)));
     }
 }

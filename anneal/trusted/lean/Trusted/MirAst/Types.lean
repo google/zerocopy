@@ -356,6 +356,20 @@ Constructor correspondence:
 - `.struct_ layout fields` corresponds to a concrete `TyKind::Adt(def, [])`
   with `def.is_struct()`, carrying its `rustc` layout and its field types in
   source definition order (Profile v2).
+- `.recAdt id defn` is a crate-local, non-generic, self-recursive struct
+  (Profile v2) such as `struct Node { next: Option<Box<Node>> }`, written as
+  the closed term `μ id. defn`. `defn` is the struct's own `.struct_` with
+  `StructLayout.id = id`, in which each recursive occurrence of the struct is
+  `.recSelf id`. `Trusted.MirSemantics.recTyWfV2` requires every `.recSelf id`
+  to sit directly under a `Box` or `Vec` pointee (stricter than `rustc`'s
+  `E0072`, which also allows references, `Rc`, and raw pointers), so the inline
+  layout of `defn` is finite: a `Box<Self>` field is one thin pointer whatever
+  `Self` is. Every occurrence of the struct is the same closed term, so
+  syntactic equality (`MirTy.beq`) is type equality.
+  `Trusted.MirSemantics.recTyWfV2` and `recTysCoherentV2` check these
+  conditions at body admission; mutually recursive types are refused.
+- `.recSelf id` is the recursive occurrence of the enclosing `.recAdt id _`;
+  `Trusted.MirSemantics.unfoldRecV2` replaces it by that closed term.
 - `.unsupported` represents all other `TyKind` variants (`Float`,
   other `Adt`, `Foreign`, `Pat`, `FnDef`,
   `FnPtr`, `Dynamic`, `Closure`, `CoroutineClosure`, `Coroutine`, etc.), causing
@@ -381,6 +395,8 @@ inductive MirTy where
   | range (elem : MirTy)
   | option (elem : MirTy)
   | struct_ (layout : StructLayout) (fields : List MirTy)
+  | recAdt (id : Nat) (defn : MirTy)
+  | recSelf (id : Nat)
   | unsupported
 
 /-- Return `true` when `ty` is an unsized dynamically-sized MIR type
@@ -457,6 +473,8 @@ mutual
     | .option e₁, .option e₂ => MirTy.beq e₁ e₂
     | .struct_ l₁ fs₁, .struct_ l₂ fs₂ =>
       StructLayout.beq l₁ l₂ && MirTy.beqList fs₁ fs₂
+    | .recAdt i₁ d₁, .recAdt i₂ d₂ => Nat.beq i₁ i₂ && MirTy.beq d₁ d₂
+    | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
     | .unsupported, .unsupported => true
     | _, _ => false
 

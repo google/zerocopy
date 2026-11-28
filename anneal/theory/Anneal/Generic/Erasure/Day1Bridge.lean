@@ -383,7 +383,7 @@ theorem ErasureInternal.evalConstLit_checkVal (mty : MirTy) (lit : ConstLit) (v 
                       exact enumTy_beq_self ety
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
   | array _ _ | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
       cases lit <;> cases h
 
 theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (res : Val)
@@ -411,7 +411,7 @@ theorem ErasureInternal.evalIntToIntCast_checkVal (v : Val) (castTy : MirTy) (re
       | bool | unit | never | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
       | array _ _ | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ => cases h
+      | struct_ _ _ | recAdt _ _ | recSelf _ => cases h
 
 mutual
 theorem toClosedMirTy?_isClosed :
@@ -1728,7 +1728,7 @@ theorem checkVal_implies_checkValAgainstSpec :
                           | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str
                           | rangeTo _ | rangeFrom _ | array _ _
                           | unsupported | option _ | range _ | box _ | vec _
-                          | struct_ _ _ =>
+                          | struct_ _ _ | recAdt _ _ | recSelf _ =>
                               cases hSupp
                           | int w s =>
                               cases cb with
@@ -1736,7 +1736,8 @@ theorem checkVal_implies_checkValAgainstSpec :
                               | enum _ | tuple _ | ref _ _ | rawPtr _ _
                               | slice _ | str | rangeTo _ | rangeFrom _
                               | array _ _ | unsupported | option _ | range _
-                              | box _ | vec _ | struct_ _ _ =>
+                              | box _ | vec _
+                              | struct_ _ _ | recAdt _ _ | recSelf _ =>
                                   cases hSupp
                               | bool =>
                                   have haEq := toClosedMirTy?_eq_int ha

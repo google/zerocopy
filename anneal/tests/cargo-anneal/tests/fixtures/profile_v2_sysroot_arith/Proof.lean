@@ -274,7 +274,7 @@ private theorem body0_ok (q : Query)
       else if !refsValidInMemList m0
           (List.take Captured.body_0.argumentCount
             (List.drop 1 Captured.body_0.locals)) [.ptr p1, .ptr p2] ||
-          !spansPairwiseDisjoint (refAccessSpansList
+          !spansPairwiseDisjoint (valueAccessSpansList m0
             (List.take Captured.body_0.argumentCount
               (List.drop 1 Captured.body_0.locals)) [.ptr p1, .ptr p2]) then _
       else _) = _
@@ -703,7 +703,7 @@ private theorem body1_ok (q : Query)
       else if !refsValidInMemList m0
           (List.take Captured.body_1.argumentCount
             (List.drop 1 Captured.body_1.locals)) [.ptr p1, .ptr p2] ||
-          !spansPairwiseDisjoint (refAccessSpansList
+          !spansPairwiseDisjoint (valueAccessSpansList m0
             (List.take Captured.body_1.argumentCount
               (List.drop 1 Captured.body_1.locals)) [.ptr p1, .ptr p2]) then _
       else _) = _

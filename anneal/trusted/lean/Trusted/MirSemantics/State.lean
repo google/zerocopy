@@ -708,7 +708,8 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
         else
           let entryMem := entryMemoryForArgsV2 q.callerMem paramTys q.args
           if !refsValidInMemList entryMem paramTys q.args ||
-              !spansPairwiseDisjoint (refAccessSpansList paramTys q.args) then
+              !spansPairwiseDisjoint
+                (valueAccessSpansList entryMem paramTys q.args) then
             .error .undefined
           else
             let locals := initLocalsLoop body q.args 0 body.locals
@@ -725,13 +726,13 @@ noncomputable def initStateV2 (p : Program) (q : Query) :
             }
 
 mutual
-  /-- Return `true` when `ty` is a reference or a `Box` (which the aliasing
-  models treat like a unique reference), or an option, range, tuple, struct,
-  fixed-size array, or `Vec` containing one. Profile v2 pointees never
-  contain references or pointers (`isSupportedV2LocalTy`), so only
-  algebraic, container, and fixed-array nesting need inspection. Kept
-  exhaustive over `MirTy` so adding new aggregate/container constructors
-  forces updating reference tracking. -/
+  /-- Return `true` when `ty` is a reference, a `Box` (which the aliasing
+  models treat like a unique reference), or a `Vec` (whose buffer pointer is
+  `Unique` too, and whose model-internal handle bytes no raw pointer may
+  reach, so no body holding one may also hold a raw pointer), or an option,
+  range, tuple, struct, or fixed-size array containing one. Kept exhaustive
+  over `MirTy` so adding new aggregate/container constructors forces updating
+  reference tracking. -/
   noncomputable def tyHasRefV2 : MirTy → Bool
     | .ref _ _ => true
     | .array elem _ => tyHasRefV2 elem
@@ -739,9 +740,11 @@ mutual
     | .box _ => true
     | .tuple fs => tyListHasRefV2 fs
     | .struct_ _ fs => tyListHasRefV2 fs
-    | .vec elem => tyHasRefV2 elem
+    | .recAdt _ defn => tyHasRefV2 defn
+    | .vec _ => true
+    -- A back edge is under a `Box` or `Vec` of its binder, already counted.
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
-    | .rawPtr _ _ | .slice _ | .str | .unsupported => false
+    | .rawPtr _ _ | .slice _ | .str | .recSelf _ | .unsupported => false
 
   noncomputable def tyListHasRefV2 : List MirTy → Bool
     | [] => false
@@ -935,13 +938,14 @@ retag a `Box` like a unique reference, so a body that also had raw-pointer
 locals could derive a raw pointer from the box and use it after the box is
 moved or through a cast to `*mut P`, which is undefined behavior that
 Profile v2 would not detect. The only `Box` dereference cast is therefore
-`boxAsRef`, which yields a validated `&P`. A `Vec<T>` local counts as neither
-a reference nor a raw pointer, although it owns a heap buffer: a body reaches
-that buffer only through the contracts in `AllocContracts`, which check the
-buffer on every use and return references rather than raw pointers. Raw
-pointers to `Vec` or `Box` handles are not admitted local types
-(`isSupportedV2LocalTy`), so no body can derive an alias of a heap buffer
-from raw pointers.
+`boxAsRef`, which yields a validated `&P`. A `Vec<T>` local counts as a
+reference too: its buffer pointer is `Unique`, and a body reaches the buffer
+only through the contracts in `AllocContracts`, which check the buffer on
+every use and return references rather than raw pointers. A body owning a
+`Vec` or `Box` therefore has no raw-pointer locals through which to read the
+model-internal handle bytes, and raw pointers to `Vec` or `Box` handles are
+not admitted local types (`isSupportedV2LocalTy`), so no body can derive an
+alias of a heap buffer from raw pointers.
 
 This does not cover the aliasing permission of raw-pointer arguments: a
 raw-pointer-only body that writes through a `*mut` argument the caller derived

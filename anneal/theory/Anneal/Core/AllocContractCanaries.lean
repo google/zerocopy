@@ -222,12 +222,8 @@ theorem allocHeapBuffer_frame {m : MemoryState} (hUpper : NextAllocUpper m)
 
 /-! ## `VecWf`, `BoxWf`, Disjointness, and Equivalence Theorems -/
 
-private theorem intLayout_alignLog2_le_4 (w : IntWidth) :
-    (intLayout w).alignLog2 ≤ 4 := by
-  cases w <;> decide
-
 private theorem zst_or_zero_cap_dangling_ok {lay : LayoutData}
-    (hAlign : lay.alignLog2 ≤ 4) :
+    (_hAlign : lay.alignLog2 ≤ 60) :
     Nat.beq (Nat.pow 2 lay.alignLog2) 0 = false ∧
     Nat.beq (Nat.mod (Nat.pow 2 lay.alignLog2) (Nat.pow 2 lay.alignLog2)) 0 =
       true := by
@@ -238,11 +234,13 @@ private theorem zst_or_zero_cap_dangling_ok {lay : LayoutData}
       natBeq_eq_true_of_eq (Nat.mod_self _)⟩
 
 theorem evalVecNew_vecWf {m : MemoryState} {isMut : Bool} {elem : MirTy}
-    {v : Val} (hNew : evalVecNew elem = .ok v) :
+    {v : Val}
+    (hFits : ∀ lay, layoutOfTyV2 elem = some lay → lay.alignLog2 ≤ 60)
+    (hNew : evalVecNew elem = .ok v) :
     ∃ ptr cap len, v = .vec ptr cap len ∧
       VecWf m isMut ⟨elem, ptr, cap, len⟩ := by
   unfold evalVecNew at hNew
-  cases hSup : isSupportedPointeeTy elem with
+  cases hSup : isOwnedDataTyV2 elem with
   | false => rw [hSup] at hNew; cases hNew
   | true =>
     rw [hSup] at hNew
@@ -258,53 +256,11 @@ theorem evalVecNew_vecWf {m : MemoryState} {isMut : Bool} {elem : MirTy}
       rw [hSup]
       dsimp only
       rw [hLay]
-      have hAlign : lay.alignLog2 ≤ 4 := by
-        cases elem with
-        | bool | char | ordering | unit | never =>
-          rw [layoutOfTyV2.eq_def] at hLay
-          dsimp only [layoutOfTy] at hLay
-          injection hLay with hL; subst hL; decide
-        | int w _ =>
-          rw [layoutOfTyV2.eq_def] at hLay
-          dsimp only [layoutOfTy] at hLay
-          injection hLay with hL; subst hL
-          exact intLayout_alignLog2_le_4 w
-        | enum ety =>
-          rw [layoutOfTyV2.eq_def] at hLay
-          dsimp only [layoutOfTy] at hLay
-          cases hAdm : enumAdmitted ety <;> rw [hAdm] at hLay
-          · cases hLay
-          · cases hTag : ety.tagRepr with
-            | zeroSized =>
-              rw [hTag] at hLay; injection hLay with hL; subst hL; decide
-            | scalar tw _ =>
-              rw [hTag] at hLay; injection hLay with hL; subst hL
-              exact intLayout_alignLog2_le_4 tw
-        | tuple fs =>
-          cases fs with
-          | nil => cases hLay
-          | cons t1 r1 =>
-            cases t1 with
-            | int w _ =>
-              cases r1 with
-              | nil => cases hLay
-              | cons t2 r2 =>
-                cases t2 with
-                | bool =>
-                  cases r2 with
-                  | nil =>
-                    rw [layoutOfTyV2.eq_def] at hLay
-                    dsimp only [layoutOfTy, overflowPairLayout] at hLay
-                    injection hLay with hL; subst hL
-                    cases w <;> decide
-                  | cons _ _ => cases hLay
-                | _ => cases hLay
-            | _ => cases hLay
-        | _ => cases hSup
+      have hAlign : lay.alignLog2 ≤ 60 := hFits lay hLay
       have hPowLt : Nat.pow 2 lay.alignLog2 < UInt64.size := by
-        have h16 : Nat.pow 2 lay.alignLog2 ≤ 16 :=
+        have h60 : Nat.pow 2 lay.alignLog2 ≤ Nat.pow 2 60 :=
           Nat.pow_le_pow_right (by decide) hAlign
-        exact Nat.lt_of_le_of_lt h16 (by decide)
+        exact Nat.lt_of_le_of_lt h60 (by decide)
       have hToNat : (UInt64.ofNat (Nat.pow 2 lay.alignLog2)).toNat =
           Nat.pow 2 lay.alignLog2 := by
         dsimp only [UInt64.toNat, UInt64.ofNat]
@@ -312,12 +268,13 @@ theorem evalVecNew_vecWf {m : MemoryState} {isMut : Bool} {elem : MirTy}
       let ⟨hNz, hMod⟩ := zst_or_zero_cap_dangling_ok hAlign
       have hLtBool : Nat.blt (0 * lay.size) isizeMaxBytes = true := by
         rw [Nat.zero_mul]; decide
+      have hCapLtBool : Nat.blt 0 isizeMaxBytes = true := by decide
       have hZeroToNat : (0 : UInt64).toNat = 0 := rfl
       dsimp only [zeroCapPtrValidInMem, danglingAligned]
       have hW1 : (!IntWidth.beq IntWidth.isize IntWidth.isize) = false := rfl
       have hBle0 : Nat.ble 0 0 = true := rfl
       have hBeq0 : Nat.beq 0 0 = true := rfl
-      rw [hW1, hZeroToNat, hBle0, hLtBool, hToNat, hNz, hMod, hBeq0]
+      rw [hW1, hZeroToNat, hCapLtBool, hBle0, hLtBool, hToNat, hNz, hMod, hBeq0]
       cases Nat.beq lay.size 0 <;> rfl
 
 theorem evalVecWithCapacity_disjoint_and_frame {m m' : MemoryState}
@@ -329,7 +286,7 @@ theorem evalVecWithCapacity_disjoint_and_frame {m m' : MemoryState}
         val = .vec ⟨some m.nextAllocId, 0, .isize⟩ cap 0 ∧
         AllocDisjoint m m.nextAllocId) := by
   unfold evalVecWithCapacity at hCall
-  cases hSup : isSupportedPointeeTy elem with
+  cases hSup : isOwnedDataTyV2 elem with
   | false => rw [hSup] at hCall; cases hCall
   | true =>
     rw [hSup] at hCall
@@ -388,27 +345,31 @@ private theorem heapBufValidInMem_len_len {m : MemoryState} {elem : MirTy}
     | some lay =>
       rw [hLay] at hVec
       dsimp only at hVec; dsimp only
-      cases hBle : Nat.ble len.toNat cap.toNat with
-      | false => rw [hBle] at hVec; cases hVec
+      cases hZst : Nat.beq lay.size 0 with
       | true =>
-        rw [hBle] at hVec
-        have hLeCap : len.toNat ≤ cap.toNat := Nat.le_of_ble_eq_true hBle
-        rw [Nat.ble_eq.mpr (Nat.le_refl _)]
-        have hCapMul : len.toNat * lay.size ≤ cap.toNat * lay.size :=
-          Nat.mul_le_mul_right lay.size hLeCap
-        cases hLimCap : Nat.blt (cap.toNat * lay.size) isizeMaxBytes with
-        | false => rw [hLimCap] at hVec; cases hVec
+        have hSz0 : lay.size = 0 := Nat.eq_of_beq_eq_true hZst
+        rw [hSz0, Nat.mul_zero] at hVec
+        rw [hSz0, Nat.mul_zero]
+        exact hVec
+      | false =>
+        rw [hZst] at hVec
+        cases hBle : Nat.ble len.toNat cap.toNat with
+        | false => rw [hBle] at hVec; cases hVec
         | true =>
-          rw [hLimCap] at hVec
-          have hLimLen :
-              Nat.blt (len.toNat * lay.size) isizeMaxBytes = true :=
-            Nat.blt_eq.mpr
-              (Nat.lt_of_le_of_lt hCapMul (Nat.blt_eq.mp hLimCap))
-          rw [hLimLen]
-          cases hZst : Nat.beq lay.size 0 with
-          | true => rw [hZst] at hVec; exact hVec
-          | false =>
-            rw [hZst] at hVec
+          rw [hBle] at hVec
+          have hLeCap : len.toNat ≤ cap.toNat := Nat.le_of_ble_eq_true hBle
+          rw [Nat.ble_eq.mpr (Nat.le_refl _)]
+          have hCapMul : len.toNat * lay.size ≤ cap.toNat * lay.size :=
+            Nat.mul_le_mul_right lay.size hLeCap
+          cases hLimCap : Nat.blt (cap.toNat * lay.size) isizeMaxBytes with
+          | false => rw [hLimCap] at hVec; cases hVec
+          | true =>
+            rw [hLimCap] at hVec
+            have hLimLen :
+                Nat.blt (len.toNat * lay.size) isizeMaxBytes = true :=
+              Nat.blt_eq.mpr
+                (Nat.lt_of_le_of_lt hCapMul (Nat.blt_eq.mp hLimCap))
+            rw [hLimLen]
             cases hCap0 : Nat.beq cap.toNat 0 with
             | true =>
               rw [hCap0] at hVec
@@ -534,29 +495,33 @@ theorem evalBoxFromVec_inPlace_boxWf {m m' : MemoryState} {elem : MirTy}
       refine ⟨(congrArg Prod.fst hPair).symm,
         (congrArg Prod.snd hPair).symm, ?_⟩
       unfold vecValidInMem at hVec
-      cases hSup : isSupportedPointeeTy elem with
+      cases hSup : isOwnedDataTyV2 elem with
       | false => rw [hSup] at hVec; cases hVec
       | true =>
         rw [hSup] at hVec
         dsimp only at hVec
-        unfold BoxWf boxValidInMem boxPointeeValidInMem
-        dsimp only
-        rw [hSup]
-        cases hKeep with
-        | inl hEq => rw [hEq] at hVec; exact hVec
-        | inr hZ =>
-          unfold ownedHeapBufValidInMem at hVec
-          unfold ownedHeapBufValidInMem
-          cases hHeap : heapBufValidInMem m true elem ptr cap len with
-          | error k => rw [hHeap] at hVec; cases hVec
-          | ok u =>
-            cases u
-            rw [heapBufValidInMem_len_len hHeap]
-            dsimp only
-            rw [hLay]
-            dsimp only
-            rw [natBeq_eq_true_of_eq (hZ lay hLay)]
-            rfl
+        cases hCapLt : Nat.blt cap.toNat isizeMaxBytes with
+        | false => rw [hCapLt] at hVec; cases hVec
+        | true =>
+          rw [hCapLt] at hVec
+          unfold BoxWf boxValidInMem boxPointeeValidInMem
+          dsimp only
+          rw [hSup]
+          cases hKeep with
+          | inl hEq => rw [hEq] at hVec; exact hVec
+          | inr hZ =>
+            unfold ownedHeapBufValidInMem at hVec
+            unfold ownedHeapBufValidInMem
+            cases hHeap : heapBufValidInMem m true elem ptr cap len with
+            | error k => rw [hHeap] at hVec; cases hVec
+            | ok u =>
+              cases u
+              rw [heapBufValidInMem_len_len hHeap]
+              dsimp only
+              rw [hLay]
+              dsimp only
+              rw [natBeq_eq_true_of_eq (hZ lay hLay)]
+              rfl
 
 theorem evalVecDeref_slice_equiv {m : MemoryState} {reqMut : Mutability}
     {elem : MirTy} {selfPtr : PtrVal} {res : Val}
@@ -721,7 +686,7 @@ theorem evalBoxNew_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         res = .boxPtr ⟨some m.nextAllocId, 0, .isize⟩ none ∧
         AllocDisjoint m m.nextAllocId) := by
   unfold evalBoxNew at hCall
-  cases hCond : isUnsizedTy pt || !isSupportedPointeeTy pt ||
+  cases hCond : isUnsizedTy pt || !isOwnedDataTyV2 pt ||
       !checkValV2 value pt with
   | true => rw [hCond] at hCall; cases hCall
   | false =>
@@ -847,6 +812,10 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
       | some len =>
         rw [hPt, hLen] at hCall
         dsimp only at hCall
+        cases hD : isSupportedV2DataTy elem with
+        | false => rw [hD] at hCall; cases hCall
+        | true =>
+        rw [hD] at hCall
         cases hLay : layoutOfTyV2 elem with
         | none => rw [hLay] at hCall; cases hCall
         | some lay =>
@@ -864,7 +833,8 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | slice elem => exact False.elim (hNotSlice elem rfl)
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
-        | unsupported | array _ _ | option _ | range _ | str | struct_ _ _ =>
+        | unsupported | array _ _ | option _ | range _ | str | struct_ _ _
+        | recAdt _ _ | recSelf _ =>
           cases hCall
       | none =>
         rw [hPt, hLen] at hCall
@@ -873,12 +843,16 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
         | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
         | ref _ _ | rawPtr _ _ | vec _ | box _ | rangeTo _ | rangeFrom _
         | array _ _ | option _ | range _ | str | struct_ _ _
-        | unsupported =>
+        | recAdt _ _ | recSelf _ | unsupported =>
           dsimp only at hCall
           cases hUn : isUnsizedTy _ with
           | true => rw [hUn] at hCall; cases hCall
           | false =>
             rw [hUn] at hCall
+            cases hD : isSupportedV2DataTy _ with
+            | false => rw [hD] at hCall; cases hCall
+            | true =>
+            rw [hD] at hCall
             cases hLay : layoutOfTyV2 _ with
             | none => rw [hLay] at hCall; cases hCall
             | some lay =>
@@ -904,6 +878,8 @@ theorem evalBoxClone_disjoint_and_frame {m m' : MemoryState} {pt : MirTy}
       | enum ty => exact .inr ⟨.enum ty, (fun _ h => by cases h), rfl⟩
       | tuple fs => exact .inr ⟨.tuple fs, (fun _ h => by cases h), rfl⟩
       | ref mu pt => exact .inr ⟨.ref mu pt, (fun _ h => by cases h), rfl⟩
+      | recAdt i d => exact .inr ⟨.recAdt i d, (fun _ h => by cases h), rfl⟩
+      | recSelf i => exact .inr ⟨.recSelf i, (fun _ h => by cases h), rfl⟩
       | rawPtr mu pt =>
         exact .inr ⟨.rawPtr mu pt, (fun _ h => by cases h), rfl⟩
       | vec elem => exact .inr ⟨.vec elem, (fun _ h => by cases h), rfl⟩
@@ -1372,18 +1348,18 @@ private theorem not_wellFormedV2_of_chainStep_fault {p : Program} {q : Query}
 
 private noncomputable def vl_va0 : Allocation :=
   Allocation.mk 11 3 .mut
-    [.init 1 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+    [.init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 1 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def vl_va1 : Allocation :=
   Allocation.mk 11 3 .mut
-    [.init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+    [.init 8 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 (some 12),
      .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
-     .init 0 (some 12), .init 0 (some 12), .init 8 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+     .init 0 (some 12), .init 1 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def vl_buf1 : Allocation :=
   Allocation.mk 12 0 .mut
@@ -1391,11 +1367,11 @@ private noncomputable def vl_buf1 : Allocation :=
      .uninit] true
 private noncomputable def vl_va2 : Allocation :=
   Allocation.mk 11 3 .mut
-    [.init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+    [.init 8 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 (some 12),
      .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
-     .init 0 (some 12), .init 0 (some 12), .init 8 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 2 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+     .init 0 (some 12), .init 2 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def vl_buf2 : Allocation :=
   Allocation.mk 12 0 .mut
@@ -1403,11 +1379,11 @@ private noncomputable def vl_buf2 : Allocation :=
      .uninit, .uninit] true
 private noncomputable def vl_va3 : Allocation :=
   Allocation.mk 11 3 .mut
-    [.init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+    [.init 8 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 (some 12),
      .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
-     .init 0 (some 12), .init 0 (some 12), .init 8 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 4 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+     .init 0 (some 12), .init 4 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def vl_buf3 : Allocation :=
   Allocation.mk 12 0 .mut
@@ -1415,11 +1391,11 @@ private noncomputable def vl_buf3 : Allocation :=
      .uninit, .uninit, .uninit] true
 private noncomputable def vl_va4 : Allocation :=
   Allocation.mk 11 3 .mut
-    [.init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+    [.init 8 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 (some 12),
      .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
-     .init 0 (some 12), .init 0 (some 12), .init 8 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 6 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 (some 12), .init 0 (some 12), .init 0 (some 12),
+     .init 0 (some 12), .init 6 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def vl_buf4 : Allocation :=
   Allocation.mk 12 0 .mut
@@ -1431,10 +1407,9 @@ private noncomputable def vl_buf5 : Allocation :=
      .init 9 none, .init 11 none, .uninit, .uninit] true
 private noncomputable def vl_va_uninit : Allocation :=
   Allocation.mk 11 3 .mut
-    [.uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
-     .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
-     .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
-     .uninit, .uninit, .uninit] true
+    [.uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
+     .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
+     .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit] true
 private noncomputable def vl_buf5_dead : Allocation :=
   Allocation.mk 12 0 .mut
     [.init 10 none, .init 42 none, .init 7 none, .init 7 none,
@@ -1895,18 +1870,21 @@ def zstVecAndBoxProg : Program :=
 
 private noncomputable def zstVecAlloc2 : Allocation :=
   Allocation.mk 2 3 .mut
-    [.init 1 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
-private noncomputable def zstVecAlloc2Len1 : Allocation :=
-  Allocation.mk 2 3 .mut
-    [.init 1 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+    [.init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 1 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
+/-- After the push, the ZST `Vec`'s `self.cap` field stays `0` (bytes 0..7,
+matching `RawVecInner.cap = ZERO_CAP` while `capacity(0) = usize::MAX`). -/
+private noncomputable def zstVecAlloc2Len1 : Allocation :=
+  Allocation.mk 2 3 .mut
+    [.init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 1 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 1 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none] true
 private noncomputable def zst_s0 : State :=
   State.mk [FrameState.mk 0 0 0
     [.immediate none, .immediate none, .immediate none,
@@ -2005,11 +1983,11 @@ theorem m2_new_reserve_canary :
     let vecHandle : Allocation :=
       { allocId := 1, alignLog2 := 3, mutability := .mut,
         bytes := [
+          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2),
-          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2036,11 +2014,11 @@ theorem vec_extend_from_own_buffer_grow_faults :
     let vecHandle : Allocation :=
       { allocId := 1, alignLog2 := 3, mutability := .mut,
         bytes := [
+          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2),
-          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2063,11 +2041,11 @@ theorem vec_extend_from_own_buffer_overlap_canary :
     let vecHandle : Allocation :=
       { allocId := 1, alignLog2 := 3, mutability := .mut,
         bytes := [
+          .init 4 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2),
-          .init 4 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2111,11 +2089,11 @@ theorem vec_resize_truncate_keeps_tail_bytes :
     let vecHandle : Allocation :=
       { allocId := 1, alignLog2 := 3, mutability := .mut,
         bytes := [
+          .init 2 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2), .init 0 (some 2),
           .init 0 (some 2), .init 0 (some 2),
-          .init 2 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 2 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2236,11 +2214,11 @@ theorem neg_dangling_vec_arg_rejected :
     let badVec : Allocation :=
       { allocId := 10, alignLog2 := 3, mutability := .shared,
         bytes := [
+          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 99), .init 0 (some 99), .init 0 (some 99),
           .init 0 (some 99), .init 0 (some 99), .init 0 (some 99),
           .init 0 (some 99), .init 0 (some 99),
-          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2254,11 +2232,11 @@ theorem neg_uninit_vec_buf_rejected :
     let vecSlot : Allocation :=
       { allocId := 10, alignLog2 := 3, mutability := .shared,
         bytes := [
+          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 (some 11), .init 0 (some 11), .init 0 (some 11),
           .init 0 (some 11), .init 0 (some 11), .init 0 (some 11),
           .init 0 (some 11), .init 0 (some 11),
-          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2291,11 +2269,11 @@ theorem neg_misaligned_vec_u64_rejected :
     let vecSlot : Allocation :=
       { allocId := 10, alignLog2 := 3, mutability := .shared,
         bytes := [
+          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 (some 11), .init 0 (some 11), .init 0 (some 11),
           .init 0 (some 11), .init 0 (some 11), .init 0 (some 11),
           .init 0 (some 11), .init 0 (some 11),
-          .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 1 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
         ],
@@ -2326,9 +2304,9 @@ theorem neg_aliasing_mut_vec_rejected :
     let vecSlot : Allocation :=
       { allocId := 10, alignLog2 := 3, mutability := .mut,
         bytes := [
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 4 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-          .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none,
           .init 0 none, .init 0 none, .init 0 none, .init 0 none
@@ -2368,19 +2346,19 @@ def negLeakedVecBorrowProg : Program :=
 
 private noncomputable def n8VecAlloc2 : Allocation :=
   Allocation.mk 2 3 .mut
-    [.init 1 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+    [.init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 1 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
 private noncomputable def n8VecAlloc2Push : Allocation :=
   Allocation.mk 2 3 .mut
-    [.init 0 (some 3), .init 0 (some 3), .init 0 (some 3),
-     .init 0 (some 3), .init 0 (some 3), .init 0 (some 3),
-     .init 0 (some 3), .init 0 (some 3), .init 8 none, .init 0 none,
+    [.init 8 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
+     .init 0 none, .init 0 none, .init 0 none, .init 0 (some 3),
+     .init 0 (some 3), .init 0 (some 3), .init 0 (some 3), .init 0 (some 3),
+     .init 0 (some 3), .init 0 (some 3), .init 0 (some 3), .init 1 none,
      .init 0 none, .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 1 none, .init 0 none, .init 0 none, .init 0 none,
-     .init 0 none, .init 0 none, .init 0 none, .init 0 none] true
+     .init 0 none, .init 0 none] true
 private noncomputable def n8BufAlloc3 : Allocation :=
   Allocation.mk 3 0 .mut
     [.init 5 none, .uninit, .uninit, .uninit, .uninit, .uninit, .uninit,
@@ -2501,18 +2479,121 @@ theorem vec_grow_cap_doubling_overflow_canary :
       .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl⟩
 
-/-- `Some(Box::new(..))`: a `Box` handle has the pointer's `Scalar` copy
-representation, so building `Option<Box<T>>` from a boxed payload passes the
-assignment copy-hazard check, while `Some(vec)` (a three-word
-`BackendRepr::Memory` handle) still fails closed. -/
+/-- `Some(Box::new(..))` has a `Scalar` payload, so constructing
+`Option<Box<T>>` passes the assignment copy-hazard check for any operand and
+destination; for `Some(vec)` (`BackendRepr::Memory`), constructing into a
+disjoint destination passes, an overlapping payload destination faults
+`.undefined`, and an unresolved destination fails closed with `.unsupported`. -/
 theorem canary_aggregate_option_box_copy_hazard_ok (bl : List MirTy)
     (ls : List LocalSlot) (m : MemoryState) (d : PlaceDestV2) (op : Operand) :
     checkAssignCopyHazardV2 bl ls m d (.option (.box (.int .i8 false)))
         (.aggregateOption 1 (.box (.int .i8 false)) (some op)) = .ok () ∧
-      checkAssignCopyHazardV2 bl ls m d (.option (.vec (.int .i8 false)))
-        (.aggregateOption 1 (.vec (.int .i8 false)) (some op)) =
-          .error .unsupported :=
-  ⟨rfl, rfl⟩
+      checkAssignCopyHazardV2
+        [.option (.vec (.int .i8 false)), .vec (.int .i8 false)]
+        [.immediate none, .immediate none] MemoryState.empty (.local 0)
+        (.option (.vec (.int .i8 false)))
+        (.aggregateOption 1 (.vec (.int .i8 false))
+          (some (.move (Place.mk 1 [])))) = .ok () ∧
+      checkAssignCopyHazardV2 [.option (.vec (.int .i8 false))]
+        [.immediate none] MemoryState.empty (.local 0)
+        (.option (.vec (.int .i8 false)))
+        (.aggregateOption 1 (.vec (.int .i8 false))
+          (some (.move (Place.mk 0
+            [.downcast 1, .field 0 (.vec (.int .i8 false))])))) =
+          .error .undefined ∧
+      checkAssignCopyHazardV2 [] [] MemoryState.empty (.local 0)
+        (.option (.vec (.int .i8 false)))
+        (.aggregateOption 1 (.vec (.int .i8 false))
+          (some (.move (Place.mk 1 [])))) =
+          .error .unsupported := by
+  refine ⟨?_, rfl, rfl, rfl⟩
+  cases op with
+  | copy _ | move _ | constant _ => rfl
+
+/-- Any valid `Vec<()>` (`ownedValidInMem`) satisfies `cap < 2^63` (matching
+`RawVecInner.cap : UsizeNoHighBit`), so storing it in `Option<Vec<()>>`
+(`encodeValV2`) never spuriously faults `.unsupported` on the `2^63` niche;
+conversely `cap >= 2^63` is rejected by `ownedValidInMem`, `vecValidInMem`,
+`encodeValV2`, and `decodeValV2`. -/
+theorem canary_zst_vec_cap_bound_and_option_encode {m : MemoryState}
+    {p : PtrVal} {cap len : UInt64}
+    (hValid : ownedValidInMem m true (.vec .unit) (.vec p cap len) = .ok ()) :
+    Nat.blt cap.toNat isizeMaxBytes = true ∧
+      encodeValV2 profileV2TargetEndian (.option (.vec .unit))
+          (.optionVal (some (.vec p cap len))) =
+        .ok (encodeVecHandleV2 profileV2TargetEndian p cap len) := by
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 at hValid
+  dsimp only [recOwnedWalkV2, recResolveV2, recTyWfV2] at hValid
+  cases hCap : Nat.blt cap.toNat isizeMaxBytes with
+  | false => rw [hCap] at hValid; cases hValid
+  | true =>
+    rw [hCap] at hValid
+    cases p with
+    | mk allocId off w =>
+      cases w with
+      | isize =>
+        refine ⟨rfl, ?_⟩
+        unfold encodeValV2
+        dsimp only [checkValV2]
+        unfold encodeValV2
+        dsimp only [checkValV2]
+        rw [hCap]
+        rfl
+      | i8 | i16 | i32 | i64 | i128 =>
+        unfold recEnterBufV2 ownedHeapBufValidInMem heapBufValidInMem at hValid
+        cases hValid
+
+/-- Concrete ZST `Vec<()>` boundary checks:
+- `cap = 0` with `len = 2^63` and `len = u64::MAX` are valid under
+  `ownedValidInMem` and `vecValidInMem` (matching `RawVecInner::capacity(0) =
+  usize::MAX`), and `ensureVecCapacity` permits growth up to `2^64 - 1` while
+  faulting `.unsupported` at `2^64`.
+- `cap = 2^63 - 1` is valid and round-trips through `Option<Vec<()>>`, while
+  `cap = 2^63` and `cap = 2^63 + 1` fail `ownedValidInMem`, `vecValidInMem`,
+  and `decodeValV2`.
+- `Option<Vec<()>>::None` encodes and decodes `rustc`'s `u64::MAX` (`0xff`×8)
+  niche word (`vecNoneNicheV2`). -/
+theorem canary_zst_vec_cap_boundary_values :
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec (danglingAligned 0) 0 (UInt64.ofNat isizeMaxBytes)) = .ok () ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec (danglingAligned 0) 0 (UInt64.ofNat vecNoneNicheV2)) = .ok () ∧
+    vecValidInMem MemoryState.empty true
+        ⟨.unit, danglingAligned 0, 0, UInt64.ofNat isizeMaxBytes⟩ = .ok () ∧
+    ensureVecCapacity MemoryState.empty ⟨0, 0⟩
+        ⟨.unit, danglingAligned 0, 0, UInt64.ofNat isizeMaxBytes⟩
+        (isizeMaxBytes + 1) =
+      .ok (MemoryState.empty,
+        ⟨.unit, danglingAligned 0, 0, UInt64.ofNat isizeMaxBytes⟩) ∧
+    ensureVecCapacity MemoryState.empty ⟨0, 0⟩
+        ⟨.unit, danglingAligned 0, 0, UInt64.ofNat vecNoneNicheV2⟩
+        (Nat.pow 2 64) = .error .unsupported ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec (danglingAligned 0) (UInt64.ofNat (isizeMaxBytes - 1)) 0) =
+      .ok () ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec (danglingAligned 0) (UInt64.ofNat isizeMaxBytes) 0) =
+      .error .undefined ∧
+    vecValidInMem MemoryState.empty true
+        ⟨.unit, danglingAligned 0, UInt64.ofNat (isizeMaxBytes + 1), 0⟩ =
+      .error .undefined ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian (danglingAligned 0)
+          (UInt64.ofNat isizeMaxBytes) 0) = .ok none ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian (danglingAligned 0)
+          (UInt64.ofNat (isizeMaxBytes + 1)) 0) = .ok none ∧
+    encodeValV2 profileV2TargetEndian (.option (.vec .unit)) (.optionVal none) =
+      .ok (List.replicate 8 (.init 0xff none) ++ List.replicate 16 .uninit) ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (List.replicate 8 (.init 0xff none) ++ List.replicate 16 .uninit) =
+      .ok (some (.optionVal none)) ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian (danglingAligned 0)
+          (UInt64.ofNat (isizeMaxBytes - 1)) 0) =
+      .ok (some (.optionVal (some (.vec (danglingAligned 0)
+        (UInt64.ofNat (isizeMaxBytes - 1)) 0)))) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end Anneal.Core
 

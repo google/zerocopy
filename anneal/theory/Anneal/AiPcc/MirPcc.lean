@@ -711,7 +711,7 @@ private theorem argTopAbsSlot?_noRelGuard {ty : MirTy} {slot : MirAbsSlot}
   | unit => injection h with hEq; subst hEq; rfl
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
     nomatch h
 
 private theorem intWidth_eq_of_beq {w1 w2 : IntWidth}
@@ -861,7 +861,7 @@ private theorem argTopAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
       nomatch hChk
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
     nomatch hSlot
 
 /-- Builds the abstract entry environment matching `initLocalsLoop` from index
@@ -913,7 +913,7 @@ private theorem liveUninitAbsSlot?_sound {ty : MirTy} {slot : MirAbsSlot}
     exact ⟨rfl, rfl⟩
   | char | rawPtr _ _ | ref _ _ | tuple _ | enum _ | ordering
   | slice _ | str | rangeTo _ | rangeFrom _ | array _ _ | never | unsupported
-  | option _ | range _ | vec _ | box _ | struct_ _ _ =>
+  | option _ | range _ | vec _ | box _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
     nomatch h
 
 private theorem checkArgsMatch_get {args : List Val} {paramTys : List MirTy} :

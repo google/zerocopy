@@ -262,7 +262,8 @@ private theorem liveUninitSlot_not_indirect (ty : MirTy) (mp : MemPlace) :
     | false => rw [if_false_eq]; intro h; cases h
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | option _ | range _ | box _ | vec _ | struct_ _ _ | unsupported =>
+  | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
+  | recSelf _ | unsupported =>
     intro h; cases h
 
 private theorem localsHaveIndirect_initLocalsLoop (body : Body)
@@ -625,7 +626,8 @@ private theorem evalRvalue_preserves_noIndirect {tys : List MirTy}
                 | vec _ _ _ => intro h; cases h
             | bool | int _ _ | char | unit | never | tuple _ | ref _ _
             | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
-            | option _ | range _ | box _ | vec _ | struct_ _ _ | unsupported =>
+            | option _ | range _ | box _ | vec _ | struct_ _ _ | recAdt _ _
+            | recSelf _ | unsupported =>
               intro h; cases h
 
 private theorem evalStatement_step_shape {body : Body} {f : FrameState}

@@ -213,6 +213,10 @@ mutual
     | .option elem => insertTy (.option elem) (collectTy acc elem)
     | .tuple fs => insertTy (.tuple fs) (collectTyList acc fs)
     | .struct_ l fs => insertTy (.struct_ l fs) (collectTyList acc fs)
+    -- Self-recursive structs are Profile v2 only and have no `lean-miri`
+    -- encoding; interning them alone keeps encoding fail-closed.
+    | .recAdt i d => insertTy (.recAdt i d) acc
+    | .recSelf i => insertTy (.recSelf i) acc
 
   /-- Intern a list of `MirTy` descriptors left-to-right. -/
   noncomputable def collectTyList (acc : List MirTy) : List MirTy → List MirTy

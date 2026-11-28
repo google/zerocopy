@@ -362,12 +362,16 @@ noncomputable def SatisfiesPostV2 (p : Program) (q : Query)
 /-- Profile v2 entry validity predicate over `q : Query`:
 1. `q.callerMem` has valid distinct non-zero `allocId`s (`validCallerMemory`);
 2. `q.args` matches `locals[1..=argumentCount]` (`checkArgsMatchV2`);
-3. every reference (`&T`, `&mut T`, `&[T]`, `&mut [T]`) passed at entry obeys
+3. every reference (`&T`, `&mut T`, `&[T]`, `&mut [T]`) and owned heap handle
+   (`Vec`, `Box`, or self-recursive struct) passed at entry obeys
    `refsValidInMemList` (reference validity plus initialized, `decodeValV2`
    pointee bytes, narrowing quantification for unsafe callers over uninit
-   memory) and mutable borrow disjointness (`spansPairwiseDisjoint`), while raw
-   pointers remain unconstrained (so unsafe functions must explicitly discharge
-   raw pointer safety in `SpecsV2.safety`).
+   memory, plus owned-buffer validity and duplicate/cycle rejection via
+   `ownedValidInMem`) and pairwise disjointness across mutable borrows and
+   by-value owned heap buffers including nested buffers (`valueAccessSpansList`
+   and `spansPairwiseDisjoint`), while raw pointers remain unconstrained (so
+   unsafe functions must explicitly discharge raw pointer safety in
+   `SpecsV2.safety`).
 
 Item 3 is a hypothesis of `BodyVerifiedV2`, not a runtime check, so anything
 it requires beyond Rust's actual contract narrows the quantified inputs. Two
@@ -399,14 +403,15 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   validCallerMemory q.callerMem = true ∧
   checkArgsMatchV2 q.args paramTys = true ∧
   refsValidInMemList entryMem paramTys q.args = true ∧
-  spansPairwiseDisjoint (refAccessSpansList paramTys q.args) = true
+  spansPairwiseDisjoint (valueAccessSpansList entryMem paramTys q.args) = true
 
 /-- Unconditional static admission predicate for Profile v2
 (`p.mirProfileVersion = 2`) and `(p, body)`, which also rejects bodies that mix
 reference and non-fake raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`),
-misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), or expose
+misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), expose
 two-level `&&int` references in function signatures
-(`bodyHasNestedRefSignatureV2`). -/
+(`bodyHasNestedRefSignatureV2`), or belong to a program whose self-recursive
+struct types are ill-formed or incoherent (`programRecTysAdmittedV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -420,7 +425,8 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     !bodyMixesRefsAndRawPtrsV2 body &&
     bodyFakeAddressOfValidV2 body &&
     !bodyHasNestedRefSignatureV2 body &&
-    body.locals.all isSupportedV2LocalTy
+    body.locals.all isSupportedV2LocalTy &&
+    programRecTysAdmittedV2 p
 
 /-- Profile v2 verification judgment for a single body `body` at index `defId`
 in `p`, quantifying over both `q.args` and caller-supplied heap/stack memory

@@ -3282,7 +3282,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     # ------------------------------------------------------------------
-    # Profile v2 memory, step, type-admission, and boundary guards (106 guards)
+    # Profile v2 memory, step, type-admission, and boundary guards (130 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="mem_v2_ptr_add_null_nonzero",
@@ -3538,13 +3538,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "          else if !refsStayInCallerMem callerMem retTy retVal ||\n"
             "              !refsValidInMem mem retTy retVal ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then\n"
             "            .fault .undefined"
         ),
         replacement=(
             "          else if false ||\n"
             "              !refsValidInMem mem retTy retVal ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then\n"
             "            .fault .undefined"
         ),
         fixture_module="StepRefutations",
@@ -4220,27 +4220,19 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
         description=(
-            "readPlaceV2 propagates projectMemoryLayoutV2 errors on indirect "
+            "readPlaceV2 propagates projection errors on indirect "
             "locals instead of falling back to a whole-local load"
         ),
         anchor=(
-            "          | .dead | .immediate none => .error .undefined\n"
-            "          | .immediate (some v) =>\n"
-            "            match projectValFieldV2 baseTy v projs with\n"
-            "            | .error k => .error k\n"
-            "            | .ok (fty, fv) => .ok (fty, some fv, locals, mem)\n"
-            "          | .indirect mplace =>\n"
-            "            match projectMemoryLayoutV2 baseTy projs with\n"
+            "            -- whole `Option` first (`projectMemoryPlaceV2`).\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                [] projs with\n"
             "            | .error k => .error k"
         ),
         replacement=(
-            "          | .dead | .immediate none => .error .undefined\n"
-            "          | .immediate (some v) =>\n"
-            "            match projectValFieldV2 baseTy v projs with\n"
-            "            | .error k => .error k\n"
-            "            | .ok (fty, fv) => .ok (fty, some fv, locals, mem)\n"
-            "          | .indirect mplace =>\n"
-            "            match projectMemoryLayoutV2 baseTy projs with\n"
+            "            -- whole `Option` first (`projectMemoryPlaceV2`).\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                [] projs with\n"
             "            | .error _ => .error .undefined"
         ),
         fixture_module="StepRefutations",
@@ -4433,22 +4425,16 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
         description=(
-            "placeAddrV2 propagates projectMemoryLayoutV2 faults below a deref "
-            "(projected deref borrows)"
+            "placeAddrV2 propagates projectMemoryLayoutV2/projectMemoryPlaceV2 "
+            "faults below a deref (projected deref borrows)"
         ),
         anchor=(
-            "            match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with\n"
-            "            | none, _ => .error .unsupported\n"
-            "            | _, .error k => .error k\n"
-            "            | some ptLay, .ok (leafTy, subOff) =>\n"
-            "              match p.allocId with"
+            "                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with\n"
+            "                | .error k' => .error k'"
         ),
         replacement=(
-            "            match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with\n"
-            "            | none, _ => .error .unsupported\n"
-            "            | _, .error _ => .error .unsupported\n"
-            "            | some ptLay, .ok (leafTy, subOff) =>\n"
-            "              match p.allocId with"
+            "                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with\n"
+            "                | .error _ => .error .unsupported"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_borrow_deref_projection_ub",
@@ -5066,10 +5052,10 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_module="Trusted/MirSemantics/Enum",
         description="isSupportedV2LocalTy rejects Vec of overflow pairs",
         anchor=(
-            "    | .vec elem => !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem"
+            "    | .vec elem => isOwnedDataTyV2 elem"
         ),
         replacement=(
-            "    | .vec elem => true && isSupportedScalarOrUnitTy elem"
+            "    | .vec elem => true"
         ),
         fixture_module="EnumRefutations",
         theorem_name="refute_enum_v2_overflow_pair_vec_elem",
@@ -5080,10 +5066,10 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_module="Trusted/MirSemantics/Enum",
         description="isSupportedV2LocalTy rejects Box of an overflow pair",
         anchor=(
-            "    | .box pt => !isOverflowPairTy pt && isSupportedScalarOrUnitTy pt"
+            "    | .box pt => isOwnedDataTyV2 pt"
         ),
         replacement=(
-            "    | .box pt => true && isSupportedScalarOrUnitTy pt"
+            "    | .box pt => true"
         ),
         fixture_module="EnumRefutations",
         theorem_name="refute_enum_v2_overflow_pair_box_pointee",
@@ -5092,15 +5078,433 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="enum_v2_overflow_pair_slice_elem",
         target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
         target_module="Trusted/MirSemantics/Enum",
-        description="isSupportedV2LocalTy rejects slices of overflow pairs",
+        description="isSupportedV2LocalTy rejects reference slices of overflow pairs",
         anchor=(
-            "    | .ref _ (.slice elem) | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem"
+            "    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem"
         ),
         replacement=(
-            "    | .ref _ (.slice elem) | .rawPtr _ (.slice elem) => true"
+            "    | .ref _ (.slice elem) => true"
         ),
         fixture_module="EnumRefutations",
         theorem_name="refute_enum_v2_overflow_pair_slice_elem",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_overflow_pair_raw_slice_elem",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description="isSupportedV2LocalTy rejects raw-pointer slices of overflow pairs",
+        anchor=(
+            "    | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem"
+        ),
+        replacement=(
+            "    | .rawPtr _ (.slice elem) => true"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_overflow_pair_slice_elem",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_owned_struct_fields",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description="isOwnedDataTyV2 requires every struct field to be owned data",
+        anchor=(
+            "    | .struct_ _ fs => isOwnedDataTyListV2 fs"
+        ),
+        replacement=(
+            "    | .struct_ _ fs => true"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_owned_struct_fields",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_owned_option_handle_only",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description="isOwnedDataTyV2 admits Option only of a Vec or Box handle",
+        anchor=(
+            "    | .option inner => isHeapHandleTyV2 inner && isOwnedDataTyV2 inner"
+        ),
+        replacement=(
+            "    | .option inner => isOwnedDataTyV2 inner"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_owned_option_handle_only",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_raw_ptr_owned_pointee_refused",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description="isSupportedV2LocalTy refuses raw pointers to owned handle data",
+        anchor=(
+            "    | .rawPtr _ pt => isSupportedV2PointeeTy pt"
+        ),
+        replacement=(
+            "    | .rawPtr _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_raw_ptr_owned_pointee_refused",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_owned_vec_elems_validated",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="recEnterBufV2 validates the buffers owned by Vec elements",
+        anchor=(
+            "        | .ok vs => recAllValsV2 (fun vs' v => heapRec vs' elem v) vis' vs"
+        ),
+        replacement=(
+            "        | .ok _ => .ok vis'"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_owned_vec_elems_validated",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_owned_struct_fields_validated",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="recOwnedWalkV2 validates the buffers owned by struct fields",
+        anchor=(
+            "    | vis, .struct_ _ fs, .tuple vs =>\n"
+            "      recOwnedWalkListV2 m isMut heapRec self vis fs vs"
+        ),
+        replacement=(
+            "    | vis, .struct_ _ _, .tuple _ => .ok vis"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_owned_struct_fields_validated",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_owned_option_some_validated",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="recOwnedWalkV2 validates the handle inside Some",
+        anchor=(
+            "    | vis, .option inner, .optionVal (some v) =>\n"
+            "      recOwnedWalkV2 m isMut heapRec self vis inner v"
+        ),
+        replacement=(
+            "    | vis, .option _, .optionVal (some _) => .ok vis"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_owned_option_some_validated",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_ref_pointee_owned_validated",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="refValidInMem validates buffers owned by a reference pointee",
+        anchor=(
+            "                ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal"
+        ),
+        replacement=(
+            "                .ok ()"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_ref_pointee_owned_validated",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_slice_owned_elems_validated",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="refValidInMem validates buffers owned by slice elements",
+        anchor=(
+            "                        match recAllValsV2\n"
+            "                            (fun vis v =>\n"
+            "                              recOwnedValidAtV2 m isMut\n"
+            "                                (m.allocations.length + 2) vis elem v)\n"
+            "                            [] vs with\n"
+            "                        | .ok _ => .ok ()\n"
+            "                        | .error k => .error k"
+        ),
+        replacement=(
+            "                        .ok ()"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_slice_owned_elems_validated",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_option_box_null_some_refused",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="encodeValV2 refuses Some of a null Box (it would encode as None)",
+        anchor=(
+            "          if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then\n"
+            "            .error .unsupported"
+        ),
+        replacement=(
+            "          if false then\n"
+            "            .error .unsupported"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_option_box_null_some_refused",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_option_box_null_decode_refused",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "decodeValV2 refuses a null Box under Some (mixed-provenance zero "
+            "bytes), which encodeValV2 would refuse to re-encode"
+        ),
+        anchor=(
+            "            if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then\n"
+            "              .ok none"
+        ),
+        replacement=(
+            "            if false then\n"
+            "              .ok none"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_option_box_null_decode_refused",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_option_vec_niche_cap_refused",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="encodeValV2 refuses Vec and Option<Vec<T>>::Some with capacity >= 2^63",
+        anchor=(
+            "      | .vec _, .vec p cap len =>\n"
+            "        if !Nat.blt cap.toNat isizeMaxBytes then"
+        ),
+        replacement=(
+            "      | .vec _, .vec p cap len =>\n"
+            "        if false then"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_option_vec_niche_cap_refused",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_vec_decode_high_bit_cap",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="decodeVecHandleV2 rejects Vec capacity words >= 2^63 (UsizeNoHighBit)",
+        anchor=(
+            "    let capNat := decodeUInt endian cRaw\n"
+            "    if !Nat.blt capNat isizeMaxBytes then\n"
+            "      none"
+        ),
+        replacement=(
+            "    let capNat := decodeUInt endian cRaw\n"
+            "    if false then\n"
+            "      none"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_vec_decode_high_bit_cap",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_option_vec_none_niche_u64_max",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "Option<Vec<T>>::None encodes and decodes rustc's u64::MAX "
+            "(2^64 - 1) niche value (vecNoneNicheV2)"
+        ),
+        anchor="noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 64 - 1",
+        replacement="noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 63",
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_option_vec_none_niche_u64_max",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_heap_buf_zst_len_unbounded",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "heapBufValidInMem skips len <= cap for ZSTs (lay.size = 0) so "
+            "ValidEntryArgsV2 admits valid Rust Vec<ZST> with len >= 2^63"
+        ),
+        anchor=(
+            "      if !Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat then\n"
+            "        .error .undefined"
+        ),
+        replacement=(
+            "      if !Nat.ble len.toNat cap.toNat then\n"
+            "        .error .undefined"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_heap_buf_zst_len_unbounded",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_vec_cap_offset",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="A Vec handle's capacity word is at rustc's offset 0",
+        anchor=(
+            'noncomputable def vecCapOffsetV2 : Nat := 0'
+        ),
+        replacement=(
+            'noncomputable def vecCapOffsetV2 : Nat := 8'
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_vec_word_order",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_vec_ptr_offset",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="A Vec handle's pointer word is at rustc's offset 8",
+        anchor=(
+            'noncomputable def vecPtrOffsetV2 : Nat := 8'
+        ),
+        replacement=(
+            'noncomputable def vecPtrOffsetV2 : Nat := 0'
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_vec_word_order",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_vec_len_offset",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="A Vec handle's length word is at rustc's offset 16",
+        anchor=(
+            'noncomputable def vecLenOffsetV2 : Nat := 16'
+        ),
+        replacement=(
+            'noncomputable def vecLenOffsetV2 : Nat := 8'
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_vec_word_order",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_vec_encode_order",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="encodeVecHandleV2 writes the capacity word first",
+        anchor=(
+            '  (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++\n    (encodeUInt endian 8 p.offsetBytes.toNat).map\n      (fun b => AllocByte.init b p.allocId) ++'
+        ),
+        replacement=(
+            '  (encodeUInt endian 8 p.offsetBytes.toNat).map\n      (fun b => AllocByte.init b p.allocId) ++\n    (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++'
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_vec_word_order",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_move_option_downcast_indirect",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readPlaceV2 refuses to move out of (x as Some).0 when the Option "
+            "local lives in memory (.indirect)"
+        ),
+        anchor="        | .option _, [.downcast 1, .field 0 _], .immediate _ => true",
+        replacement="        | .option _, [.downcast 1, .field 0 _], _ => true",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_move_option_downcast_indirect",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_heap_buf_elems_decoded",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description="heapBufValidInMem decodes every non-integer element's fields",
+        anchor="                  sliceElemsValidV2 elem lay.size len.toNat initSlice",
+        replacement="                  Except.ok ()",
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_heap_buf_elems_decoded",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_grow_zst_pin",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="vecGrowCap pins a ZST capacity below isize::MAX (UsizeNoHighBit)",
+        anchor=(
+            "    if Nat.blt minCap isizeMaxBytes then some (isizeMaxBytes - 1) else none"
+        ),
+        replacement="    some minCap",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_vec_grow_zst_pin",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_with_capacity_zero_bytes_cap",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="Vec::with_capacity stores capacity 0 when it allocates no bytes",
+        anchor="        .ok (.vec (danglingAligned lay.alignLog2) 0 0, m)",
+        replacement="        .ok (.vec (danglingAligned lay.alignLog2) cap 0, m)",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_vec_with_capacity_zero_bytes_cap",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_resize_data_only",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="evalVecResize admits only data elements",
+        anchor=(
+            "  if !isSupportedV2DataTy elem || !checkValV2 value elem then"
+        ),
+        replacement=(
+            "  if !checkValV2 value elem then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_resize_data_only",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_extend_from_slice_data_only",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="evalVecExtendFromSlice admits only data elements",
+        anchor=(
+            "  if !isSupportedV2DataTy elem then\n"
+            "    .error .unsupported\n"
+            "  else\n"
+            "    match readVecFromRef m true elem selfPtr,"
+        ),
+        replacement=(
+            "  if false then\n"
+            "    .error .unsupported\n"
+            "  else\n"
+            "    match readVecFromRef m true elem selfPtr,"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_extend_from_slice_data_only",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_box_clone_data_only",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="evalBoxClone admits only data pointees",
+        anchor=(
+            "        if isUnsizedTy pt || !isSupportedV2DataTy pt then"
+        ),
+        replacement=(
+            "        if isUnsizedTy pt then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_box_clone_data_only",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_box_clone_slice_data_only",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description="evalBoxClone admits only data slice elements",
+        anchor=(
+            "        if !isSupportedV2DataTy elem then\n"
+            "          .error .unsupported\n"
+            "        else\n"
+            "          match layoutOfTyV2 elem with"
+        ),
+        replacement=(
+            "        if false then\n"
+            "          .error .unsupported\n"
+            "        else\n"
+            "          match layoutOfTyV2 elem with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_box_clone_slice_data_only",
+    ),
+    MirSemanticsGuard(
+        guard_id="state_v2_vec_counts_as_ref",
+        target_file="trusted/lean/Trusted/MirSemantics/State.lean",
+        target_module="Trusted/MirSemantics/State",
+        description="tyHasRefV2 counts a Vec as a reference for the no-mix rule",
+        anchor=(
+            "    | .vec _ => true\n"
+        ),
+        replacement=(
+            "    | .vec elem => tyHasRefV2 elem\n"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_state_v2_vec_counts_as_ref",
     ),
     MirSemanticsGuard(
         guard_id="layout_v2_struct_overlap",
@@ -5170,12 +5574,12 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         anchor=(
             "          if !refsValidInMem mem1 retTy retVal ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then\n"
             "            .fault .undefined"
         ),
         replacement=(
             "          if false ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then\n"
             "            .fault .undefined"
         ),
         fixture_module="StepRefutations",
@@ -5190,13 +5594,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "                  else if !refsValidInMemList mem1 paramTys argVals ||\n"
             "                      !spansPairwiseDisjoint\n"
-            "                        (refAccessSpansList paramTys argVals) then\n"
+            "                        (valueAccessSpansList mem1 paramTys argVals) then\n"
             "                    .fault .undefined"
         ),
         replacement=(
             "                  else if false ||\n"
             "                      !spansPairwiseDisjoint\n"
-            "                        (refAccessSpansList paramTys argVals) then\n"
+            "                        (valueAccessSpansList mem1 paramTys argVals) then\n"
             "                    .fault .undefined"
         ),
         fixture_module="StepRefutations",
@@ -5694,12 +6098,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initStateV2 rejects invalid entry reference arguments as UB",
         anchor=(
             "          if !refsValidInMemList entryMem paramTys q.args ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpansList paramTys q.args) then\n"
+            "              !spansPairwiseDisjoint\n"
+            "                (valueAccessSpansList entryMem paramTys q.args) then\n"
             "            .error .undefined"
         ),
         replacement=(
             "          if false ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpansList paramTys q.args) then\n"
+            "              !spansPairwiseDisjoint\n"
+            "                (valueAccessSpansList entryMem paramTys q.args) then\n"
             "            .error .undefined"
         ),
         fixture_module="ProfileV2Refutations",
@@ -5713,7 +6119,8 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         description="initStateV2 rejects overlapping mutable entry references as UB",
         anchor=(
             "          if !refsValidInMemList entryMem paramTys q.args ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpansList paramTys q.args) then\n"
+            "              !spansPairwiseDisjoint\n"
+            "                (valueAccessSpansList entryMem paramTys q.args) then\n"
             "            .error .undefined"
         ),
         replacement=(
@@ -5838,7 +6245,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "          else if !refsStayInCallerMem callerMem retTy retVal ||\n"
             "              !refsValidInMem mem retTy retVal ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then\n"
             "            .fault .undefined"
         ),
         replacement=(
@@ -5862,13 +6269,13 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         anchor=(
             "          else if !refsStayInCallerMem callerMem retTy retVal ||\n"
             "              !refsValidInMem mem retTy retVal ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then\n"
             "            .fault .undefined"
         ),
         replacement=(
             "          else if !refsStayInCallerMem callerMem retTy retVal ||\n"
             "              false ||\n"
-            "              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then\n"
+            "              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then\n"
             "            .fault .undefined"
         ),
         fixture_module="ProfileV2Refutations",
@@ -6691,25 +7098,29 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
     ),
     # ------------------------------------------------------------------
     # Profile v2 heap allocation (`Vec`/`Box`), unit aggregate, sysroot call,
-    # and core call guards (27 guards)
+    # and core call guards (26 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="alloc_vec_valid_unsupported_elem",
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "vecValidInMem refuses an unsupported element type "
-            "(isSupportedPointeeTy) with .unsupported"
+            "vecValidInMem refuses an element type that is not owned data "
+            "(isOwnedDataTyV2) with .unsupported"
         ),
         anchor=(
-            "  if !isSupportedPointeeTy v.elem then\n"
+            "  if !isOwnedDataTyV2 v.elem then\n"
             "    .error .unsupported\n"
+            "  else if !Nat.blt v.cap.toNat isizeMaxBytes then\n"
+            "    .error .undefined\n"
             "  else\n"
             "    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"
         ),
         replacement=(
             "  if false then\n"
             "    .error .unsupported\n"
+            "  else if !Nat.blt v.cap.toNat isizeMaxBytes then\n"
+            "    .error .undefined\n"
             "  else\n"
             "    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"
         ),
@@ -6719,16 +7130,64 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
+        guard_id="alloc_vec_valid_zst_cap_high_bit",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "vecValidInMem enforces cap < 2^63 (RawVecInner.cap UsizeNoHighBit) "
+            "even for ZST elements"
+        ),
+        anchor=(
+            "  else if !Nat.blt v.cap.toNat isizeMaxBytes then\n"
+            "    .error .undefined\n"
+            "  else\n"
+            "    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"
+        ),
+        replacement=(
+            "  else if false then\n"
+            "    .error .undefined\n"
+            "  else\n"
+            "    ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_valid_zst_cap_high_bit",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_ensure_vec_cap_zst_unbounded",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "ensureVecCapacity allows ZST Vec growth up to 2^64 - 1 without "
+            "mutating self.cap (matching RawVecInner::capacity(0) = usize::MAX)"
+        ),
+        anchor=(
+            "  else if Nat.beq lay.size 0 then\n"
+            "    -- Upstream `RawVecInner::capacity(0)` is `usize::MAX`: ZST buffers never\n"
+            "    -- allocate or mutate `self.cap`, overflowing only at `2^64`.\n"
+            "    if !Nat.blt minCap (Nat.pow 2 64) then"
+        ),
+        replacement=(
+            "  else if false then\n"
+            "    if !Nat.blt minCap (Nat.pow 2 64) then"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_ensure_vec_cap_zst_unbounded",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
         guard_id="alloc_box_valid_unsupported_slice_elem",
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "boxValidInMem refuses Box<[T]> with an unsupported element type "
-            "(isSupportedPointeeTy) with .unsupported"
+            "boxValidInMem refuses Box<[T]> whose element type is not owned "
+            "data (isOwnedDataTyV2) with .unsupported"
         ),
         anchor=(
             "  | .slice elem =>\n"
-            "    if !isSupportedPointeeTy elem then\n"
+            "    if !isOwnedDataTyV2 elem then\n"
             "      .error .unsupported\n"
             "    else\n"
             "      boxPointeeValidInMem m isMut b.pointee b.ptr b.len"
@@ -6742,31 +7201,6 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="AllocRefutations",
         theorem_name="refute_alloc_box_valid_unsupported_slice_elem",
-        sanity_module="AllocSanity",
-        needs_wf_helper=False,
-    ),
-    MirSemanticsGuard(
-        guard_id="alloc_vec_grow_cap_u64_bound",
-        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
-        target_module="Trusted/MirSemantics/AllocContracts",
-        description=(
-            "vecGrowCap fails (capacity-overflow panic) when minCap exceeds "
-            "usize::MAX, including for zero-sized elements"
-        ),
-        anchor=(
-            "  if !Nat.blt minCap u64Bound then\n"
-            "    none\n"
-            "  else if Nat.beq elemSize 0 then\n"
-            "    some minCap"
-        ),
-        replacement=(
-            "  if false then\n"
-            "    none\n"
-            "  else if Nat.beq elemSize 0 then\n"
-            "    some minCap"
-        ),
-        fixture_module="AllocRefutations",
-        theorem_name="refute_alloc_vec_grow_cap_u64_bound",
         sanity_module="AllocSanity",
         needs_wf_helper=False,
     ),
@@ -6881,9 +7315,9 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="bytes_heap_buf_len_gt_cap",
         target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
         target_module="Trusted/MirSemantics/Bytes",
-        description="heapBufValidInMem rejects len > cap as UB",
+        description="heapBufValidInMem rejects len > cap as UB for non-ZSTs",
         anchor=(
-            "      if !Nat.ble len.toNat cap.toNat then\n"
+            "      if !Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat then\n"
             "        .error .undefined\n"
             "      else\n"
             "        let capBytes := cap.toNat * lay.size"
@@ -6947,14 +7381,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
             "prefix as UB"
         ),
         anchor=(
-            "                if !isSliceAllInit initSlice then\n"
-            "                  .error .undefined\n"
-            "                else if isIntMirTy elem then"
+            "                if isIntMirTy elem then\n"
+            "                  if !isSliceAllInit initSlice then\n"
+            "                    .error .undefined"
         ),
         replacement=(
-            "                if false then\n"
-            "                  .error .undefined\n"
-            "                else if isIntMirTy elem then"
+            "                if isIntMirTy elem then\n"
+            "                  if false then\n"
+            "                    .error .undefined"
         ),
         fixture_module="AllocRefutations",
         theorem_name="refute_bytes_heap_buf_uninit",
@@ -7258,7 +7692,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     # ------------------------------------------------------------------
-    # Profile v2 drop glue (18 guards)
+    # Profile v2 drop glue (76 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="alloc_v2_drop_vec_retire",
@@ -7351,16 +7785,43 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
-        guard_id="alloc_v2_drop_option_refused",
+        guard_id="alloc_v2_drop_shape_mismatch_refused",
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "dropGlueV2 refuses an Option whose payload has drop glue"
+            "dropGlueV2 refuses a value whose shape does not match a type "
+            "with drop glue"
         ),
         anchor="    | ty, _ => if tyNeedsDropV2 ty then .error .unsupported else .ok m",
         replacement="    | ty, _ => if tyNeedsDropV2 ty && false then .error .unsupported else .ok m",
         fixture_module="StepRefutations",
-        theorem_name="refute_alloc_v2_drop_option_refused",
+        theorem_name="refute_alloc_v2_drop_shape_mismatch_refused",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_option_some",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropGlueV2 drops the payload of a Some Option"
+        ),
+        anchor="    | .option inner, .optionVal (some v) => dropGlueV2 m inner v",
+        replacement="    | .option inner, .optionVal (some v) => .ok m",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_drop_option_some",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_drop_owned_struct",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "dropGlueV2 drops the fields of a struct owning heap buffers"
+        ),
+        anchor="    | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs",
+        replacement="    | .struct_ _ ts, .tuple vs => .ok m",
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_drop_owned_struct_frees_buffers",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -7556,6 +8017,715 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         replacement="              | .ok _ => .error .unsupported",
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_drop_deref_box",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_self_inline",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTyWfV2 rejects a recursive occurrence outside a Box or Vec pointee"
+        ),
+        anchor=(
+            "    | .recSelf _ => false\n"
+            "    | .box (.recSelf j) | .vec (.recSelf j) =>"
+        ),
+        replacement=(
+            "    | .recSelf _ => true\n"
+            "    | .box (.recSelf j) | .vec (.recSelf j) =>"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_self_inline",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_self_scope",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTyWfV2 requires a back edge to name the innermost binder"
+        ),
+        anchor=(
+            "    | .box (.recSelf j) | .vec (.recSelf j) => recScopeIs scope j"
+        ),
+        replacement=(
+            "    | .box (.recSelf j) | .vec (.recSelf j) => true"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_self_scope",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_adt_no_rebind",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTyWfV2 rejects a binder that rebinds an enclosing id"
+        ),
+        anchor=(
+            "      !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+        ),
+        replacement=(
+            "      true && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_adt_no_rebind",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_adt_head",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTyWfV2 requires a binder to define the struct with its layout id"
+        ),
+        anchor=(
+            "      !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn"
+        ),
+        replacement=(
+            "      !recScopeIs scope j && true && recTyWfV2 (some j) defn"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_adt_head",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_coherent_defs",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTysCoherentV2 requires binders with one id to share a definition"
+        ),
+        anchor=(
+            "    keys.1.all (fun b => !Nat.beq a.1 b.1 || MirTy.beq a.2 b.2) &&"
+        ),
+        replacement=(
+            "    keys.1.all (fun _ => true) &&"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_coherent_defs",
+    ),
+    MirSemanticsGuard(
+        guard_id="enum_v2_rec_coherent_struct_id",
+        target_file="trusted/lean/Trusted/MirSemantics/Enum.lean",
+        target_module="Trusted/MirSemantics/Enum",
+        description=(
+            "recTysCoherentV2 rejects a plain struct reusing a binder layout id"
+        ),
+        anchor=(
+            "      keys.2.all (fun i => !Nat.beq a.1 i))"
+        ),
+        replacement=(
+            "      keys.2.all (fun _ => true))"
+        ),
+        fixture_module="EnumRefutations",
+        theorem_name="refute_enum_v2_rec_coherent_struct_id",
+    ),
+    MirSemanticsGuard(
+        guard_id="layout_v2_rec_self_none",
+        target_file="trusted/lean/Trusted/MirSemantics/Layout.lean",
+        target_module="Trusted/MirSemantics/Layout",
+        description=(
+            "layoutOfTyV2 gives an inline recursive occurrence no layout"
+        ),
+        anchor=(
+            "    | .recSelf _ => none\n"
+            "    | _ => layoutOfPtrOrRangeV2 ty"
+        ),
+        replacement=(
+            "    | .recSelf _ => some ⟨8, 3⟩\n"
+            "    | _ => layoutOfPtrOrRangeV2 ty"
+        ),
+        fixture_module="LayoutRefutations",
+        theorem_name="refute_layout_v2_rec_self_none",
+        sanity_module="LayoutSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="layout_v2_rec_self_field_none",
+        target_file="trusted/lean/Trusted/MirSemantics/Layout.lean",
+        target_module="Trusted/MirSemantics/Layout",
+        description=(
+            "layoutOfArrayV2 gives an inline recursive field no layout"
+        ),
+        anchor=(
+            "    | .recAdt _ defn => layoutOfArrayV2 defn\n"
+            "    | .recSelf _ => none\n"
+            "    | ty =>"
+        ),
+        replacement=(
+            "    | .recAdt _ defn => layoutOfArrayV2 defn\n"
+            "    | .recSelf _ => some ⟨8, 3⟩\n"
+            "    | ty =>"
+        ),
+        fixture_module="LayoutRefutations",
+        theorem_name="refute_layout_v2_rec_self_field_none",
+        sanity_module="LayoutSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_self_decode",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "decodeValV2 faults on an inline recursive occurrence"
+        ),
+        anchor=(
+            "    | .recSelf _, _ => .error .unsupported\n"
+            "    | ty, bytes => decodeVal endian ty bytes"
+        ),
+        replacement=(
+            "    | .recSelf _, _ => .ok (some .unit)\n"
+            "    | ty, bytes => decodeVal endian ty bytes"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_self_decode",
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_v2_rec_needs_drop",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "tyNeedsDropV2 gives recursive structs drop glue, so their drop faults"
+        ),
+        anchor="    | .recAdt _ _ | .recSelf _ => true",
+        replacement="    | .recAdt _ _ | .recSelf _ => false",
+        fixture_module="StepRefutations",
+        theorem_name="refute_alloc_v2_rec_needs_drop",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_owned_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedWalkV2 unfolds .recAdt binders during owned-data validation"
+        ),
+        anchor=(
+            "    | vis, .recAdt j defn, v =>\n"
+            "      recOwnedWalkV2 m isMut heapRec (some (j, defn)) vis defn v"
+        ),
+        replacement=(
+            "    | vis, .recAdt _ _, _ => .ok vis"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_owned_valid",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_walk_revisit",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedValidV2 faults on a heap buffer entered twice"
+        ),
+        anchor=(
+            "      if allocIdListContains aid vis then none else some (aid :: vis)"
+        ),
+        replacement=(
+            "      if false then none else some (aid :: vis)"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_walk_revisit",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_walk_fuel",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedValidAtV2 fails closed when its heap fuel runs out"
+        ),
+        anchor=(
+            "  | 0 => fun _ _ _ => .error .unsupported\n"
+            "  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none"
+        ),
+        replacement=(
+            "  | 0 => fun vis _ _ => .ok vis\n"
+            "  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_walk_fuel",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_resolve_nested",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recResolveV2 closes every back edge, including one under nested "
+            "handles"
+        ),
+        anchor=(
+            "    | some (i, d) => substRecSelfV2 i (.recAdt i d) t"
+        ),
+        replacement=(
+            "    | some (_, _) => t"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_resolve_nested",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_refs_valid",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "refsValidInMem checks a by-value recursive struct's owned data"
+        ),
+        anchor=(
+            "    | .recAdt id defn, v =>\n"
+            "      match ownedValidInMem m true (.recAdt id defn) v with"
+        ),
+        replacement=(
+            "    | .recAdt _ _, _ =>\n"
+            "      match (Except.ok () : Except FaultKind Unit) with"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_refs_valid",
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_walk_inline_self",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedWalkV2 fails closed on an inline recursive occurrence"
+        ),
+        anchor=(
+            "    | _, .recSelf _, _ => .error .unsupported"
+        ),
+        replacement=(
+            "    | vis, .recSelf _, _ => .ok vis"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_walk_inline_self",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_proj_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "stepProjectedTyV2 checks recursive struct field types"
+        ),
+        anchor=(
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ _ fs =>\n"
+            "      match getElem? fs idx with\n"
+            "      | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none"
+        ),
+        replacement=(
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ _ fs =>\n"
+            "      match getElem? fs idx with\n"
+            "      | some t => if MirTy.beq t fTy || true then stepProjectedTyV2 t rest else none"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_proj_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_aggregate",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 builds a recursive struct aggregate from its unfolding"
+        ),
+        anchor=(
+            "    | .recAdt id defn =>\n"
+            "      match unfoldRecV2 id defn with\n"
+            "      | .struct_ _ fieldTys =>\n"
+            "        if !MirTy.beq dstTy structTy then"
+        ),
+        replacement=(
+            "    | .recAdt id defn =>\n"
+            "      match MirTy.unsupported with\n"
+            "      | .struct_ _ fieldTys =>\n"
+            "        if !MirTy.beq dstTy structTy then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_aggregate",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_aggregate_field_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 checks recursive struct aggregate operands against the unfolded fields"
+        ),
+        anchor=(
+            "            if !typedArgsMatchV2 typedVals fieldTys ||\n"
+            "                !checkValV2List vs fieldTys then"
+        ),
+        replacement=(
+            "            if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_aggregate_field_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_aggregate_dst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 requires a recursive struct aggregate's destination type"
+        ),
+        anchor=(
+            "      | .struct_ _ fieldTys =>\n"
+            "        if !MirTy.beq dstTy structTy then"
+        ),
+        replacement=(
+            "      | .struct_ _ fieldTys =>\n"
+            "        if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_aggregate_dst",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_mem_proj_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectMemoryLayoutV2 checks recursive struct field types"
+        ),
+        anchor=(
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ l fs =>\n"
+            "      match getElem? fs idx, getElem? l.fieldOffsets idx with\n"
+            "      | some elemTy, some off =>\n"
+            "        if !MirTy.beq elemTy fTy then"
+        ),
+        replacement=(
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ l fs =>\n"
+            "      match getElem? fs idx, getElem? l.fieldOffsets idx with\n"
+            "      | some elemTy, some off =>\n"
+            "        if !MirTy.beq elemTy fTy && false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_mem_proj_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_none_undefined",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectMemoryPlaceV2 faults on the payload of an in-memory None"
+        ),
+        anchor=(
+            "          | .ok (some (.optionVal none)) | .ok none => .error .undefined"
+        ),
+        replacement=(
+            "          | .ok (some (.optionVal none)) | .ok none =>\n"
+            "            projectMemoryPlaceV2 mem aid (base + off + someOff) inner [] rest"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_none_undefined",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_niche_offset",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "optionSomeOffsetV2 puts a niche Option payload at offset 0"
+        ),
+        anchor=(
+            "  | .ref _ _ | .box _ => some 0"
+        ),
+        replacement=(
+            "  | .ref _ _ | .box _ => some 8"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_niche_offset",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_tag_offset",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "optionSomeOffsetV2 puts a direct-tag Option payload after the tag"
+        ),
+        anchor=(
+            "      | some lay => some (Nat.pow 2 lay.alignLog2)"
+        ),
+        replacement=(
+            "      | some lay => some 0"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_tag_offset",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_bool_unit",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "optionSomeOffsetV2 refuses Option<bool> and Option<()>"
+        ),
+        anchor=(
+            "  | .bool | .unit => none\n"
+            "  | _ =>\n"
+            "    if !isOptionPayloadSupportedV2 inner then"
+        ),
+        replacement=(
+            "  | _ =>\n"
+            "    if !isOptionPayloadSupportedV2 inner then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_bool_unit",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_vec_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "optionSomeOffsetV2 refuses the payload of Option<Vec<ZST>>"
+        ),
+        anchor=(
+            "    | some lay => if Nat.beq lay.size 0 then none else some 0"
+        ),
+        replacement=(
+            "    | some lay => some 0"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_vec_zst",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_discriminant_deref_option",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 reads the discriminant of a projected Option"
+        ),
+        anchor=(
+            "        | .option _ =>\n"
+            "          if !MirTy.beq dstTy (.int .isize true) then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            evalOptionDiscriminantOfVal optVal locals1 mem1"
+        ),
+        replacement=(
+            "        | .option _ =>\n"
+            "          if true then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            evalOptionDiscriminantOfVal optVal locals1 mem1"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_discriminant_deref_option",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_discriminant_local_option_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 requires an isize destination for an unprojected "
+            "immediate Option discriminant"
+        ),
+        anchor=(
+            "        | .option _ =>\n"
+            "          if !MirTy.beq dstTy (.int .isize true) then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            evalOptionDiscriminantOfVal optVal locals mem"
+        ),
+        replacement=(
+            "        | .option _ =>\n"
+            "          if false then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            evalOptionDiscriminantOfVal optVal locals mem"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_discriminant_local_option_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_discriminant_indirect_option_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalRvalueV2 requires an isize destination for an unprojected "
+            "in-memory Option discriminant"
+        ),
+        anchor=(
+            "        | .option _ =>\n"
+            "          if !MirTy.beq dstTy (.int .isize true) then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            match loadIndirectV2 mem srcTy mplace with"
+        ),
+        replacement=(
+            "        | .option _ =>\n"
+            "          if false then\n"
+            "            .error .unsupported\n"
+            "          else\n"
+            "            match loadIndirectV2 mem srcTy mplace with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_discriminant_indirect_option_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_field_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectMemoryPlaceV2 checks the downcast field type"
+        ),
+        anchor=(
+            "        if !MirTy.beq inner fTy then\n"
+            "          .error .unsupported\n"
+            "        else\n"
+            "          match loadIndirectV2 mem (.option inner) ⟨aid, base + off⟩ with"
+        ),
+        replacement=(
+            "        if false then\n"
+            "          .error .unsupported\n"
+            "        else\n"
+            "          match loadIndirectV2 mem (.option inner) ⟨aid, base + off⟩ with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_field_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_indirect_field_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readPlaceV2 reads an Option payload below a field of an "
+            "indirect local"
+        ),
+        anchor=(
+            "            -- whole `Option` first (`projectMemoryPlaceV2`).\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                [] projs with"
+        ),
+        replacement=(
+            "            -- whole `Option` first (`projectMemoryPlaceV2`).\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                projs [] with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_indirect_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_read_indirect_downcast",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readPlaceV2 reads an Option payload of an indirect local"
+        ),
+        anchor=(
+            "                .ok (fty, some fv, locals, mem)\n"
+            "          | .indirect mplace =>\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                [] projs with"
+        ),
+        replacement=(
+            "                .ok (fty, some fv, locals, mem)\n"
+            "          | .indirect mplace =>\n"
+            "            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy\n"
+            "                projs [] with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_read_indirect_downcast",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_ref_place",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "placeAddrV2 resolves a post-deref Option downcast in memory"
+        ),
+        anchor=(
+            "                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with"
+        ),
+        replacement=(
+            "                match (Except.error k : Except FaultKind (MirTy × Nat)) with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_ref_place",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_read_place",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "readDerefProjectedV2 resolves a post-deref Option downcast in memory"
+        ),
+        anchor=(
+            "            match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt [] rest with"
+        ),
+        replacement=(
+            "            match (Except.error k : Except FaultKind (MirTy × Nat)) with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_read_place",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_downcast_promoted_place",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "placeAddrV2 resolves an Option downcast of an in-memory local"
+        ),
+        anchor=(
+            "        match projectMemoryPlaceV2 mem1 mplace.allocId mplace.offset localTy []\n"
+            "            projs with"
+        ),
+        replacement=(
+            "        match (Except.error .unsupported : Except FaultKind (MirTy × Nat)) with"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_downcast_promoted_place",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_imm_proj_ty",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectOneElemV2 checks recursive struct field types"
+        ),
+        anchor=(
+            "      match unfoldRecV2 id defn, v with\n"
+            "      | .struct_ _ fs, .tuple vs =>\n"
+            "        match getElem? fs idx, getElem? vs idx with\n"
+            "        | some elemTy, some elemVal =>\n"
+            "          if !MirTy.beq elemTy fTy then"
+        ),
+        replacement=(
+            "      match unfoldRecV2 id defn, v with\n"
+            "      | .struct_ _ fs, .tuple vs =>\n"
+            "        match getElem? fs idx, getElem? vs idx with\n"
+            "        | some elemTy, some elemVal =>\n"
+            "          if !MirTy.beq elemTy fTy && false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_imm_proj_ty",
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_call_rec_wf",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "bodyCallAdmittedV2 rejects callees with ill-formed recursive types"
+        ),
+        anchor=(
+            "    !bodyHasNestedRefSignatureV2 callee &&\n"
+            "    callee.locals.all (recTyWfV2 none)"
+        ),
+        replacement=(
+            "    !bodyHasNestedRefSignatureV2 callee &&\n"
+            "    true"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_call_rec_wf",
+    ),
+    MirSemanticsGuard(
+        guard_id="boundary_v2_rec_tys_admitted",
+        target_file="trusted/lean/Trusted/MirSemantics/Boundary.lean",
+        target_module="Trusted/MirSemantics/Boundary",
+        description=(
+            "BodyStaticAdmittedV2 rejects incoherent recursive struct types"
+        ),
+        anchor=(
+            "    body.locals.all isSupportedV2LocalTy &&\n"
+            "    programRecTysAdmittedV2 p"
+        ),
+        replacement=(
+            "    body.locals.all isSupportedV2LocalTy &&\n"
+            "    true"
+        ),
+        fixture_module="BoundaryRefutations",
+        theorem_name="refute_boundary_v2_rec_tys_admitted",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -8231,6 +9401,221 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         fixture_module="ContractRefutations",
         theorem_name="refute_contract_specs_checks_entries",
         sanity_module="ContractSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_enter_owns_bytes",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recEnterBufV2 only records visited AllocIds when cap * size > 0"
+        ),
+        anchor=(
+            "    | some lay => !Nat.beq (cap.toNat * lay.size) 0"
+        ),
+        replacement=(
+            "    | some _ => true"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_enter_owns_bytes",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_owned_nested_alias",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "ownedValidInMem enforces allocation-ID disjointness across nested handles"
+        ),
+        anchor=(
+            "noncomputable def ownedValidInMem (m : MemoryState) (isMut : Bool)\n"
+            "    (ty : MirTy) (v : Val) : Except FaultKind Unit :=\n"
+            "  recOwnedValidV2 m isMut ty v"
+        ),
+        replacement=(
+            "noncomputable def ownedValidInMem (_m : MemoryState) (_isMut : Bool)\n"
+            "    (_ty : MirTy) (_v : Val) : Except FaultKind Unit :=\n"
+            "  .ok ()"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_owned_nested_alias",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_owned_array_alias",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedWalkV2 threads visited AllocIds across array elements"
+        ),
+        anchor=(
+            "          recAllValsV2\n"
+            "            (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)\n"
+            "            vis vs"
+        ),
+        replacement=(
+            "          .ok vis"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_owned_array_alias",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_slice_owned_alias",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "refValidInMem threads visited AllocIds across owned-handle slice elements"
+        ),
+        anchor=(
+            "                              recOwnedValidAtV2 m isMut\n"
+            "                                (m.allocations.length + 2) vis elem v"
+        ),
+        replacement=(
+            "                              recOwnedValidAtV2 m isMut\n"
+            "                                (m.allocations.length + 2) [] elem v"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_slice_owned_alias",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_rec_handle_spans",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "ownedHandleAccessSpans unfolds .recAdt to emit top-level handle spans"
+        ),
+        anchor=(
+            "  | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v"
+        ),
+        replacement=(
+            "  | .recAdt _ _, _ => []"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_rec_handle_spans",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_nested_owned_spans",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "valueAccessSpans includes strictly nested owned heap-buffer spans in m"
+        ),
+        anchor=(
+            "  if !tyHasNestedHeapHandleV2 ty then\n"
+            "    refAccessSpans ty v\n"
+            "  else\n"
+            "    nestedOwnedAccessSpans m ty v ++ refAccessSpans ty v"
+        ),
+        replacement=(
+            "  refAccessSpans ty v"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_nested_owned_spans",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_owned_zst_vec_cap_high_bit",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "recOwnedWalkV2 enforces Vec cap < 2^63 (RawVecInner.cap "
+            "UsizeNoHighBit) even for ZST elements"
+        ),
+        anchor=(
+            "      | some e' =>\n"
+            "        -- Upstream `RawVecInner.cap : UsizeNoHighBit` requires `cap < 2^63`\n"
+            "        -- even for zero-sized elements (`lay.size = 0`).\n"
+            "        if !Nat.blt cap.toNat isizeMaxBytes then\n"
+            "          .error .undefined"
+        ),
+        replacement=(
+            "      | some e' =>\n"
+            "        if false then\n"
+            "          .error .undefined"
+        ),
+        fixture_module="BytesRefutations",
+        theorem_name="refute_bytes_v2_owned_zst_vec_cap_high_bit",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_update_proj",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "updateValAtProjV2 unfolds .recAdt on immediate recursive struct field writes"
+        ),
+        anchor=(
+            "  | .recAdt id defn, .tuple vs, .field idx fTy :: rest, newVal =>\n"
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ _ fs =>\n"
+            "      match getElem? fs idx, getElem? vs idx with\n"
+            "      | some elemTy, some oldElem =>\n"
+            "        if !MirTy.beq elemTy fTy then\n"
+            "          .error .unsupported\n"
+            "        else\n"
+            "          match updateValAtProjV2 elemTy oldElem rest newVal with\n"
+            "          | .error k => .error k\n"
+            "          | .ok elem' =>\n"
+            "            match setElem? vs idx elem' with\n"
+            "            | some vs' => .ok (.tuple vs')\n"
+            "            | none => .error .unsupported\n"
+            "      | _, _ => .error .unsupported\n"
+            "    | _ => .error .unsupported"
+        ),
+        replacement=(
+            "  | .recAdt _ _, .tuple _, .field _ _ :: _, _ => .error .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_update_proj",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_rec_norm_imm_proj_overlap",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "normalizeImmProjPathV2 unfolds .recAdt for copy-hazard overlap checks"
+        ),
+        anchor=(
+            "  | .recAdt id defn, .field idx fTy :: rest =>\n"
+            "    match unfoldRecV2 id defn with\n"
+            "    | .struct_ _ fs =>\n"
+            "      match getElem? fs idx with\n"
+            "      | some elemTy =>\n"
+            "        if !MirTy.beq elemTy fTy then none\n"
+            "        else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)\n"
+            "      | none => none\n"
+            "    | _ => none"
+        ),
+        replacement=(
+            "  | .recAdt _ _, .field _ _ :: _ => none"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_rec_norm_imm_proj_overlap",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_assign_hazard_option_some",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "checkAssignCopyHazardV2 rejects self-overlapping Option Some payload copies"
+        ),
+        anchor=(
+            "        | some someSpan =>\n"
+            "          if copySpansOverlapV2 someSpan opSpan then\n"
+            "            .error .undefined\n"
+            "          else\n"
+            "            .ok ()"
+        ),
+        replacement=(
+            "        | some _ => .ok ()"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_assign_hazard_option_some",
         needs_wf_helper=False,
     ),
 )
@@ -9470,6 +10855,30 @@ EXCLUDE_TRAIT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
     ),
 }
 
+CAPTURE_REC_STRUCT_DEFENSE_IN_DEPTH_EXEMPTIONS: dict[str, str] = {
+    "capture_rec_tys_checked": (
+        "ir.rs check_rec_tys() (Ty::rec_ty_wf and the binder coherence check) "
+        "is defense-in-depth behind extract.rs ty_in()/handle_pointee_ty(), "
+        "which emit only closed, guarded, coherent RecAdt terms, and in front "
+        "of the Lean admission predicate programRecTysAdmittedV2 (guards "
+        "enum_v2_rec_* and boundary_v2_rec_tys_admitted); ir.rs unit tests "
+        "exercise each refusal."
+    ),
+    "capture_rec_struct_reentry": (
+        "extract.rs ty_in() refusal of re-entering a struct still being "
+        "translated (other than through handle_pointee_ty's direct Box/Vec "
+        "back edge) has no well-defined mutant: weakening it recurses without "
+        "bound. typed_capture profile_v2_refuses_recursive_structs_without_"
+        "overflow covers it."
+    ),
+    "capture_rec_drop_glue_refused": (
+        "extract.rs check_drop_glue_tree() refusal of a self-recursive struct "
+        "likewise has no well-defined mutant (walking its fields recurses "
+        "without bound); the Lean dropGlueV2 refusal is guarded by "
+        "alloc_v2_rec_needs_drop."
+    ),
+}
+
 EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
     # ------------------------------------------------------------------
     # UB-preservation & compiler profile guards (capture.rs)
@@ -10644,6 +12053,90 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         capture_scope='crate',
         exclude_traits=('core::fmt::Debug',),
         expected_baseline_diagnostic='promoted',
+    ),
+    ExtractGuard(
+        guard_id="capture_rec_mutual_refused",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        description=(
+            "handle_pointee_ty refuses a Box/Vec back edge to a struct other "
+            "than the innermost one being translated (mutual recursion)"
+        ),
+        anchor="        if pos + 1 != visiting.len() {",
+        replacement="        if false && pos + 1 != visiting.len() {",
+        negative_source=(
+            "pub struct A { pub b: Option<Box<B>>, pub v: u8 }\n"
+            "pub struct B { pub a: Option<Box<A>>, pub v: u8 }\n"
+            "pub fn selected(a: &A) -> u8 { a.v }\n"
+        ),
+        expected_baseline_diagnostic="mutually recursive struct types are unsupported",
+    ),
+    ExtractGuard(
+        guard_id="extract_reject_indirect_option_downcast_move",
+        target_file="trusted/rustc-capture/src/ir.rs",
+        mode="capture",
+        description=(
+            "Body::try_new refuses Operand::MovePlace on (x as Some).0 when x "
+            "has its address taken in the body (promoted to .indirect)"
+        ),
+        anchor="                    ) && !promoted_locals.contains(&place.local) =>",
+        replacement="                    ) && true =>",
+        negative_source=(
+            "pub fn selected(o: Option<Box<u8>>) -> Option<Box<u8>> {\n"
+            "    let r = &o;\n"
+            "    let _ = matches!(r, Some(_));\n"
+            "    match o {\n"
+            "        Some(b) => Some(b),\n"
+            "        None => None,\n"
+            "    }\n"
+            "}\n"
+        ),
+        expected_baseline_diagnostic="projected move operands",
+    ),
+    ExtractGuard(
+        guard_id="extract_option_handle_niche_start",
+        target_file="trusted/rustc-capture/src/ir.rs",
+        mode="unit",
+        description=(
+            "check_niche_option_handle_layout enforces niche_start == 0 for "
+            "Option<Box<..>> and niche_start == VEC_NONE_NICHE (u64::MAX) for "
+            "Option<Vec<T>>"
+        ),
+        anchor=(
+            "    if !niche_ok {\n"
+            "        return Err(format!(\n"
+            '            "Option<{kind:?}> niche_start ({niche_start:#x}) disagrees with modeled niche range"'
+        ),
+        replacement=(
+            "    if false {\n"
+            "        return Err(format!(\n"
+            '            "Option<{kind:?}> niche_start ({niche_start:#x}) disagrees with modeled niche range"'
+        ),
+        unit_test_name=(
+            "ir::tests::niche_option_handle_layout_check_enforces_tag_niche_and_payload_offset"
+        ),
+    ),
+    ExtractGuard(
+        guard_id="extract_option_handle_some_payload_offset",
+        target_file="trusted/rustc-capture/src/ir.rs",
+        mode="unit",
+        description=(
+            "check_niche_option_handle_layout requires Some payload offset 0 "
+            "matching Trusted.MirSemantics.optionSomeOffsetV2"
+        ),
+        anchor=(
+            "    if some_payload_offset != Some(0) {\n"
+            "        return Err(format!(\n"
+            '            "Option<{kind:?}> Some payload offset ({some_payload_offset:?}) \\'
+        ),
+        replacement=(
+            "    if false {\n"
+            "        return Err(format!(\n"
+            '            "Option<{kind:?}> Some payload offset ({some_payload_offset:?}) \\'
+        ),
+        unit_test_name=(
+            "ir::tests::niche_option_handle_layout_check_enforces_tag_niche_and_payload_offset"
+        ),
     ),
 )
 

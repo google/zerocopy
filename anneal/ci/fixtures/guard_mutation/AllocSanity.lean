@@ -36,8 +36,8 @@ noncomputable def acU8Ty : MirTy := .int .i8 false
 /-- `u32`. -/
 noncomputable def acU32Ty : MirTy := .int .i32 false
 
-/-- Overflow pair `(u8, bool)`: it has a layout, but `isSupportedPointeeTy`
-refuses it behind a pointer or inside a `Vec`, `Box`, or slice. -/
+/-- Overflow pair `(u8, bool)`: it has a layout, but it is not owned data
+(`isOwnedDataTyV2`), so it is refused inside a `Vec`, `Box`, or slice. -/
 noncomputable def acPairTy : MirTy := .tuple [.int .i8 false, .bool]
 
 /-- Live mutable byte-aligned heap buffer with id `2` holding `bs`. -/
@@ -58,12 +58,12 @@ noncomputable def acDangling : PtrVal := ⟨none, 8, .isize⟩
 /-- Initialized byte `b` without provenance. -/
 noncomputable def acB (b : UInt8) : AllocByte := .init b none
 
-/-- `Vec<u8>` handle in mutable allocation `1`: pointer to `acBufPtr`, then
-`cap`, then `len` (little-endian `usize` words). -/
+/-- `Vec<u8>` handle in mutable allocation `1`: `cap`, then the pointer to
+`acBufPtr`, then `len` (little-endian `usize` words, in `rustc`'s order). -/
 noncomputable def acVecHandle (cap len : UInt8) : Allocation :=
   { allocId := 1, alignLog2 := 3, mutability := .mut,
-    bytes := List.replicate 8 (.init 0 (some 2)) ++
-      (acB cap :: List.replicate 7 (acB 0)) ++
+    bytes := (acB cap :: List.replicate 7 (acB 0)) ++
+      List.replicate 8 (.init 0 (some 2)) ++
       (acB len :: List.replicate 7 (acB 0)),
     live := true }
 
@@ -99,7 +99,7 @@ theorem alloc_sanity_heap_buf_valid :
 
 theorem alloc_sanity_capacity :
     vecGrowCap 1 0 1 = some 8 ∧
-    vecGrowCap 0 0 5 = some 5 ∧
+    vecGrowCap 0 0 5 = some (Nat.pow 2 63 - 1) ∧
     vecGrowCap 1 (Nat.pow 2 61) (Nat.pow 2 62 + 2) =
       some (Nat.pow 2 62 + 2) ∧
     (match evalVecWithCapacity MemoryState.empty acU8Ty 4 with

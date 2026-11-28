@@ -440,13 +440,6 @@ noncomputable def isSupportedScalarOrUnitTy : MirTy → Bool
   | .tuple fs => isOverflowPairTy (.tuple fs)
   | _ => false
 
-/-- A supported scalar or unit type that may sit behind a pointer or inside a
-`Vec`, `Box`, or slice. Overflow pairs are excluded because their layout is
-fixed by the model rather than checked against `rustc` (see
-`isSupportedV2LocalTy`). -/
-noncomputable def isSupportedPointeeTy (t : MirTy) : Bool :=
-  !isOverflowPairTy t && isSupportedScalarOrUnitTy t
-
 /-- Initial state of a newly live local slot of type `ty`:
 In `rustc_const_eval`
 (`compiler/rustc_const_eval/src/interpret/discriminant.rs`, `rust-lang/rust`
@@ -619,7 +612,8 @@ noncomputable def isSizedNoRefV2Ty : MirTy → Bool
   | .enum ety => enumAdmitted ety
   | .option inner => isSizedNoRefV2Ty inner && isOptionPayloadSupportedV2 inner
   | .tuple _ | .array _ _ | .vec _ | .box _ | .ref _ _ | .rawPtr _ _ | .slice _
-  | .unsupported | .str | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _ => false
+  | .unsupported | .str | .rangeTo _ | .rangeFrom _ | .range _ | .struct_ _ _
+  | .recAdt _ _ | .recSelf _ => false
 
 mutual
   /-- Return `true` when `ty` is structurally inhabited in Rust (has at least
@@ -632,7 +626,8 @@ mutual
     uninhabited (`[!; 0]`), whereas `[T; n + 1]` requires
     `isInhabitedV2Ty elem`;
   - `.tuple fs` and `.struct_ _ fs`: inhabited iff every field type is
-    inhabited;
+    inhabited, and `.recAdt _ defn` iff `defn` is (its back edges `.recSelf`
+    count as inhabited);
   - `.option _`: always inhabited by `None` (`Val.optionVal none`);
   - `.ref _ (.slice _)` and `.ref _ .str`: always inhabited by `&[]` and `""`
     (`len = 0`), whereas a thin reference `.ref _ pt` requires
@@ -648,6 +643,10 @@ mutual
     | .array elem n => Nat.beq n 0 || isInhabitedV2Ty elem
     | .tuple fs => isInhabitedV2TyList fs
     | .struct_ _ fs => isInhabitedV2TyList fs
+    | .recAdt _ defn => isInhabitedV2Ty defn
+    -- A back edge is the pointee of a `Box` or `Vec` (`recTyWfV2`), which
+    -- `rustc` treats as inhabited whatever the pointee.
+    | .recSelf _ => true
     | .option _ => true
     | .ref _ (.slice _) | .ref _ .str => true
     | .ref _ pt => isInhabitedV2Ty pt
@@ -679,6 +678,73 @@ noncomputable def isHeapHandleTyV2 : MirTy → Bool
   | _ => false
 
 mutual
+  /-- Return `true` when `ty` is owned Profile v2 data: a data type
+  (`isSupportedV2DataTy`), a `Vec<T>`, `Box<T>`, or `Box<[T]>` handle whose
+  element `T` is owned data, an `Option` of such a handle (encoded through
+  the handle's niche, `encodeValV2`), or a struct whose fields are all owned
+  data, or a self-recursive struct (`.recAdt`) whose definition is owned
+  data, where the struct's back edges `Box<Self>`/`Vec<Self>` count as owned.
+  Owned data has no references or raw pointers, so its only indirections are
+  the heap buffers its handles own. Validating it (`ownedValidInMem`) recurses
+  on the type, except that a self-recursive struct's unbounded chain of
+  buffers is walked with fuel (`recOwnedValidV2`).
+
+  Owned data that contains a handle is never `isSupportedV2DataTy`: it may
+  sit in a local, behind a reference, or in a heap buffer, but never behind a
+  raw pointer or inside a fixed-size array, so the model's byte encoding of a
+  handle (`encodeValV2`) is never observable by reinterpreting bytes. -/
+  noncomputable def isOwnedDataTyV2 : MirTy → Bool
+    -- A back edge of a self-recursive struct: its pointee is the enclosing
+    -- binder, which is owned data when its definition is (`recTyWfV2` binds
+    -- every `.recSelf` at admission).
+    | .vec (.recSelf _) | .box (.recSelf _) => true
+    | .vec e => isOwnedDataTyV2 e
+    | .box (.slice e) => isOwnedDataTyV2 e
+    | .box p => isOwnedDataTyV2 p
+    | .struct_ _ fs => isOwnedDataTyListV2 fs
+    | .option inner => isHeapHandleTyV2 inner && isOwnedDataTyV2 inner
+    | .recAdt _ defn => isOwnedDataTyV2 defn
+    | ty => isSupportedV2DataTy ty
+
+  noncomputable def isOwnedDataTyListV2 : List MirTy → Bool
+    | [] => true
+    | t :: ts => isOwnedDataTyV2 t && isOwnedDataTyListV2 ts
+end
+
+mutual
+  /-- Return `true` when `ty` contains an owned `Vec` or `Box` handle (itself,
+  or in a field, tuple component, array element, or `Option` payload). -/
+  noncomputable def tyHasHeapHandleV2 : MirTy → Bool
+    | .vec _ | .box _ => true
+    | .array elem _ | .option elem => tyHasHeapHandleV2 elem
+    | .tuple fs | .struct_ _ fs => tyListHasHeapHandleV2 fs
+    | .recAdt _ defn => tyHasHeapHandleV2 defn
+    | _ => false
+
+  noncomputable def tyListHasHeapHandleV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasHeapHandleV2 t || tyListHasHeapHandleV2 ts
+end
+
+mutual
+  /-- Return `true` when `ty` may own a nested heap buffer two or more handles
+  deep (`Vec<Vec<T>>`, `Box<Box<T>>`, `Box<StructWithVec>`, or a self-recursive
+  `.recAdt`), whose inner buffer spans live in `MemoryState`. -/
+  noncomputable def tyHasNestedHeapHandleV2 : MirTy → Bool
+    | .vec elem => tyHasHeapHandleV2 elem
+    | .box (.slice elem) => tyHasHeapHandleV2 elem
+    | .box pt => tyHasHeapHandleV2 pt
+    | .array elem _ | .option elem => tyHasNestedHeapHandleV2 elem
+    | .tuple fs | .struct_ _ fs => tyListHasNestedHeapHandleV2 fs
+    | .recAdt _ defn => tyHasHeapHandleV2 defn
+    | _ => false
+
+  noncomputable def tyListHasNestedHeapHandleV2 : List MirTy → Bool
+    | [] => false
+    | t :: ts => tyHasNestedHeapHandleV2 t || tyListHasNestedHeapHandleV2 ts
+end
+
+mutual
   /-- Return `true` when `ty` is a valid Profile v2 sized local type
   (scalars, booleans, `char`, `Ordering`, `()`, `!`, admitted fieldless enums,
   fixed-size arrays `[T; N]` of data types, tuples, supported `Option`,
@@ -690,10 +756,11 @@ mutual
   `&&bool`, `*mut &T`, `&[&T]`, `[&T; N]`, `Option<&&T>`) are rejected
   fail-closed, and `BodyStaticAdmittedV2` rejects `&&int` in function
   signatures so entry/return reference checks stay complete at depth 1.
-  References to `Vec` and `Box` handles are admitted but raw pointers to them
+  References to `Vec` and `Box` handles, and to owned data
+  (`isOwnedDataTyV2`) containing them, are admitted but raw pointers to them
   are not: Rust leaves the layout of `Vec` unspecified, so the model's byte
-  encoding of a handle (`encodeValV2`) must not be observable by reinterpreting
-  its bytes.
+  encoding of a handle (`encodeValV2`) must not be observable by
+  reinterpreting its bytes.
 
   Overflow-pair pointees and array elements (`&(T, bool)`, `*const (T, bool)`,
   `[(T, bool); N]`, and `Vec`, `Box`, and slice elements) are rejected too.
@@ -715,30 +782,161 @@ mutual
     | .enum ety => enumAdmitted ety
     | .array elem _ => isSupportedV2DataTy elem
     | .tuple fs => isSupportedV2LocalTyList fs
-    | .vec elem => !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem
-    | .box (.slice elem) =>
-      !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem
-    | .box pt => !isOverflowPairTy pt && isSupportedScalarOrUnitTy pt
-    | .ref _ (.slice elem) | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem
+    | .vec elem => isOwnedDataTyV2 elem
+    | .box (.slice elem) => isOwnedDataTyV2 elem
+    | .box pt => isOwnedDataTyV2 pt
+    | .ref _ (.slice elem) => isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem
+    | .rawPtr _ (.slice elem) => isSizedNoRefV2Ty elem
     | .ref .shared .str => true
-    | .ref _ (.vec elem) =>
-      !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem
-    | .ref _ (.box (.slice elem)) =>
-      !isOverflowPairTy elem && isSupportedScalarOrUnitTy elem
-    | .ref _ (.box pt) => !isOverflowPairTy pt && isSupportedScalarOrUnitTy pt
+    | .ref _ (.vec elem) => isOwnedDataTyV2 elem
+    | .ref _ (.box (.slice elem)) => isOwnedDataTyV2 elem
+    | .ref _ (.box pt) => isOwnedDataTyV2 pt
     | .ref .shared (.ref .shared (.int _ _)) => true
-    | .ref _ pt | .rawPtr _ pt => isSupportedV2PointeeTy pt
+    | .ref _ pt => isSupportedV2PointeeTy pt || isOwnedDataTyV2 pt
+    | .rawPtr _ pt => isSupportedV2PointeeTy pt
     | .rangeTo (.int .isize false) | .rangeFrom (.int .isize false) => true
     | .range (.int .isize false) => true
     | .option inner =>
-      isSupportedV2LocalTy inner && isOptionPayloadSupportedV2 inner
-    | .struct_ l fs => isSupportedV2DataTy (.struct_ l fs)
+      isSupportedV2LocalTy inner && isOptionPayloadSupportedV2 inner ||
+        isOwnedDataTyV2 (.option inner)
+    | .struct_ l fs => isOwnedDataTyV2 (.struct_ l fs)
+    | .recAdt id defn => isOwnedDataTyV2 (.recAdt id defn)
     | _ => false
 
   noncomputable def isSupportedV2LocalTyList : List MirTy → Bool
     | [] => true
     | t :: ts => isSupportedV2LocalTy t && isSupportedV2LocalTyList ts
 end
+
+mutual
+  /-- Replace every `.recSelf id` in a type by the closed type `r`. Nested
+  `.recAdt` binders are left unchanged: well-formed types
+  (`recTyWfV2`) give each binder only its own
+  `.recSelf`. -/
+  noncomputable def substRecSelfV2 (id : Nat) (r : MirTy) :
+      MirTy → MirTy
+    | .recSelf j => if Nat.beq j id then r else .recSelf j
+    | .tuple fs => .tuple (substRecSelfListV2 id r fs)
+    | .ref m p => .ref m (substRecSelfV2 id r p)
+    | .rawPtr m p => .rawPtr m (substRecSelfV2 id r p)
+    | .slice e => .slice (substRecSelfV2 id r e)
+    | .array e n => .array (substRecSelfV2 id r e) n
+    | .vec e => .vec (substRecSelfV2 id r e)
+    | .box p => .box (substRecSelfV2 id r p)
+    | .rangeTo e => .rangeTo (substRecSelfV2 id r e)
+    | .rangeFrom e => .rangeFrom (substRecSelfV2 id r e)
+    | .range e => .range (substRecSelfV2 id r e)
+    | .option e => .option (substRecSelfV2 id r e)
+    | .struct_ l fs => .struct_ l (substRecSelfListV2 id r fs)
+    | t => t
+
+  /-- Elementwise `substRecSelfV2`. -/
+  noncomputable def substRecSelfListV2 (id : Nat) (r : MirTy) :
+      List MirTy → List MirTy
+    | [] => []
+    | t :: ts => substRecSelfV2 id r t :: substRecSelfListV2 id r ts
+end
+
+/-- One unfolding of `.recAdt id defn`: `defn` with each `.recSelf id`
+replaced by the closed `.recAdt id defn`, so the field types of the result
+are closed and equal (`MirTy.beq`) to the types `rustc` gives the fields. -/
+noncomputable def unfoldRecV2 (id : Nat) (defn : MirTy) : MirTy :=
+  substRecSelfV2 id (.recAdt id defn) defn
+
+/-- Return `true` when the self-recursive struct binder `.recAdt id defn` has
+`defn = .struct_ l _` with `l.id = id`, so the binder's nominal key is the
+layout identity that capture took from `rustc`. -/
+noncomputable def recAdtHeadOkV2 (id : Nat) : MirTy → Bool
+  | .struct_ l _ => Nat.beq l.id id
+  | _ => false
+
+/-- Return `true` when `scope` is `some id`. -/
+noncomputable def recScopeIs (scope : Option Nat) (id : Nat) : Bool :=
+  match scope with
+  | some s => Nat.beq s id
+  | none => false
+
+mutual
+  /-- Well-formedness of self-recursive types, where `scope` is the id of the
+  innermost enclosing `.recAdt` binder (`none` at top level):
+  - every `.recSelf j` is the direct pointee of a `Box` or `Vec`
+    (`Box<Self>`, `Vec<Self>`, possibly inside `Option`) and names the
+    innermost binder, `scope = some j`, so every type is closed, a binder's
+    definition mentions no outer binder (no mutual recursion), and no
+    `.recSelf` sits inline, where its layout would be infinite (`E0072`);
+  - a `.recAdt j defn` does not rebind the enclosing id, and its `defn` is
+    the struct with layout id `j` (`recAdtHeadOkV2`).
+  A nested binder with a different id, such as a recursive struct used as a
+  field of another recursive struct, is checked in its own scope. -/
+  noncomputable def recTyWfV2 (scope : Option Nat) : MirTy → Bool
+    | .recSelf _ => false
+    | .box (.recSelf j) | .vec (.recSelf j) => recScopeIs scope j
+    | .recAdt j defn =>
+      !recScopeIs scope j && recAdtHeadOkV2 j defn && recTyWfV2 (some j) defn
+    | .tuple fs => recTyWfListV2 scope fs
+    | .struct_ _ fs => recTyWfListV2 scope fs
+    | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
+    | .rangeTo p | .rangeFrom p | .range p | .option p => recTyWfV2 scope p
+    | .bool | .int _ _ | .unit | .never | .char | .str | .ordering | .enum _
+    | .unsupported => true
+
+  noncomputable def recTyWfListV2 (scope : Option Nat) : List MirTy → Bool
+    | [] => true
+    | t :: ts => recTyWfV2 scope t && recTyWfListV2 scope ts
+end
+
+mutual
+  /-- The `(id, defn)` pairs of every `.recAdt` binder occurring in a type,
+  together with the layout ids of the `.struct_` types that do not head a
+  binder's definition. -/
+  noncomputable def recAdtKeysV2 : MirTy → List (Nat × MirTy) × List Nat
+    | .recAdt j defn =>
+      match defn with
+      | .struct_ _ fs =>
+        let r := recAdtKeysListV2 fs
+        ((j, defn) :: r.1, r.2)
+      | d =>
+        let r := recAdtKeysV2 d
+        ((j, defn) :: r.1, r.2)
+    | .struct_ l fs =>
+      let r := recAdtKeysListV2 fs
+      (r.1, l.id :: r.2)
+    | .tuple fs => recAdtKeysListV2 fs
+    | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
+    | .rangeTo p | .rangeFrom p | .range p | .option p => recAdtKeysV2 p
+    | _ => ([], [])
+
+  noncomputable def recAdtKeysListV2 :
+      List MirTy → List (Nat × MirTy) × List Nat
+    | [] => ([], [])
+    | t :: ts =>
+      let a := recAdtKeysV2 t
+      let b := recAdtKeysListV2 ts
+      (a.1 ++ b.1, a.2 ++ b.2)
+end
+
+/-- Return `true` when the recursive binders in `tys` are coherent: all
+binders with the same id have syntactically equal definitions (`MirTy.beq`),
+and no plain `.struct_` reuses a binder's layout id. Then a binder's id
+determines its type, so syntactic type equality never disagrees with the
+nominal identity that `rustc` gave the struct. -/
+noncomputable def recTysCoherentV2 (tys : List MirTy) : Bool :=
+  let keys := recAdtKeysListV2 tys
+  keys.1.all (fun a =>
+    keys.1.all (fun b => !Nat.beq a.1 b.1 || MirTy.beq a.2 b.2) &&
+      keys.2.all (fun i => !Nat.beq a.1 i))
+
+/-- The local types of all bodies in `bodies`, in order. -/
+noncomputable def bodiesLocalTysV2 : List Body → List MirTy
+  | [] => []
+  | b :: bs => b.locals ++ bodiesLocalTysV2 bs
+
+/-- Static admission of the self-recursive types of program `p`: every local
+type of every body is well-formed (`recTyWfV2 none`) and the binders across
+all bodies are coherent (`recTysCoherentV2`). -/
+noncomputable def programRecTysAdmittedV2 (p : Program) : Bool :=
+  let tys := bodiesLocalTysV2 p.bodies
+  tys.all (recTyWfV2 none) && recTysCoherentV2 tys
 
 /-- Validate uniform element types across a list of values (used for `[T; N]`
 array element checking without requiring `mutual` recursion). -/
@@ -776,6 +974,7 @@ mutual
     | .optionVal (some v), .option inner => checkValV2 v inner
     | .tuple vs, .tuple ts => checkValV2List vs ts
     | .tuple vs, .struct_ _ fs => checkValV2List vs fs
+    | v, .recAdt _ defn => checkValV2 v defn
     | _, _ => false
 
   noncomputable def checkValV2List : List Val → List MirTy → Bool

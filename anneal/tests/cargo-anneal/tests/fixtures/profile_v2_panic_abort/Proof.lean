@@ -409,7 +409,7 @@ private theorem initStateV2_body0_ok (q : Query)
   have hR1 : (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
       (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals)) q.args ||
       !spansPairwiseDisjoint
-        (refAccessSpansList
+        (valueAccessSpansList (entryMemoryWithCaller q.callerMem)
           (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals))
           q.args)) = false := by
     rw [hRefs, hDisj]
@@ -930,13 +930,15 @@ private theorem evalStepV2_return_isize_body0 (cm : CallerMemory)
       (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) = true := rfl
   have h2 : refsValidInMem (entryMemoryWithCaller cm) (.int .isize false)
       (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) = true := rfl
-  have h3 : spansPairwiseDisjoint (refAccessSpans (.int .isize false)
+  have h3 : spansPairwiseDisjoint (valueAccessSpans (entryMemoryWithCaller cm)
+      (.int .isize false)
       (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩)) = true := rfl
   have hGuard : (!refsStayInCallerMem cm (.int .isize false)
         (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) ||
       !refsValidInMem (entryMemoryWithCaller cm) (.int .isize false)
         (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩) ||
-      !spansPairwiseDisjoint (refAccessSpans (.int .isize false)
+      !spansPairwiseDisjoint (valueAccessSpans (entryMemoryWithCaller cm)
+        (.int .isize false)
         (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩))) = false := by
     rw [h1, h2, h3]; rfl
   rw [ite_bool_false h0, ite_bool_false hGuard, rm2_extractReturnMemoryV2_entry,
@@ -1866,7 +1868,7 @@ private theorem ref_mut_isize_store_ok (cm : CallerMemory) (pv : PtrVal) (a : Na
   unfold refValidInMem at hRef
   dsimp only at hRef
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .isize false) &&
-      !isHeapHandleTyV2 (.int .isize false)) rfl,
+      !isOwnedDataTyV2 (.int .isize false)) rfl,
     show layoutOfTyV2 (.int .isize false) = some ⟨8, 3⟩ from rfl] at hRef
   dsimp only at hRef
   cases hAid : pv.allocId with
@@ -1994,7 +1996,7 @@ private theorem initStateV2_body1_ok (q : Query)
   have hR1 : (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
       (List.take Captured.body_1.argumentCount (List.drop 1 Captured.body_1.locals)) q.args ||
       !spansPairwiseDisjoint
-        (refAccessSpansList
+        (valueAccessSpansList (entryMemoryWithCaller q.callerMem)
           (List.take Captured.body_1.argumentCount (List.drop 1 Captured.body_1.locals))
           q.args)) = false := by
     rw [hRefs, hDisj]
@@ -2283,10 +2285,12 @@ private theorem body1_satisfies (q : Query)
       have h0 : hasEscapingRodataPtr cm mem' (.int .isize false) retVal = false := rfl
       have h1 : refsStayInCallerMem cm (.int .isize false) retVal = true := rfl
       have h2 : refsValidInMem mem' (.int .isize false) retVal = true := rfl
-      have h3 : spansPairwiseDisjoint (refAccessSpans (.int .isize false) retVal) = true := rfl
+      have h3 : spansPairwiseDisjoint
+          (valueAccessSpans mem' (.int .isize false) retVal) = true := rfl
       have hGuard : (!refsStayInCallerMem cm (.int .isize false) retVal ||
           !refsValidInMem mem' (.int .isize false) retVal ||
-          !spansPairwiseDisjoint (refAccessSpans (.int .isize false) retVal)) = false := by
+          !spansPairwiseDisjoint
+            (valueAccessSpans mem' (.int .isize false) retVal)) = false := by
         rw [h1, h2, h3]; rfl
       rw [ite_bool_false h0, ite_bool_false hGuard]
       rw [rm2_extractReturnMemoryV2_eq _

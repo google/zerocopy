@@ -633,7 +633,7 @@ theorem WlpV2.return_top {p : Program} {body : Body} {bb : BasicBlock}
       | true => exact True.intro
       | false =>
         cases (!refsStayInCallerMem cm retTy v || !refsValidInMem m retTy v ||
-          !spansPairwiseDisjoint (refAccessSpans retTy v)) with
+          !spansPairwiseDisjoint (valueAccessSpans m retTy v)) with
         | true => exact True.intro
         | false => exact hPost _
 
@@ -743,8 +743,9 @@ theorem WlpV2.callTerm {p : Program} {body : Body} {bb : BasicBlock}
                           | false =>
                             cases (!refsValidInMemList r.2.2
                                 (paramTysV2 calleeBody) (argValues r.1) ||
-                              !spansPairwiseDisjoint (refAccessSpansList
-                                (paramTysV2 calleeBody) (argValues r.1))) with
+                              !spansPairwiseDisjoint (valueAccessSpansList
+                                r.2.2 (paramTysV2 calleeBody)
+                                (argValues r.1))) with
                             | true => exact True.intro
                             | false => exact hK'
 
@@ -825,7 +826,7 @@ fails, the return step faults. -/
       some (.immediate (some r)) ∧
     ∀ memD, deallocateFrameLocalsV2 s.mem frame.locals = .ok memD →
       refsValidInMem memD retTy r = true →
-      spansPairwiseDisjoint (refAccessSpans retTy r) = true →
+      spansPairwiseDisjoint (valueAccessSpans memD retTy r) = true →
       R r memD
 
 /-- Partial-correctness callee summary with the checkpoint
@@ -911,7 +912,7 @@ theorem evalStepV2_returnToCaller_checkErr {p : Program}
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
     (hBad : (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (refAccessSpans retTy r)) = true) :
+      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)) = true) :
     evalStepV2 p (mkStateV2 (frame :: caller :: rest) cm mem) =
       .fault .undefined := by
   unfold evalStepV2
@@ -989,7 +990,7 @@ theorem WlpV2.returnToAt {p : Program} {caller1 : FrameState}
       hTerm hCleanup hRetTy hRetSlot hD)
   | ok memD =>
     cases hC : (!refsValidInMem memD retTy r ||
-        !spansPairwiseDisjoint (refAccessSpans retTy r)) with
+        !spansPairwiseDisjoint (valueAccessSpans memD retTy r)) with
     | true =>
       exact WlpV2.fault_eq (evalStepV2_returnToCaller_checkErr
         (caller := caller1) (rest := rest) (cm := cm) hBody hBB hStmt hEnd

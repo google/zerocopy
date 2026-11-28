@@ -1210,6 +1210,19 @@ noncomputable def projectOneElemV2 (ty : MirTy) (v : Val)
             .ok (elemTy, elemVal)
         | _, _ => .error .unsupported
       | _ => .error .unsupported
+    -- A recursive struct's fields have the types of its one-step unfolding,
+    -- in which `Box<Self>` is the closed `Box<.recAdt id defn>`.
+    | .recAdt id defn =>
+      match unfoldRecV2 id defn, v with
+      | .struct_ _ fs, .tuple vs =>
+        match getElem? fs idx, getElem? vs idx with
+        | some elemTy, some elemVal =>
+          if !MirTy.beq elemTy fTy then
+            .error .unsupported
+          else
+            .ok (elemTy, elemVal)
+        | _, _ => .error .unsupported
+      | _, _ => .error .unsupported
     | _ => .error .unsupported
   | .constantIndex off minLen fromEnd =>
     match ty with
@@ -1269,6 +1282,19 @@ noncomputable def projectMemoryLayoutV2 :
         | .error k => .error k
         | .ok (leafTy, subOff) => .ok (leafTy, off + subOff)
     | _, _ => .error .unsupported
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+    | .struct_ l fs =>
+      match getElem? fs idx, getElem? l.fieldOffsets idx with
+      | some elemTy, some off =>
+        if !MirTy.beq elemTy fTy then
+          .error .unsupported
+        else
+          match projectMemoryLayoutV2 elemTy rest with
+          | .error k => .error k
+          | .ok (leafTy, subOff) => .ok (leafTy, off + subOff)
+      | _, _ => .error .unsupported
+    | _ => .error .unsupported
   | .array elem len, .constantIndex off minLen fromEnd :: rest =>
     match layoutOfTyV2 elem with
     | none => .error .unsupported
@@ -1299,6 +1325,72 @@ noncomputable def projectMemoryLayoutV2 :
       projectMemoryLayoutV2 (.int .isize false) rest
   | _, _ => .error .unsupported
 
+/-- The byte offset of the `Some` payload within an `Option<inner>` in Profile
+v2 memory, following `layoutOfTyV2` and `decodeValV2`: `0` for the niche of
+`&T` and `Box<T>` (a null pointer) and of `Vec<T>` (capacity `2^63`), and the
+tag size `2^align` for a direct-tag layout. `Option<bool>`, `Option<()>`, and
+payloads without an `Option` layout have none.
+
+`Option<Vec<T>>` with a zero-sized `T` remains conservatively refused here:
+upstream `RawVecInner::capacity` returns `usize::MAX` for ZSTs rather than
+reading `cap`, so in-place payload projection on `Option<Vec<ZST>>` is left
+unsupported. -/
+noncomputable def optionSomeOffsetV2 (inner : MirTy) : Option Nat :=
+  match inner with
+  | .ref _ _ | .box _ => some 0
+  | .vec e =>
+    match layoutOfTyV2 e with
+    | some lay => if Nat.beq lay.size 0 then none else some 0
+    | none => none
+  | .bool | .unit => none
+  | _ =>
+    if !isOptionPayloadSupportedV2 inner then
+      none
+    else
+      match layoutOfTyV2 inner with
+      | none => none
+      | some lay => some (Nat.pow 2 lay.alignLog2)
+
+/-- Resolve a projected place in allocation `aid` whose projections may
+include `Option` payload downcasts (`.downcast 1` then `.field 0`), returning
+the leaf type and its byte offset in `aid`. The place `ty` starts at byte
+`base`, and `pre` holds the projections since `ty` not yet applied, which
+`projectMemoryLayoutV2` resolves statically.
+
+`projectMemoryLayoutV2` has no downcast: the `Some` payload exists only when
+the `Option` holds `Some`. So the whole `Option` is read first
+(`loadIndirectV2`), which faults on uninitialized or out-of-bounds memory, and
+a `None` (or uninitialized) discriminant is `.undefined`. This is stricter
+than Rust, where projecting a place does not read the discriminant, but the
+MIR that `rustc` builds for a `match` downcasts only after testing it. Any
+other downcast is unsupported. -/
+noncomputable def projectMemoryPlaceV2 (mem : MemoryState) (aid : AllocId) :
+    Nat → MirTy → List ProjectionElem → List ProjectionElem →
+      Except FaultKind (MirTy × Nat)
+  | base, ty, pre, [] =>
+    match projectMemoryLayoutV2 ty pre with
+    | .error k => .error k
+    | .ok (leafTy, off) => .ok (leafTy, base + off)
+  | base, ty, pre, .downcast 1 :: .field 0 fTy :: rest =>
+    match projectMemoryLayoutV2 ty pre with
+    | .error k => .error k
+    | .ok (.option inner, off) =>
+      match optionSomeOffsetV2 inner with
+      | none => .error .unsupported
+      | some someOff =>
+        if !MirTy.beq inner fTy then
+          .error .unsupported
+        else
+          match loadIndirectV2 mem (.option inner) ⟨aid, base + off⟩ with
+          | .error k => .error k
+          | .ok (some (.optionVal (some _))) =>
+            projectMemoryPlaceV2 mem aid (base + off + someOff) inner [] rest
+          | .ok (some (.optionVal none)) | .ok none => .error .undefined
+          | .ok (some _) => .error .unsupported
+    | .ok _ => .error .unsupported
+  | base, ty, pre, p :: rest =>
+    projectMemoryPlaceV2 mem aid base ty (pre ++ [p]) rest
+
 /-- Step a static `MirTy` along a tail of field, `ConstantIndex`, and `Index`
 projections. -/
 noncomputable def stepProjectedTyV2 : MirTy → List ProjectionElem → Option MirTy
@@ -1311,6 +1403,13 @@ noncomputable def stepProjectedTyV2 : MirTy → List ProjectionElem → Option M
     match getElem? fs idx with
     | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none
     | none => none
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some t => if MirTy.beq t fTy then stepProjectedTyV2 t rest else none
+      | none => none
+    | _ => none
   | .rangeTo (.int .isize false), .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
     if MirTy.beq (.int .isize false) fTy then stepProjectedTyV2 fTy rest else none
@@ -1516,7 +1615,29 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
       | .ok none => .error .undefined
       | .ok (some (.ptr pv)) =>
         match projectMemoryLayoutV2 pt rest with
-        | .error k => .error k
+        -- An `Option` payload downcast reads the discriminant in memory
+        -- (`projectMemoryPlaceV2`); any other failure is unchanged.
+        | .error k =>
+          match pv.allocId with
+          | none => .error k
+          | some aid =>
+            match projectMemoryPlaceV2 mem aid pv.offsetBytes.toNat pt [] rest with
+            | .error k' => .error k'
+            | .ok (leafTy, off) =>
+              match layoutOfTyV2 leafTy, findAllocation aid mem.allocations with
+              | none, _ => .error .unsupported
+              | _, none => .error .undefined
+              | some leafLay, some a =>
+                if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
+                    (isRef && (!a.live ||
+                      !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
+                    (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
+                    !Nat.blt off (Nat.pow 2 64) then
+                  .error .undefined
+                else
+                  match loadIndirectV2 mem leafTy ⟨aid, off⟩ with
+                  | .error k => .error k
+                  | .ok optVal => .ok (leafTy, optVal, locals, mem)
         | .ok (leafTy, subOff) =>
           match layoutOfTyV2 leafTy with
           | none => .error .unsupported
@@ -1566,7 +1687,9 @@ immediate tuple/range/array `.field`/`.constantIndex` projections, and `.deref`
 (optionally followed by sub-projections) on sized references and raw pointers.
 `isMove` additionally deinitializes unprojected locals (and memory slots for
 indirect stack moves). A `move` of a `.deref` place fails closed with
-`.unsupported`.
+`.unsupported`. Projections of an `.indirect` local resolve with
+`projectMemoryPlaceV2`, as those of a deref place do, so an `Option` payload
+downcast (`(x as Some).0`) reads the whole `Option` first.
 
 A `move` of a single-level `.field` of a tuple held directly in a local
 deinitializes only that field, leaving the local as a
@@ -1772,11 +1895,13 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
             | .error k => .error k
             | .ok (fty, fv) => .ok (fty, some fv, locals, mem)
           | .indirect mplace =>
-            match projectMemoryLayoutV2 baseTy projs with
+            -- As for a deref place, an `Option` payload downcast reads the
+            -- whole `Option` first (`projectMemoryPlaceV2`).
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with
             | .error k => .error k
-            | .ok (leafTy, subOff) =>
-              match loadIndirectV2 mem leafTy
-                  ⟨mplace.allocId, mplace.offset + subOff⟩ with
+            | .ok (leafTy, off) =>
+              match loadIndirectV2 mem leafTy ⟨mplace.allocId, off⟩ with
               | .error k => .error k
               | .ok optVal => .ok (leafTy, optVal, locals, mem)
           | .partialTuple fs =>
@@ -1793,7 +1918,14 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                 | _, _ => .error .unsupported
               | _ => .error .unsupported
     | .constantIndex _ _ _ :: _ | .downcast _ :: _ | .index _ :: _ =>
-      if isMove then
+      -- Only an immediate `Option` local may be moved out of through
+      -- `(x as Some).0`: the move deinitializes the whole local below, and an
+      -- in-memory local is refused rather than left holding a copy.
+      let allowDowncastMove :=
+        match baseTy, place.projection, slot with
+        | .option _, [.downcast 1, .field 0 _], .immediate _ => true
+        | _, _, _ => false
+      if isMove && !allowDowncastMove then
         .error .unsupported
       else
         match resolveIndexProjsV2 bodyLocals locals mem place.projection with
@@ -1805,13 +1937,19 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
           | .immediate (some v) =>
             match projectValFieldV2 baseTy v projs with
             | .error k => .error k
-            | .ok (fty, fv) => .ok (fty, some fv, locals, mem)
+            | .ok (fty, fv) =>
+              if isMove then
+                match setElem? locals place.localId (liveUninitSlot baseTy) with
+                | some locals1 => .ok (fty, some fv, locals1, mem)
+                | none => .error .unsupported
+              else
+                .ok (fty, some fv, locals, mem)
           | .indirect mplace =>
-            match projectMemoryLayoutV2 baseTy projs with
+            match projectMemoryPlaceV2 mem mplace.allocId mplace.offset baseTy
+                [] projs with
             | .error k => .error k
-            | .ok (leafTy, subOff) =>
-              match loadIndirectV2 mem leafTy
-                  ⟨mplace.allocId, mplace.offset + subOff⟩ with
+            | .ok (leafTy, off) =>
+              match loadIndirectV2 mem leafTy ⟨mplace.allocId, off⟩ with
               | .error k => .error k
               | .ok optVal => .ok (leafTy, optVal, locals, mem)
     | .unsupported :: _ => .error .unsupported
@@ -2085,7 +2223,24 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
           else
             match layoutOfTyV2 pt, projectMemoryLayoutV2 pt rest with
             | none, _ => .error .unsupported
-            | _, .error k => .error k
+            -- An `Option` payload downcast reads the discriminant in memory
+            -- (`projectMemoryPlaceV2`); any other failure is unchanged.
+            | some ptLay, .error k =>
+              match p.allocId with
+              | none => .error k
+              | some aid =>
+                match projectMemoryPlaceV2 mem aid p.offsetBytes.toNat pt [] rest with
+                | .error k' => .error k'
+                | .ok (leafTy, off) =>
+                  match findAllocation aid mem.allocations with
+                  | none => .error .undefined
+                  | some a =>
+                    if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
+                        !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
+                      .error .undefined
+                    else
+                      .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
+                        locals, mem)
             | some ptLay, .ok (leafTy, subOff) =>
               match p.allocId with
               | none => .error .unsupported
@@ -2107,7 +2262,13 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
     | .error k => .error k
     | .ok (localTy, mplace, locals1, mem1) =>
       match projectMemoryLayoutV2 localTy projs with
-      | .error k => .error k
+      | .error _ =>
+        match projectMemoryPlaceV2 mem1 mplace.allocId mplace.offset localTy []
+            projs with
+        | .error k => .error k
+        | .ok (leafTy, off) =>
+          .ok (leafTy, .mut, ⟨some mplace.allocId, UInt64.ofNat off, .isize⟩,
+            locals1, mem1)
       | .ok (leafTy, subOff) =>
         .ok (leafTy, .mut,
           ⟨some mplace.allocId, UInt64.ofNat (mplace.offset + subOff), .isize⟩,
@@ -2822,6 +2983,24 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
             .error .unsupported
           else
             .ok (.tuple vs, locals1, mem1)
+    -- A recursive struct's fields have the types of its one-step unfolding,
+    -- in which `Box<Self>` is the closed `Box<.recAdt id defn>`.
+    | .recAdt id defn =>
+      match unfoldRecV2 id defn with
+      | .struct_ _ fieldTys =>
+        if !MirTy.beq dstTy structTy then
+          .error .unsupported
+        else
+          match evalArgOperandsV2 bodyLocals locals mem fields with
+          | .error k => .error k
+          | .ok (typedVals, locals1, mem1) =>
+            let vs := argValues typedVals
+            if !typedArgsMatchV2 typedVals fieldTys ||
+                !checkValV2List vs fieldTys then
+              .error .unsupported
+            else
+              .ok (.tuple vs, locals1, mem1)
+      | _ => .error .unsupported
     | _ => .error .unsupported
   | .aggregateOrdering tagBits =>
     if !MirTy.beq dstTy .ordering then
@@ -2923,6 +3102,22 @@ noncomputable def updateValAtProjV2 :
           | some vs' => .ok (.tuple vs')
           | none => .error .unsupported
     | _, _ => .error .unsupported
+  | .recAdt id defn, .tuple vs, .field idx fTy :: rest, newVal =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx, getElem? vs idx with
+      | some elemTy, some oldElem =>
+        if !MirTy.beq elemTy fTy then
+          .error .unsupported
+        else
+          match updateValAtProjV2 elemTy oldElem rest newVal with
+          | .error k => .error k
+          | .ok elem' =>
+            match setElem? vs idx elem' with
+            | some vs' => .ok (.tuple vs')
+            | none => .error .unsupported
+      | _, _ => .error .unsupported
+    | _ => .error .unsupported
   | _, _, _, _ => .error .unsupported
 
 /-- Validate a non-deref `.field` / `.constantIndex` projection tail against
@@ -2945,6 +3140,15 @@ noncomputable def validatePlaceProjV2 :
       if MirTy.beq t fTy then validatePlaceProjV2 t rest
       else .error .unsupported
     | none => .error .unsupported
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some t =>
+        if MirTy.beq t fTy then validatePlaceProjV2 t rest
+        else .error .unsupported
+      | none => .error .unsupported
+    | _ => .error .unsupported
   | .rangeTo (.int .isize false), .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
     if MirTy.beq (.int .isize false) fTy then
@@ -3353,10 +3557,11 @@ mutual
     -- picks `Scalar`/`ScalarPair`: a `None` payload is uninit, so we do not
     -- claim the immediate-copy path. A `Vec` handle (pointer, capacity,
     -- length) has three scalars and is therefore `BackendRepr::Memory`.
-    -- Structs, whose field order and padding come from `rustc`'s layout, are
-    -- classified the same conservative way.
-    | .option _ | .vec _ | .struct_ _ _ | .slice _ | .str | .rangeTo _
-    | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
+    -- Structs (recursive or not), whose field order and padding come from
+    -- `rustc`'s layout, are classified the same conservative way. An inline
+    -- back edge has no layout.
+    | .option _ | .vec _ | .struct_ _ _ | .recAdt _ _ | .recSelf _ | .slice _
+    | .str | .rangeTo _ | .rangeFrom _ | .range _ | .unsupported => .memoryCopy
 
   noncomputable def copyReprOfTupleFieldsV2 :
       List MirTy → Nat × TupleCopyPayloadV2
@@ -3429,6 +3634,15 @@ noncomputable def normalizeImmProjPathV2 :
       if !MirTy.beq elemTy fTy then none
       else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)
     | none => none
+  | .recAdt id defn, .field idx fTy :: rest =>
+    match unfoldRecV2 id defn with
+    | .struct_ _ fs =>
+      match getElem? fs idx with
+      | some elemTy =>
+        if !MirTy.beq elemTy fTy then none
+        else (normalizeImmProjPathV2 elemTy rest).map (.field idx :: ·)
+      | none => none
+    | _ => none
   | .rangeTo (.int .isize false), .field 0 fTy :: rest
   | .rangeFrom (.int .isize false), .field 0 fTy :: rest =>
     if !MirTy.beq (.int .isize false) fTy then none
@@ -3506,6 +3720,18 @@ noncomputable def destAggregateSubSpanV2 (base : CopyPlaceSpanV2)
         else
           none
       | _ => none
+
+/-- Sub-destination span for the `Some` payload of an `AggregateOption` written
+into `base`. -/
+noncomputable def destOptionSomeSpanV2 (base : CopyPlaceSpanV2)
+    (elemTy : MirTy) : Option CopyPlaceSpanV2 :=
+  match base with
+  | .immPath lid steps => some (.immPath lid (steps ++ [.field 0]))
+  | .memRange aid baseOff _ =>
+    match optionSomeOffsetV2 elemTy, layoutOfTyV2 elemTy with
+    | some someOff, some lay =>
+      some (.memRange aid (baseOff + someOff) lay.size)
+    | _, _ => none
 
 /-- Compute the `CopyPlaceSpanV2` of a source `Place` against pre-rvalue
 `locals` and `mem`. -/
@@ -3727,6 +3953,14 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
       | .struct_ _ fieldTys, some baseSpan =>
         checkAggregateCopyHazardLoopV2 bodyLocals locals mem baseSpan dstTy
           false 0 [] fieldTys fields
+      -- A recursive struct's fields have the types of its one-step unfolding,
+      -- which `evalRvalueV2` checks the operands against.
+      | .recAdt id defn, some baseSpan =>
+        match unfoldRecV2 id defn with
+        | .struct_ _ fieldTys =>
+          checkAggregateCopyHazardLoopV2 bodyLocals locals mem baseSpan dstTy
+            false 0 [] fieldTys fields
+        | _ => .error .unsupported
       | _, _ => .error .unsupported
   | .aggregateArray elemTy elems =>
     match copyReprOfTyV2 dstTy with
@@ -3772,9 +4006,31 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
         checkAggregateCopyHazardLoopV2 bodyLocals locals mem baseSpan dstTy
           false 0 [] [elemTy, elemTy] [startOp, endOp]
       | none => .error .unsupported
-  -- A single payload field: no earlier field write can clobber it.
-  | .aggregateOption _ elemTy _ =>
-    if isMemoryCopyReprTyV2 elemTy then .error .unsupported else .ok ()
+  -- `None` and constant payloads perform no place-to-place copy; `Some(op)`
+  -- checks whether `op` overlaps the `Some` payload destination when `elemTy`
+  -- copies through memory (`write_aggregate` / `writeAggregate`).
+  | .aggregateOption _ _ none
+  | .aggregateOption _ _ (some (.constant _)) => .ok ()
+  | .aggregateOption _ elemTy (some (.copy src))
+  | .aggregateOption _ elemTy (some (.move src)) =>
+    if !isMemoryCopyReprTyV2 elemTy then
+      .ok ()
+    else
+      match destCopySpanV2 locals dest dstTy,
+          srcPlaceCopySpanV2 bodyLocals locals mem src with
+      | some baseSpan, some opSpan =>
+        match destOptionSomeSpanV2 baseSpan elemTy with
+        | some someSpan =>
+          if copySpansOverlapV2 someSpan opSpan then
+            .error .undefined
+          else
+            .ok ()
+        | none =>
+          if copySpansOverlapV2 baseSpan opSpan then
+            .error .unsupported
+          else
+            .ok ()
+      | _, _ => .error .unsupported
 
 /-- Evaluate one `StatementKind` in Profile v2.
 
@@ -3929,9 +4185,10 @@ signature, and any mismatch is `.unsupported`.
 
 - `.sliceLen`: `<[T]>::len(&self)` is `ptr::metadata(self)`
   (`library/core/src/slice/mod.rs:116-118`, `rust-lang/rust`
-  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Lean also re-validates the
-  `&[uN]` argument, which is conservative: a reference passed to a function
-  is considered live.
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), so it reads no element and is
+  admitted for every slice element type `refValidInMem` admits. Lean also
+  re-validates the `&[T]` argument, which is conservative: a reference passed
+  to a function is considered live.
 - `.sliceGetUncheckedRangeTo`/`RangeFrom`/`Range`: see
   `sliceGetUncheckedCheck`. The input integer-slice reference is
   validated at its own mutability `inMut`. Capture produces these only for
@@ -3976,11 +4233,11 @@ so no call unwinds (see `UnwindAction`). -/
 noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) : Except FaultKind Val :=
   match op, args with
-  | .sliceLen, [(.ref reqMut (.slice (.int w s)), .slicePtr p len)] =>
+  | .sliceLen, [(.ref reqMut (.slice elem), .slicePtr p len)] =>
     if !MirTy.beq dstTy (.int .isize false) then
       .error .unsupported
     else
-      match refValidInMem m reqMut (.slice (.int w s)) (.slicePtr p len) with
+      match refValidInMem m reqMut (.slice elem) (.slicePtr p len) with
       | .error k => .error k
       | .ok () =>
         .ok (.scalar ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
@@ -4401,7 +4658,7 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
             .fault .unsupported
           else if !refsStayInCallerMem callerMem retTy retVal ||
               !refsValidInMem mem retTy retVal ||
-              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then
+              !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) then
             .fault .undefined
           else
             .done (.returned
@@ -4641,8 +4898,9 @@ destinations and `Assert` conditions, and supported local types) and the
 reference/raw-pointer separation, `.fakeAddressOf` discipline, and
 `&&int`-free signatures of `Trusted.MirSemantics.BodyStaticAdmittedV2`
 (`bodyMixesRefsAndRawPtrsV2`, `bodyFakeAddressOfValidV2`,
-`bodyHasNestedRefSignatureV2`), so every frame on the stack satisfies the same
-static invariants as an entry body.
+`bodyHasNestedRefSignatureV2`), and well-formed self-recursive struct types
+(`recTyWfV2`), so every frame on the stack satisfies the same static
+invariants as an entry body.
 
 The callee must also be safe (`isUnsafe = false`). An `unsafe` callee may
 assume a caller-supplied safety precondition (`Specs.safety`, see
@@ -4660,7 +4918,8 @@ noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
     callee.locals.all isSupportedV2LocalTy &&
     !bodyMixesRefsAndRawPtrsV2 callee &&
     bodyFakeAddressOfValidV2 callee &&
-    !bodyHasNestedRefSignatureV2 callee
+    !bodyHasNestedRefSignatureV2 callee &&
+    callee.locals.all (recTyWfV2 none)
 
 /-- Lift a single-frame `StepResult` onto an ambient `callers` tail stack.
 When `callers = []`, return `res` directly so single-frame steps reduce
@@ -4775,7 +5034,7 @@ noncomputable def evalCallV2 (p : Program) (body : Body) (frame : FrameState)
                     .fault .unsupported
                   else if !refsValidInMemList mem1 paramTys argVals ||
                       !spansPairwiseDisjoint
-                        (refAccessSpansList paramTys argVals) then
+                        (valueAccessSpansList mem1 paramTys argVals) then
                     .fault .undefined
                   else
                     let calleeFrame : FrameState := {
@@ -4860,7 +5119,7 @@ noncomputable def evalReturnToCallerV2 (p : Program) (body : Body)
         | .error k => .fault k
         | .ok mem1 =>
           if !refsValidInMem mem1 retTy retVal ||
-              !spansPairwiseDisjoint (refAccessSpans retTy retVal) then
+              !spansPairwiseDisjoint (valueAccessSpans mem1 retTy retVal) then
             .fault .undefined
           else
             match frame.retDst?, frame.retTarget? with

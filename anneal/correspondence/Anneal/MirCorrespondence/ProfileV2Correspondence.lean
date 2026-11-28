@@ -1263,27 +1263,48 @@ theorem refIsSupportedPointeeTyV2_implies_corresponded
     inCorrespondedPointeeTyV2 pt = true :=
   refIsSupportedPointeeTyV2_sound_aux pt h
 
+/-- On the corresponded data types, the trusted check admits a reference
+exactly when it admits a raw pointer to the same pointee: such a pointee is
+owned data (`isOwnedDataTyV2`) exactly when it is data
+(`isSupportedV2DataTy`), which the pointee check already covers. -/
+private theorem isSupportedV2LocalTy_ref_eq_rawPtr_dataView
+    (m : Trusted.MirAst.Mutability) {pt : MirTy}
+    (hd : CorrespondedDataTyV2View pt) :
+    isSupportedV2LocalTy (.ref m pt) = isSupportedV2LocalTy (.rawPtr m pt) := by
+  cases hd with
+  | bool | int _ _ | char | ordering | unit | never => rfl
+  | enum _ | array _ _ _ =>
+    dsimp only [isSupportedV2LocalTy, isOwnedDataTyV2, isSupportedV2PointeeTy]
+    rw [Bool.or_assoc, Bool.or_self]
+
 private theorem isSupportedV2LocalTy_ptr_dataView
     (m : Trusted.MirAst.Mutability) {pt : MirTy}
     (hd : CorrespondedDataTyV2View pt) :
     refIsSupportedLocalTyV2 (.ref m pt) = isSupportedV2LocalTy (.ref m pt) ∧
     refIsSupportedLocalTyV2 (.rawPtr m pt) =
       isSupportedV2LocalTy (.rawPtr m pt) := by
-  have h_pt := refIsSupportedDataTyV2_eq_dataView hd
-  cases hd with
-  | enum _ =>
-    dsimp only [refIsSupportedLocalTyV2, refIsSupportedPointeeTyV2,
-      refIsSupportedDataTyV2, isSupportedV2LocalTy, isSupportedV2PointeeTy,
-      isSizedNoRefV2Ty, isSupportedV2DataTy, isOverflowPairTy,
-      isSupportedScalarOrUnitTy] at h_pt
-    dsimp only [refIsSupportedLocalTyV2, refIsSupportedPointeeTyV2,
-      refIsSupportedDataTyV2, isSupportedV2LocalTy, isSupportedV2PointeeTy,
-      isSizedNoRefV2Ty, isSupportedV2DataTy, isOverflowPairTy,
-      isSupportedScalarOrUnitTy]
-    rw [Bool.not_false, Bool.true_and] at h_pt
-    rw [Bool.not_false, Bool.true_and, Bool.or_self]
-    exact ⟨h_pt, h_pt⟩
-  | _ => exact ⟨h_pt, h_pt⟩
+  have h_raw : refIsSupportedLocalTyV2 (.rawPtr m pt) =
+      isSupportedV2LocalTy (.rawPtr m pt) := by
+    have h_pt := refIsSupportedDataTyV2_eq_dataView hd
+    cases hd with
+    | enum _ =>
+      dsimp only [refIsSupportedLocalTyV2, refIsSupportedPointeeTyV2,
+        refIsSupportedDataTyV2, isSupportedV2LocalTy, isSupportedV2PointeeTy,
+        isSizedNoRefV2Ty, isSupportedV2DataTy, isOverflowPairTy,
+        isSupportedScalarOrUnitTy] at h_pt
+      dsimp only [refIsSupportedLocalTyV2, refIsSupportedPointeeTyV2,
+        refIsSupportedDataTyV2, isSupportedV2LocalTy, isSupportedV2PointeeTy,
+        isSizedNoRefV2Ty, isSupportedV2DataTy, isOverflowPairTy,
+        isSupportedScalarOrUnitTy]
+      rw [Bool.not_false, Bool.true_and] at h_pt
+      rw [Bool.not_false, Bool.true_and, Bool.or_self]
+      exact h_pt
+    | _ => exact h_pt
+  have h_ref : refIsSupportedLocalTyV2 (.ref m pt) =
+      refIsSupportedLocalTyV2 (.rawPtr m pt) := by
+    cases hd <;> rfl
+  exact ⟨h_ref.trans (h_raw.trans
+    (isSupportedV2LocalTy_ref_eq_rawPtr_dataView m hd).symm), h_raw⟩
 
 mutual
   private theorem isSupportedV2LocalTy_eq_tyView :
@@ -1999,6 +2020,7 @@ private theorem isSupportedV2DataTy_of_ref_dataView
     (hd : CorrespondedDataTyV2View pt)
     (h : isSupportedV2LocalTy (.ref reqMut pt) = true) :
     isSupportedV2DataTy pt = true := by
+  rw [isSupportedV2LocalTy_ref_eq_rawPtr_dataView reqMut hd] at h
   cases hd with
   | enum _ =>
     dsimp only [isSupportedV2LocalTy, isSupportedV2PointeeTy,

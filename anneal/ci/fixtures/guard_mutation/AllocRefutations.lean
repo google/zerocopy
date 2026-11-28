@@ -17,7 +17,7 @@ import AllocSanity
 # Profile v2 Heap-Allocation Refutations
 
 Negative refutations for the `Vec`/`Box` guards of Profile v2:
-- `Trusted/MirSemantics/AllocContracts.lean`: the `isSupportedPointeeTy` gate
+- `Trusted/MirSemantics/AllocContracts.lean`: the `isOwnedDataTyV2` gate
   of `vecValidInMem` and `boxValidInMem`, the capacity-overflow panics of
   `vecGrowCap` and `evalVecWithCapacity`, the `evalVecIndex` bounds-check
   panic, and `retireHeapBuffer`, which kills the provenance of a reallocated
@@ -48,18 +48,40 @@ theorem refute_alloc_vec_valid_unsupported_elem :
       .error .unsupported :=
   rfl
 
+/-- Guard `alloc_vec_valid_zst_cap_high_bit`: `vecValidInMem` enforces
+`cap < 2^63` (`RawVecInner.cap : UsizeNoHighBit`) even for ZST elements
+(`Vec<()>`), rejecting `cap = 2^63` while accepting `cap = 2^63 - 1` and
+`cap = 0, len = 2^63`. -/
+theorem refute_alloc_vec_valid_zst_cap_high_bit :
+    vecValidInMem MemoryState.empty false
+        ⟨.unit, acDangling, UInt64.ofNat (Nat.pow 2 63), 0⟩ =
+      .error .undefined ∧
+    vecValidInMem MemoryState.empty false
+        ⟨.unit, acDangling, UInt64.ofNat (Nat.pow 2 63 - 1), 0⟩ = .ok () ∧
+    vecValidInMem MemoryState.empty false
+        ⟨.unit, acDangling, 0, UInt64.ofNat (Nat.pow 2 63)⟩ = .ok () :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `alloc_ensure_vec_cap_zst_unbounded`: for ZST elements (`lay.size =
+0`), `ensureVecCapacity` allows `minCap < 2^64` without mutating `self.cap`
+(matching `RawVecInner::capacity(0) = usize::MAX`) and faults `.unsupported`
+at `2^64`. -/
+theorem refute_alloc_ensure_vec_cap_zst_unbounded :
+    ensureVecCapacity MemoryState.empty ⟨0, 0⟩
+        ⟨.unit, acDangling, 0, UInt64.ofNat (Nat.pow 2 63)⟩
+        (Nat.pow 2 63 + 1) =
+      .ok (MemoryState.empty,
+        ⟨.unit, acDangling, 0, UInt64.ofNat (Nat.pow 2 63)⟩) ∧
+    ensureVecCapacity MemoryState.empty ⟨0, 0⟩
+        ⟨.unit, acDangling, 0, UInt64.ofNat (Nat.pow 2 64 - 1)⟩
+        (Nat.pow 2 64) = .error .unsupported :=
+  ⟨rfl, rfl⟩
+
 /-- Guard `alloc_box_valid_unsupported_slice_elem`: `boxValidInMem` refuses
 an empty `Box<[(u8, bool)]>` with `.unsupported`. -/
 theorem refute_alloc_box_valid_unsupported_slice_elem :
     boxValidInMem MemoryState.empty false
         ⟨.slice acPairTy, acDangling, some 0⟩ = .error .unsupported :=
-  rfl
-
-/-- Guard `alloc_vec_grow_cap_u64_bound`: growing a zero-sized-element buffer
-to `minCap = 2^64` overflows `usize`, so `vecGrowCap` fails (a
-capacity-overflow panic) instead of granting `minCap`. -/
-theorem refute_alloc_vec_grow_cap_u64_bound :
-    vecGrowCap 0 0 (Nat.pow 2 64) = none :=
   rfl
 
 /-- Guard `alloc_vec_grow_cap_doubled_overflow`: from capacity `2^62 + 1`,

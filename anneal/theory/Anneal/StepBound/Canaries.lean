@@ -2177,9 +2177,7 @@ theorem canary_v2_slice_scan_1byte_tight_bound :
       rw [refsValidInMem_of_refValid hRef1]
       rfl
     · unfold querySlice1 bodyV2SliceScan
-      dsimp only [List.drop, List.take, sliceU8Ty, refAccessSpansList]
-      rw [list_append_nil]
-      exact spansDisjoint_single
+      rfl
   have hPos := canary_v2_slice_scan_linear_bound querySlice1 (some 1) 0 1
     rfl hValid
   have hInitExp :=
@@ -2336,9 +2334,7 @@ theorem canary_v2_wrong_post_refutes_step_bound :
   have hValid : ValidEntryArgsV2 bodyV2SliceScan querySlice0 := by
     refine ⟨rfl, rfl, rfl, ?_⟩
     unfold querySlice0 bodyV2SliceScan
-    dsimp only [List.drop, List.take, sliceU8Ty, refAccessSpansList]
-    rw [list_append_nil]
-    exact spansDisjoint_single
+    rfl
   have hInitExp :=
     initStateV2_ok_of_admitted (p := progV2SliceScan) (q := querySlice0)
       (body := bodyV2SliceScan) rfl bodyV2SliceScan_admitted hValid

@@ -8,14 +8,19 @@
 
 //! End-to-end Profile v2 `cargo anneal verify` + `inspect` on real `zerocopy`.
 
-use std::{ffi::OsStr, fs, path::Path, process::Command};
+use std::{ffi::OsStr, fs, path::Path, process::Command, time::Duration};
 
+use anneal_testkit::WorkspaceBuilder;
 use serde_json::{Value, json};
 
 use crate::helpers::{
-    expect_verified, new_workspace, run_verify_inv, verify_invocation, workspace_tools,
-    write_json_file,
+    expect_verified, run_verify_inv, verify_invocation, workspace_tools, write_json_file,
 };
+
+/// Verifying the real `zerocopy` proof checks the full Profile v2 semantics,
+/// which takes minutes on a loaded host and has grown with them, so this test
+/// gets more than the suite's default per-process timeout.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(600);
 
 const ZEROCOPY_PROFILE_V2_SPEC: &str = include_str!("../fixtures/profile_v2_zerocopy/Spec.lean");
 const ZEROCOPY_PROFILE_V2_PROOF: &str = include_str!("../fixtures/profile_v2_zerocopy/Proof.lean");
@@ -44,7 +49,10 @@ const ZEROCOPY_SOURCE_FILES: &[&str] = &[
 
 #[test]
 fn real_profile_v2_zerocopy_receipt_and_artifacts_pass_strict_inspect_e2e() {
-    let staged = new_workspace("anneal-inspect-v2-e2e-").stage().unwrap();
+    let staged = WorkspaceBuilder::new("anneal-inspect-v2-e2e-", VERIFY_TIMEOUT)
+        .expect("create workspace builder")
+        .stage()
+        .unwrap();
     let work = staged.work_dir();
     let lean_dir = work.join("lean");
     let art_dir = work.join("artifacts");

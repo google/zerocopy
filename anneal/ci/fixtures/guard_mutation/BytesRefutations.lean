@@ -278,4 +278,550 @@ theorem refute_bytes_utf8_continuation_lo :
     validUtf8Bytes [0xC2, 0x80] = true :=
   ⟨rfl, rfl⟩
 
+/-- Memory whose allocation 1 is one 8-byte `Box<bool>` element pointing into
+allocation 2, which does not exist. -/
+def danglingInnerBoxMem : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 3
+    mutability := .mut
+    bytes := List.replicate 8 (.init 0 (some 2))
+    live := true
+  }]
+  nextAllocId := 3
+}
+
+/-- Memory whose allocation 1 holds an 8-byte struct whose only field is a
+`Box<bool>` with a null, provenance-free pointer. -/
+def nullBoxFieldMem : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 3
+    mutability := .shared
+    bytes := List.replicate 8 (.init 0 none)
+    live := true
+  }]
+  nextAllocId := 2
+}
+
+/-- Guard `bytes_owned_vec_elems_validated`: validating a `Vec<Box<bool>>`
+checks the buffer of every element box, so a dangling element box faults. -/
+theorem refute_bytes_owned_vec_elems_validated :
+    (match ownedValidInMem danglingInnerBoxMem true (.vec (.box .bool))
+        (.vec ⟨some 1, 0, .isize⟩ 1 1) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_owned_struct_fields_validated`: validating a struct checks
+the buffer of a `Box` field. -/
+theorem refute_bytes_owned_struct_fields_validated :
+    (match ownedValidInMem emptyMemory true
+        (.struct_ ⟨7, 8, 3, [0]⟩ [.box .bool])
+        (.tuple [.boxPtr ⟨none, 0, .isize⟩ none]) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_owned_option_some_validated`: validating `Some(box)` checks
+the box's buffer. -/
+theorem refute_bytes_owned_option_some_validated :
+    (match ownedValidInMem emptyMemory true (.option (.box .bool))
+        (.optionVal (some (.boxPtr ⟨none, 0, .isize⟩ none))) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_ref_pointee_owned_validated`: a reference to a struct with a
+`Box` field is valid only if the box's buffer is. -/
+theorem refute_bytes_ref_pointee_owned_validated :
+    (match refValidInMem nullBoxFieldMem .shared
+        (.struct_ ⟨7, 8, 3, [0]⟩ [.box .bool]) (.ptr ⟨some 1, 0, .isize⟩) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_slice_owned_elems_validated`: a slice reference whose elements
+are boxes is valid only if every element box's buffer is. -/
+theorem refute_bytes_slice_owned_elems_validated :
+    (match refValidInMem danglingInnerBoxMem .shared (.slice (.box .bool))
+        (.slicePtr ⟨some 1, 0, .isize⟩ 1) with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_option_box_null_some_refused`: `Some` of a null box would
+encode like `None`, so it is refused. -/
+theorem refute_bytes_option_box_null_some_refused :
+    (match encodeValV2 profileV2TargetEndian (.option (.box .bool))
+        (.optionVal (some (.boxPtr ⟨none, 0, .isize⟩ none))) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_option_box_null_decode_refused`: zero pointer bytes with mixed
+provenance (one byte carries allocation `1`) decode to a null box, the `None`
+niche, so `Option<Box<i8>>` decoding refuses them as invalid instead of
+returning `Some` of a value `encodeValV2` cannot re-encode. -/
+theorem refute_bytes_option_box_null_decode_refused :
+    (match decodeValV2 profileV2TargetEndian (.option (.box (.int .i8 false)))
+        (.init 0 (some 1) :: List.replicate 7 (.init 0 none)) with
+     | .ok none => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_option_vec_niche_cap_refused`: encoding a `Vec` (or
+`Option<Vec<T>>::Some`) whose capacity is `>= 2^63` (`isizeMaxBytes`) is
+refused with `.unsupported`. -/
+theorem refute_bytes_option_vec_niche_cap_refused :
+    (match encodeValV2 profileV2TargetEndian (.option (.vec .bool))
+        (.optionVal (some (.vec ⟨some 1, 0, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63)) 0))) with
+     | .error .unsupported => True
+     | _ => False) ∧
+    (match encodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (.optionVal (some (.vec ⟨none, 1, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63 + 1)) 0))) with
+     | .error .unsupported => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- A padded struct `{ a: u8, b: u16 }` (`b` at offset 2, so byte 1 is
+padding). -/
+def paddedElemTy : MirTy :=
+  .struct_ ⟨5, 4, 1, [0, 2]⟩ [.int .i8 false, .int .i16 false]
+
+/-- Memory whose allocation 1 is a one-element heap buffer of `bytes`. -/
+def heapBufMem (bytes : List AllocByte) : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 1
+    mutability := .mut
+    bytes := bytes
+    live := true
+  }]
+  nextAllocId := 2
+}
+
+/-- Guard `bytes_heap_buf_elems_decoded`: a heap buffer of a padded struct
+whose field `b` is partly uninitialized is not valid. -/
+theorem refute_bytes_heap_buf_elems_decoded :
+    (match heapBufValidInMem
+        (heapBufMem [.init 1 none, .uninit, .uninit, .init 0 none]) false
+        paddedElemTy ⟨some 1, 0, .isize⟩ 1 1 with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: a heap buffer of a padded struct whose only
+uninitialized byte is padding is valid. -/
+theorem canary_bytes_heap_buf_padding_uninit :
+    heapBufValidInMem
+        (heapBufMem [.init 1 none, .uninit, .init 2 none, .init 0 none]) false
+        paddedElemTy ⟨some 1, 0, .isize⟩ 1 1 = .ok () :=
+  rfl
+
+/-! ### Inline `.recSelf` fails closed -/
+
+/-- Guard `bytes_v2_rec_self_decode`: decoding at an inline `.recSelf` faults
+with `.unsupported`. -/
+theorem refute_bytes_v2_rec_self_decode :
+    decodeValV2 profileV2TargetEndian (.recSelf 7)
+        [.init 0 none, .init 0 none, .init 0 none, .init 0 none,
+          .init 0 none, .init 0 none, .init 0 none, .init 0 none] =
+      .error .unsupported :=
+  rfl
+
+/-- Canary: encoding at an inline `.recSelf` faults with `.unsupported`
+(`checkValV2` accepts no value at `.recSelf`). -/
+theorem positive_bytes_v2_rec_self_encode_faults :
+    encodeValV2 profileV2TargetEndian (.recSelf 7) .unit =
+      .error .unsupported :=
+  rfl
+
+/-! ### Heap validity of self-recursive structs (`recOwnedValidV2`) -/
+
+/-- A padding-free stand-in for `MemoryId`, a `struct Node` with fields
+`tag: u64`, `id: u64`, and `parent: Option<Box<Node>>` (layout id `7`, fields
+at `[16, 0, 8]`). -/
+noncomputable def bRecDefn : MirTy :=
+  .struct_ ⟨7, 24, 3, [16, 0, 8]⟩
+    [.int .i64 false, .int .i64 false, .option (.box (.recSelf 7))]
+
+/-- The closed recursive type of `bRecDefn`. -/
+noncomputable def bRecTy : MirTy := .recAdt 7 bRecDefn
+
+/-- A `u64` scalar value. -/
+noncomputable def bU64 (n : Nat) : Val :=
+  .scalar ⟨.i64, false, BitVec.ofNat 128 n⟩
+
+/-- A node value whose parent is the buffer `parent`, if any. -/
+noncomputable def bRecNode (id : Nat) : Option AllocId → Val
+  | none => .tuple [bU64 1, bU64 id, .optionVal none]
+  | some a =>
+    .tuple [bU64 1, bU64 id,
+      .optionVal (some (.boxPtr ⟨some a, 0, .isize⟩ none))]
+
+/-- The heap allocation `aid` holding the node `v`. -/
+noncomputable def bRecAlloc (aid : AllocId) (v : Val) : Allocation := {
+  allocId := aid
+  alignLog2 := 3
+  mutability := .mut
+  bytes :=
+    match encodeValV2 profileV2TargetEndian bRecDefn v with
+    | .ok bs => bs
+    | .error _ => []
+}
+
+/-- Buffer 1 is a root node; buffer 2's parent is buffer 1. -/
+noncomputable def bRecChainMem : MemoryState := {
+  allocations :=
+    [bRecAlloc 1 (bRecNode 5 none), bRecAlloc 2 (bRecNode 6 (some 1))]
+  nextAllocId := 3
+}
+
+/-- Buffer 1's parent is buffer 1, a cycle that safe Rust cannot build. -/
+noncomputable def bRecLoopMem : MemoryState := {
+  allocations := [bRecAlloc 1 (bRecNode 5 (some 1))]
+  nextAllocId := 2
+}
+
+/-- Guard `bytes_v2_rec_owned_valid`: owned-data validity hands a recursive
+struct to `recOwnedValidV2`, so a reference to a node on a cyclic parent chain
+is invalid. -/
+theorem refute_bytes_v2_rec_owned_valid :
+    refValidInMem bRecLoopMem .shared bRecTy (.ptr ⟨some 1, 0, .isize⟩) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_rec_walk_revisit`: entering a buffer twice is
+`.undefined` (the walk does not merely run out of fuel). -/
+theorem refute_bytes_v2_rec_walk_revisit :
+    recOwnedValidV2 bRecLoopMem false bRecTy (bRecNode 7 (some 1)) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_rec_walk_fuel`: running out of heap fuel fails closed. -/
+theorem refute_bytes_v2_rec_walk_fuel :
+    recOwnedValidAtV2 bRecChainMem false 1 [] bRecTy (bRecNode 7 (some 2)) =
+      .error .unsupported :=
+  rfl
+
+/-- A recursive type whose back edge names `8`, not its binder `7`. -/
+noncomputable def bRecUnboundTy : MirTy :=
+  .recAdt 7 (.struct_ ⟨7, 16, 3, [0, 8]⟩
+    [.int .i64 false, .option (.box (.recSelf 8))])
+
+/-- Buffer 1 is a valid 16-byte node with no parent. -/
+noncomputable def bRecUnboundMem : MemoryState := {
+  allocations := [{
+    allocId := 1
+    alignLog2 := 3
+    mutability := .mut
+    bytes :=
+      match encodeValV2 profileV2TargetEndian
+          (.struct_ ⟨7, 16, 3, [0, 8]⟩
+            [.int .i64 false, .option (.box (.recSelf 7))])
+          (.tuple [bU64 5, .optionVal none]) with
+      | .ok bs => bs
+      | .error _ => []
+  }]
+  nextAllocId := 2
+}
+
+/-- Canary: a back edge that does not name the innermost binder is not
+resolved, so the walk fails closed. -/
+theorem positive_bytes_v2_rec_unbound_back_edge_faults :
+    recOwnedValidV2 bRecUnboundMem false bRecUnboundTy
+        (.tuple [bU64 6,
+          .optionVal (some (.boxPtr ⟨some 1, 0, .isize⟩ none))]) =
+      .error .unsupported :=
+  rfl
+
+/-- Guard `bytes_v2_rec_walk_inline_self`: an inline `.recSelf` is never
+validated as data. -/
+theorem refute_bytes_v2_rec_walk_inline_self :
+    recOwnedValidV2 emptyMemory false (.recSelf 7) (bU64 0) =
+      .error .unsupported :=
+  rfl
+
+/-- Anti-overreach canary: a node with a two-buffer parent chain is valid,
+directly, as owned data, and behind a reference; two handles owning one
+buffer are not. -/
+theorem positive_bytes_v2_rec_chain_valid :
+    recOwnedValidV2 bRecChainMem false bRecTy (bRecNode 7 (some 2)) = .ok () ∧
+    ownedValidInMem bRecChainMem false bRecTy (bRecNode 7 (some 2)) = .ok () ∧
+    refValidInMem bRecChainMem .shared bRecTy (.ptr ⟨some 2, 0, .isize⟩) =
+      .ok () ∧
+    recOwnedValidV2 bRecChainMem false
+        (.struct_ ⟨9, 16, 3, [0, 8]⟩ [.box bRecTy, .box bRecTy])
+        (.tuple [.boxPtr ⟨some 1, 0, .isize⟩ none,
+          .boxPtr ⟨some 2, 0, .isize⟩ none]) = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `struct Tree { kids: Vec<Box<Tree>> }` (layout id `11`), whose back edge
+sits under two handles. -/
+noncomputable def bTreeDefn : MirTy :=
+  .struct_ ⟨11, 24, 3, [0]⟩ [.vec (.box (.recSelf 11))]
+
+/-- The closed recursive type of `bTreeDefn`. -/
+noncomputable def bTreeTy : MirTy := .recAdt 11 bTreeDefn
+
+/-- A tree whose children vector has buffer `p` and length `n`. -/
+noncomputable def bTreeNode (p : PtrVal) (n : UInt64) : Val :=
+  .tuple [.vec p n n]
+
+/-- A tree whose children vector is the one-element buffer 1. -/
+noncomputable def bTreeRoot : Val := bTreeNode ⟨some 1, 0, .isize⟩ 1
+
+/-- The heap allocation `aid` holding the value `v` of type `ty`. -/
+noncomputable def bTyAlloc (aid : AllocId) (ty : MirTy) (v : Val) :
+    Allocation := {
+  allocId := aid
+  alignLog2 := 3
+  mutability := .mut
+  bytes :=
+    match encodeValV2 profileV2TargetEndian ty v with
+    | .ok bs => bs
+    | .error _ => []
+}
+
+/-- Buffer 1 is a one-element children vector whose `Box` owns buffer 2, a
+leaf. -/
+noncomputable def bTreeMem : MemoryState := {
+  allocations := [
+    bTyAlloc 1 (.box bTreeTy) (.boxPtr ⟨some 2, 0, .isize⟩ none),
+    bTyAlloc 2 bTreeDefn (bTreeNode ⟨none, 8, .isize⟩ 0)]
+  nextAllocId := 3
+}
+
+/-- As `bTreeMem`, but buffer 2's children vector is buffer 1 again. -/
+noncomputable def bTreeLoopMem : MemoryState := {
+  allocations := [
+    bTyAlloc 1 (.box bTreeTy) (.boxPtr ⟨some 2, 0, .isize⟩ none),
+    bTyAlloc 2 bTreeDefn bTreeRoot]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_v2_rec_resolve_nested`: a back edge under two handles
+resolves to its binder, so the admitted (`recTyWfV2`) tree type has valid
+non-empty values; a tree that owns itself is still invalid. -/
+theorem refute_bytes_v2_rec_resolve_nested :
+    recTyWfV2 none bTreeTy = true ∧
+    recOwnedValidV2 bTreeMem false bTreeTy bTreeRoot = .ok () ∧
+    refsValidInMem bTreeMem bTreeTy bTreeRoot = true ∧
+    recOwnedValidV2 bTreeLoopMem false bTreeTy bTreeRoot =
+      .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Buffer 2's parent is buffer 99, which does not exist. -/
+noncomputable def bRecDanglingMem : MemoryState := {
+  allocations := [bRecAlloc 2 (bRecNode 6 (some 99))]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_v2_rec_refs_valid`: entry, retag, return, and call validity
+(`refsValidInMem`) checks the owned data of a by-value recursive struct,
+directly and as a struct field, so a cyclic or dangling parent chain is
+invalid. -/
+theorem refute_bytes_v2_rec_refs_valid :
+    refsValidInMem bRecLoopMem bRecTy (bRecNode 7 (some 1)) = false ∧
+    refsValidInMem bRecDanglingMem bRecTy (bRecNode 7 (some 2)) = false ∧
+    refsValidInMem bRecLoopMem (.struct_ ⟨9, 24, 3, [0]⟩ [bRecTy])
+        (.tuple [bRecNode 7 (some 1)]) = false :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Anti-overreach canary: a by-value node with a two-buffer parent chain
+passes `refsValidInMem`, directly and as a struct field. -/
+theorem positive_bytes_v2_rec_refs_valid_chain :
+    refsValidInMem bRecChainMem bRecTy (bRecNode 7 (some 2)) = true ∧
+    refsValidInMem bRecChainMem (.struct_ ⟨9, 24, 3, [0]⟩ [bRecTy])
+        (.tuple [bRecNode 7 (some 2)]) = true :=
+  ⟨rfl, rfl⟩
+
+/-! ### The `Vec` handle's word order (`encodeVecHandleV2`) -/
+
+/-- A `Vec<u8>` handle with distinct capacity, pointer, and length words. -/
+def bVecHandle : Val := .vec ⟨some 3, 5, .isize⟩ 7 6
+
+/-- Guards `bytes_vec_cap_offset`, `bytes_vec_ptr_offset`,
+`bytes_vec_len_offset`, and `bytes_vec_encode_order`: a `Vec` handle
+decodes to itself, its capacity is the word at offset 0 (`rustc`'s), and
+the model's `Option<Vec<T>>` `None` decodes to `None`. -/
+theorem refute_bytes_vec_word_order :
+    decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
+        (encodeVecHandleV2 profileV2TargetEndian ⟨some 3, 5, .isize⟩ 7 6) =
+      .ok (some bVecHandle) ∧
+    initBytes? ((encodeVecHandleV2 profileV2TargetEndian
+        ⟨some 3, 5, .isize⟩ 7 6).take 8) =
+      some (encodeUInt profileV2TargetEndian 8 7) ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec (.int .i8 false)))
+        (encodeVecNoneV2 profileV2TargetEndian) =
+      .ok (some (.optionVal none)) :=
+  ⟨rfl, rfl, rfl⟩
+
+/-! ### Zero-capacity / ZST handles, nested alias checks, and nested spans -/
+
+/-- Recursive struct `{ data: Vec<u8>, next: Option<Box<Self>> }` (id `13`). -/
+noncomputable def bZeroCapDefn : MirTy :=
+  .struct_ ⟨13, 32, 3, [0, 24]⟩
+    [.vec (.int .i8 false), .option (.box (.recSelf 13))]
+
+/-- Closed recursive type of `bZeroCapDefn`. -/
+noncomputable def bZeroCapTy : MirTy := .recAdt 13 bZeroCapDefn
+
+/-- Allocation 1 holds a leaf `bZeroCapDefn` whose zero-capacity `Vec<u8>`
+points into allocation 1 itself (`cap = 0, len = 0`). -/
+noncomputable def bZeroCapSharedMem : MemoryState := {
+  allocations := [
+    bTyAlloc 1 bZeroCapDefn
+      (.tuple [.vec ⟨some 1, 0, .isize⟩ 0 0, .optionVal none])
+  ]
+  nextAllocId := 2
+}
+
+/-- Guard `bytes_v2_rec_enter_owns_bytes`: two zero-capacity `Vec<u8>` handles
+inside a recursive value may share provenance with a live allocation because
+neither handle owns bytes (`cap * size = 0`). -/
+theorem refute_bytes_v2_rec_enter_owns_bytes :
+    ownedValidInMem bZeroCapSharedMem false bZeroCapTy
+      (.tuple [.vec ⟨some 1, 0, .isize⟩ 0 0,
+        .optionVal (some (.boxPtr ⟨some 1, 0, .isize⟩ none))]) = .ok () :=
+  rfl
+
+/-- Memory in which allocation 1 holds two `Vec<u8>` handles that both claim
+ownership of non-empty allocation 2 (`cap = 1, len = 1`). -/
+noncomputable def bDupInnerVecMem : MemoryState := {
+  allocations := [
+    { allocId := 1
+      alignLog2 := 3
+      mutability := .mut
+      bytes :=
+        encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1 ++
+          encodeVecHandleV2 profileV2TargetEndian ⟨some 2, 0, .isize⟩ 1 1
+      live := true },
+    { allocId := 2
+      alignLog2 := 0
+      mutability := .mut
+      bytes := [.init 9 none]
+      live := true }
+  ]
+  nextAllocId := 3
+}
+
+/-- Guard `bytes_v2_owned_nested_alias`: `ownedValidInMem` delegates all owned
+types to `recOwnedValidV2`, rejecting a `Vec<Vec<u8>>` whose two inner `Vec<u8>`
+elements own the same positive-capacity allocation. -/
+theorem refute_bytes_v2_owned_nested_alias :
+    ownedValidInMem bDupInnerVecMem true (.vec (.vec (.int .i8 false)))
+      (.vec ⟨some 1, 0, .isize⟩ 2 2) = .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_owned_array_alias`: `recOwnedWalkV2` walks `.array`
+elements threading visited allocations, rejecting duplicate buffer ownership and
+length mismatches. -/
+theorem refute_bytes_v2_owned_array_alias :
+    ownedValidInMem bDupInnerVecMem true (.array (.vec (.int .i8 false)) 2)
+      (.array [.vec ⟨some 2, 0, .isize⟩ 1 1,
+        .vec ⟨some 2, 0, .isize⟩ 1 1]) = .error .undefined ∧
+    ownedValidInMem bDupInnerVecMem true (.array (.int .i8 false) 2)
+      (.array [.scalar ⟨.i8, false, 0⟩]) = .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_v2_slice_owned_alias`: `refValidInMem` threads visited
+allocations across slice elements, rejecting `&[Vec<u8>]` whose elements alias
+one buffer. -/
+theorem refute_bytes_v2_slice_owned_alias :
+    refValidInMem bDupInnerVecMem .shared (.slice (.vec (.int .i8 false)))
+      (.slicePtr ⟨some 1, 0, .isize⟩ 2) = .error .undefined :=
+  rfl
+
+/-- Guard `bytes_v2_rec_handle_spans`: `ownedHandleAccessSpans` unfolds
+`.recAdt` so top-level owned buffers of a recursive struct conflict with
+aliasing sibling handles. -/
+theorem refute_bytes_v2_rec_handle_spans :
+    spansPairwiseDisjoint
+      (refAccessSpans (.tuple [bRecTy, .box (.int .i8 false)])
+        (.tuple [bRecNode 7 (some 1), .boxPtr ⟨some 1, 0, .isize⟩ none])) =
+      false :=
+  rfl
+
+/-- Guard `bytes_v2_nested_owned_spans`: `valueAccessSpans` includes strictly
+nested heap buffers in `m` (depth >= 2) without duplicating depth-1 outer
+handles. -/
+theorem refute_bytes_v2_nested_owned_spans :
+    spansPairwiseDisjoint
+      (valueAccessSpans bRecChainMem (.tuple [bRecTy, .box bRecTy])
+        (.tuple [bRecNode 7 (some 2), .boxPtr ⟨some 1, 0, .isize⟩ none])) =
+      false ∧
+    spansPairwiseDisjoint
+      (valueAccessSpans bRecChainMem bRecTy (bRecNode 7 (some 2))) = true :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_vec_decode_high_bit_cap`: `decodeVecHandleV2` rejects a
+`Vec` capacity word `>= 2^63` (violating `RawVecInner.cap : UsizeNoHighBit`),
+so `decodeValV2` rejects `cap = 2^63` for both `Vec<()>` and `Option<Vec<()>>`
+and `cap = 2^63 + 1` for `Option<Vec<()>>`, while decoding `vecNoneNicheV2`
+(`u64::MAX`) as `Option<Vec<()>>::None` and `cap = 2^63 - 1` as `Some`. -/
+theorem refute_bytes_vec_decode_high_bit_cap :
+    decodeValV2 profileV2TargetEndian (.vec .unit)
+        (encodeVecHandleV2 profileV2TargetEndian ⟨none, 1, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63)) 0) = .ok none ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian ⟨none, 1, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63)) 0) = .ok none ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian ⟨none, 1, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63 + 1)) 0) = .ok none ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecNoneV2 profileV2TargetEndian) = .ok (some (.optionVal none)) ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec .unit))
+        (encodeVecHandleV2 profileV2TargetEndian ⟨none, 1, .isize⟩
+          (UInt64.ofNat (Nat.pow 2 63 - 1)) 0) =
+      .ok (some (.optionVal (some (.vec ⟨none, 1, .isize⟩
+        (UInt64.ofNat (Nat.pow 2 63 - 1)) 0)))) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Guard `bytes_option_vec_none_niche_u64_max`: `Option<Vec<T>>::None`
+encodes and decodes `rustc`'s actual `u64::MAX` (`0xff`×8) niche value
+(`vecNoneNicheV2`), matching `ir::VEC_NONE_NICHE`. -/
+theorem refute_bytes_option_vec_none_niche_u64_max :
+    encodeVecNoneV2 profileV2TargetEndian =
+      List.replicate 8 (.init 0xff none) ++ List.replicate 16 .uninit ∧
+    decodeValV2 profileV2TargetEndian (.option (.vec (.int .i8 false)))
+        (List.replicate 8 (.init 0xff none) ++ List.replicate 16 .uninit) =
+      .ok (some (.optionVal none)) :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `bytes_heap_buf_zst_len_unbounded`: for zero-sized elements
+(`lay.size = 0`), `heapBufValidInMem` does not bound `len <= cap`, so valid
+`Vec<()>` values with `cap = 0` and `len >= 2^63` (up to `u64::MAX`) remain
+admitted by `ValidEntryArgsV2`. -/
+theorem refute_bytes_heap_buf_zst_len_unbounded :
+    heapBufValidInMem MemoryState.empty true .unit
+        ⟨none, 1, .isize⟩ 0 (UInt64.ofNat (Nat.pow 2 63)) = .ok () ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ 0 (UInt64.ofNat (Nat.pow 2 63))) = .ok () ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ 0 (UInt64.ofNat (Nat.pow 2 64 - 1))) =
+      .ok () :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Guard `bytes_v2_owned_zst_vec_cap_high_bit`: `recOwnedWalkV2` enforces
+`cap < 2^63` even for zero-sized elements (`Vec<()>`), rejecting `cap = 2^63`
+and `cap = 2^63 + 1` while accepting `cap = 0` and `cap = 2^63 - 1`. -/
+theorem refute_bytes_v2_owned_zst_vec_cap_high_bit :
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ (UInt64.ofNat (Nat.pow 2 63)) 0) =
+      .error .undefined ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ (UInt64.ofNat (Nat.pow 2 63 + 1)) 0) =
+      .error .undefined ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ 0 0) = .ok () ∧
+    ownedValidInMem MemoryState.empty true (.vec .unit)
+        (.vec ⟨none, 1, .isize⟩ (UInt64.ofNat (Nat.pow 2 63 - 1)) 0) =
+      .ok () :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

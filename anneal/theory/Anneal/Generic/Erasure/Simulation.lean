@@ -148,7 +148,8 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
                 ⟨hChk, .inl rfl⟩⟩))
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
-      | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _ =>
+      | unsupported | option _ | range _ | box _ | vec _
+      | struct_ _ _ | recAdt _ _ | recSelf _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
   | none =>
       cases hM : eraseOpenTy
@@ -165,7 +166,8 @@ private theorem openLiveUninitSlot_slotRel (prog : OpenProgram)
               dsimp only [liveUninitSlot]; rw [ite_cond_false hZ]
       | bool | int _ _ | never | char | ordering | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _ | array _ _
-      | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _ =>
+      | unsupported | option _ | range _ | box _ | vec _
+      | struct_ _ _ | recAdt _ _ | recSelf _ =>
           exact .inr (.inl ⟨rfl, rfl⟩)
 
 private theorem localsRel_getElem? (prog : OpenProgram) (σ : List OpenMirTy) :
@@ -1679,6 +1681,11 @@ mutual
         dsimp only [MirTy.beq]
         rw [structLayout_beq_self l, mirTyList_beq_self fs]
         rfl
+    | .recAdt i d => by
+        dsimp only [MirTy.beq]
+        rw [nat_beq_self i, mirTy_beq_self d]
+        rfl
+    | .recSelf i => nat_beq_self i
 
   private theorem mirTyList_beq_self :
       ∀ fs : List MirTy, MirTy.beqList fs fs = true

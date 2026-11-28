@@ -95,11 +95,14 @@ structure BoxModel where
 noncomputable def VecModel.toVal (v : VecModel) : Val :=
   .vec v.ptr v.cap v.len
 
-/-- Decidable check that `v : VecModel` satisfies `Vec` invariants in `m`. -/
+/-- Decidable check that `v : VecModel` satisfies `Vec` invariants in `m`,
+including `RawVecInner.cap : UsizeNoHighBit` (`cap < 2^63`) even for ZSTs. -/
 noncomputable def vecValidInMem (m : MemoryState) (isMut : Bool)
     (v : VecModel) : Except FaultKind Unit :=
-  if !isSupportedPointeeTy v.elem then
+  if !isOwnedDataTyV2 v.elem then
     .error .unsupported
+  else if !Nat.blt v.cap.toNat isizeMaxBytes then
+    .error .undefined
   else
     ownedHeapBufValidInMem m isMut v.elem v.ptr v.cap v.len
 
@@ -108,12 +111,12 @@ noncomputable def boxValidInMem (m : MemoryState) (isMut : Bool)
     (b : BoxModel) : Except FaultKind Unit :=
   match b.pointee with
   | .slice elem =>
-    if !isSupportedPointeeTy elem then
+    if !isOwnedDataTyV2 elem then
       .error .unsupported
     else
       boxPointeeValidInMem m isMut b.pointee b.ptr b.len
   | pt =>
-    if !isSupportedPointeeTy pt then
+    if !isOwnedDataTyV2 pt then
       .error .unsupported
     else
       boxPointeeValidInMem m isMut pt b.ptr b.len
@@ -175,17 +178,18 @@ followed by `finish_grow`, whose first line is
 means the operation panics. `min_non_zero_cap` is 8 for 1-byte elements, 4
 for elements of at most 1024 bytes, and 1 otherwise (`:153-166`).
 
-For zero-sized elements the model returns `minCap` instead of panicking. The
-upstream `capacity()` of a ZST buffer is `usize::MAX` (`:617-620`), so
-`grow_amortized` is reached only when `minCap` exceeds `usize::MAX`, which the
-first check below rejects; the model's `cap` field for a ZST buffer is
-bookkeeping that no program can observe. -/
+Zero-sized elements never grow upstream: the `capacity()` of a ZST buffer is
+`usize::MAX` (`:617-620`), so `ensureVecCapacity` handles `elemSize == 0`
+directly up to `usize::MAX` without calling `vecGrowCap` or mutating
+`self.cap`. If `vecGrowCap` is called directly with `elemSize == 0`, it caps
+the result below `2^63` (`isize::MAX`) to respect `UsizeNoHighBit`'s valid
+`Cap` range. -/
 noncomputable def vecGrowCap (elemSize curCap minCap : Nat) : Option Nat :=
   let u64Bound := Nat.pow 2 64
   if !Nat.blt minCap u64Bound then
     none
   else if Nat.beq elemSize 0 then
-    some minCap
+    if Nat.blt minCap isizeMaxBytes then some (isizeMaxBytes - 1) else none
   else if !Nat.blt (minCap * elemSize) isizeMaxBytes then
     none
   else
@@ -217,52 +221,56 @@ noncomputable def ensureVecCapacity (m : MemoryState) (lay : LayoutData)
     Except FaultKind (MemoryState × VecModel) :=
   if !Nat.ble v.len.toNat minCap then
     .error .undefined
+  else if Nat.beq lay.size 0 then
+    -- Upstream `RawVecInner::capacity(0)` is `usize::MAX`: ZST buffers never
+    -- allocate or mutate `self.cap`, overflowing only at `2^64`.
+    if !Nat.blt minCap (Nat.pow 2 64) then
+      .error .unsupported
+    else
+      .ok (m, v)
   else if Nat.ble minCap v.cap.toNat then
     .ok (m, v)
   else
     match vecGrowCap lay.size v.cap.toNat minCap with
     | none => .error .unsupported
     | some newCap =>
-      if Nat.beq lay.size 0 then
-        .ok (m, { v with cap := UInt64.ofNat newCap })
-      else
-        let copyByteCount := v.len.toNat * lay.size
-        let copiedRes : Except FaultKind (List AllocByte) :=
-          if Nat.beq copyByteCount 0 then
-            .ok []
+      let copyByteCount := v.len.toNat * lay.size
+      let copiedRes : Except FaultKind (List AllocByte) :=
+        if Nat.beq copyByteCount 0 then
+          .ok []
+        else
+          match v.ptr.allocId with
+          | none => .error .undefined
+          | some oldAid =>
+            readBytes m ⟨oldAid, v.ptr.offsetBytes.toNat⟩
+              copyByteCount lay.alignLog2
+      match copiedRes with
+      | .error k => .error k
+      | .ok oldBytes =>
+        let retiredRes : Except FaultKind MemoryState :=
+          if Nat.beq v.cap.toNat 0 then
+            .ok m
           else
-            match v.ptr.allocId with
-            | none => .error .undefined
-            | some oldAid =>
-              readBytes m ⟨oldAid, v.ptr.offsetBytes.toNat⟩
-                copyByteCount lay.alignLog2
-        match copiedRes with
+            retireHeapBuffer m v.ptr
+        match retiredRes with
         | .error k => .error k
-        | .ok oldBytes =>
-          let retiredRes : Except FaultKind MemoryState :=
-            if Nat.beq v.cap.toNat 0 then
-              .ok m
+        | .ok m1 =>
+          let (m2, newPtr) := allocHeapBuffer m1 (newCap * lay.size)
+            lay.alignLog2
+          let writeRes : Except FaultKind MemoryState :=
+            if Nat.beq copyByteCount 0 then
+              .ok m2
             else
-              retireHeapBuffer m v.ptr
-          match retiredRes with
+              match newPtr.allocId with
+              | none => .error .undefined
+              | some newAid =>
+                writeBytes m2 ⟨newAid, 0⟩ lay.alignLog2 oldBytes
+          match writeRes with
           | .error k => .error k
-          | .ok m1 =>
-            let (m2, newPtr) := allocHeapBuffer m1 (newCap * lay.size)
-              lay.alignLog2
-            let writeRes : Except FaultKind MemoryState :=
-              if Nat.beq copyByteCount 0 then
-                .ok m2
-              else
-                match newPtr.allocId with
-                | none => .error .undefined
-                | some newAid =>
-                  writeBytes m2 ⟨newAid, 0⟩ lay.alignLog2 oldBytes
-            match writeRes with
-            | .error k => .error k
-            | .ok m3 =>
-              .ok (m3, { v with
-                ptr := newPtr
-                cap := UInt64.ofNat newCap })
+          | .ok m3 =>
+            .ok (m3, { v with
+              ptr := newPtr
+              cap := UInt64.ofNat newCap })
 
 /-- Advance pointer `p` by `elemCount` elements of size `elemSize`, checking
 that the resulting byte offset fits within the live allocation (when
@@ -284,7 +292,7 @@ noncomputable def usizeScalarVal (n : Nat) : Val :=
 or `&mut Vec<elem>`. -/
 noncomputable def readVecFromRef (m : MemoryState) (reqMut : Bool)
     (elem : MirTy) (selfPtr : PtrVal) : Except FaultKind VecModel :=
-  if !isSupportedPointeeTy elem then
+  if !isOwnedDataTyV2 elem then
     .error .unsupported
   else
     let refMut := if reqMut then Mutability.mut else Mutability.shared
@@ -345,7 +353,7 @@ and `library/alloc/src/raw_vec/mod.rs:571-575`):
 `RawVec::new_in` sets the pointer to `NonNull::without_provenance` of the
 alignment, which is `danglingAligned`. -/
 noncomputable def evalVecNew (elem : MirTy) : Except FaultKind Val :=
-  if !isSupportedPointeeTy elem then
+  if !isOwnedDataTyV2 elem then
     .error .unsupported
   else
     match layoutOfTyV2 elem with
@@ -369,10 +377,12 @@ noncomputable def evalVecNew (elem : MirTy) : Except FaultKind Val :=
 (The comment line is wrapped here.) The model allocates exactly `capacity`
 elements, as `try_allocate_in` does (it sets `cap` to `capacity`), and faults
 with `.unsupported` (a capacity-overflow panic) when
-`capacity * size > isize::MAX`. -/
+`capacity * size > isize::MAX`. When no bytes are allocated (a zero capacity or
+zero-sized elements), `new_in` leaves the capacity field `0`, so the model
+stores `0` too; a ZST capacity is never observable (`vecGrowCap`). -/
 noncomputable def evalVecWithCapacity (m : MemoryState) (elem : MirTy)
     (cap : UInt64) : Except FaultKind (Val × MemoryState) :=
-  if !isSupportedPointeeTy elem then
+  if !isOwnedDataTyV2 elem then
     .error .unsupported
   else
     match layoutOfTyV2 elem with
@@ -382,7 +392,7 @@ noncomputable def evalVecWithCapacity (m : MemoryState) (elem : MirTy)
       if !Nat.blt totalBytes isizeMaxBytes then
         .error .unsupported
       else if Nat.beq totalBytes 0 then
-        .ok (.vec (danglingAligned lay.alignLog2) cap 0, m)
+        .ok (.vec (danglingAligned lay.alignLog2) 0 0, m)
       else
         let (m1, p) := allocHeapBuffer m totalBytes lay.alignLog2
         .ok (.vec p cap 0, m1)
@@ -477,12 +487,15 @@ noncomputable def evalVecReserve (m : MemoryState) (elem : MirTy)
 
 `extend_with` calls `self.reserve(n)` and then writes `n` copies of `value`;
 `truncate` sets `len` and runs `ptr::drop_in_place` on the tail, which is a
-no-op for the modeled scalar and unit element types, so the tail bytes keep
-their values, and it never deallocates. -/
+no-op for the admitted data element types, so the tail bytes keep their
+values, and it never deallocates. Only data elements (`isSupportedV2DataTy`)
+are admitted: copying an owned handle's bytes would duplicate ownership of its
+buffer, and truncating one would skip its drop. Capture admits the call only
+for `TrivialClone` elements, whose `clone` is a copy. -/
 noncomputable def evalVecResize (m : MemoryState) (elem : MirTy)
     (selfPtr : PtrVal) (newLen : UInt64) (value : Val) :
     Except FaultKind MemoryState :=
-  if !checkValV2 value elem then
+  if !isSupportedV2DataTy elem || !checkValV2 value elem then
     .error .unsupported
   else
     match readVecFromRef m true elem selfPtr, layoutOfTyV2 elem,
@@ -529,60 +542,64 @@ As upstream does, the model reserves before it reads the source: when growth
 retires a buffer that `other` points into, reading the source from the
 post-reserve memory faults with `.undefined` rather than copying stale
 bytes. The elided copy is `ptr::copy_nonoverlapping`, so a source that
-overlaps the destination range also faults with `.undefined`. -/
+overlaps the destination range also faults with `.undefined`. Only data
+elements (`isSupportedV2DataTy`) are admitted, as for `evalVecResize`. -/
 noncomputable def evalVecExtendFromSlice (m : MemoryState) (elem : MirTy)
     (selfPtr srcPtr : PtrVal) (srcLen : UInt64) :
     Except FaultKind MemoryState :=
-  match readVecFromRef m true elem selfPtr,
-      heapBufValidInMem m false elem srcPtr srcLen srcLen,
-      layoutOfTyV2 elem with
-  | .error k, _, _ => .error k
-  | _, .error k, _ => .error k
-  | _, _, none => .error .unsupported
-  | .ok v, .ok (), some lay =>
-    let newLen := v.len.toNat + srcLen.toNat
-    if !Nat.blt newLen (Nat.pow 2 64) then
-      .error .unsupported
-    else
-      match ensureVecCapacity m lay v newLen with
-      | .error k => .error k
-      | .ok (m1, v1) =>
-        let srcByteCount := srcLen.toNat * lay.size
-        let srcBytesRes : Except FaultKind (List AllocByte) :=
-          if Nat.beq srcByteCount 0 then
-            .ok []
-          else
-            match srcPtr.allocId with
-            | none => .error .undefined
-            | some srcAid =>
-              readBytes m1 ⟨srcAid, srcPtr.offsetBytes.toNat⟩ srcByteCount
-                lay.alignLog2
-        match srcBytesRes with
+  if !isSupportedV2DataTy elem then
+    .error .unsupported
+  else
+    match readVecFromRef m true elem selfPtr,
+        heapBufValidInMem m false elem srcPtr srcLen srcLen,
+        layoutOfTyV2 elem with
+    | .error k, _, _ => .error k
+    | _, .error k, _ => .error k
+    | _, _, none => .error .unsupported
+    | .ok v, .ok (), some lay =>
+      let newLen := v.len.toNat + srcLen.toNat
+      if !Nat.blt newLen (Nat.pow 2 64) then
+        .error .unsupported
+      else
+        match ensureVecCapacity m lay v newLen with
         | .error k => .error k
-        | .ok srcBytes =>
-          let writeRes : Except FaultKind MemoryState :=
+        | .ok (m1, v1) =>
+          let srcByteCount := srcLen.toNat * lay.size
+          let srcBytesRes : Except FaultKind (List AllocByte) :=
             if Nat.beq srcByteCount 0 then
-              .ok m1
+              .ok []
             else
-              match v1.ptr.allocId with
+              match srcPtr.allocId with
               | none => .error .undefined
-              | some dstAid =>
-                let off := v1.ptr.offsetBytes.toNat + v1.len.toNat * lay.size
-                let srcOff := srcPtr.offsetBytes.toNat
-                let sameAlloc : Bool :=
-                  match srcPtr.allocId with
-                  | none => false
-                  | some srcAid => Nat.beq srcAid dstAid
-                -- `ptr::copy_nonoverlapping` is UB on overlapping ranges.
-                if sameAlloc && Nat.blt srcOff (off + srcByteCount) &&
-                    Nat.blt off (srcOff + srcByteCount) then
-                  .error .undefined
-                else
-                  writeBytes m1 ⟨dstAid, off⟩ lay.alignLog2 srcBytes
-          match writeRes with
+              | some srcAid =>
+                readBytes m1 ⟨srcAid, srcPtr.offsetBytes.toNat⟩ srcByteCount
+                  lay.alignLog2
+          match srcBytesRes with
           | .error k => .error k
-          | .ok m2 =>
-            writeVecToRef m2 selfPtr { v1 with len := UInt64.ofNat newLen }
+          | .ok srcBytes =>
+            let writeRes : Except FaultKind MemoryState :=
+              if Nat.beq srcByteCount 0 then
+                .ok m1
+              else
+                match v1.ptr.allocId with
+                | none => .error .undefined
+                | some dstAid =>
+                  let off := v1.ptr.offsetBytes.toNat + v1.len.toNat * lay.size
+                  let srcOff := srcPtr.offsetBytes.toNat
+                  let sameAlloc : Bool :=
+                    match srcPtr.allocId with
+                    | none => false
+                    | some srcAid => Nat.beq srcAid dstAid
+                  -- `ptr::copy_nonoverlapping` is UB on overlapping ranges.
+                  if sameAlloc && Nat.blt srcOff (off + srcByteCount) &&
+                      Nat.blt off (srcOff + srcByteCount) then
+                    .error .undefined
+                  else
+                    writeBytes m1 ⟨dstAid, off⟩ lay.alignLog2 srcBytes
+            match writeRes with
+            | .error k => .error k
+            | .ok m2 =>
+              writeVecToRef m2 selfPtr { v1 with len := UInt64.ofNat newLen }
 
 /-- `<alloc::vec::Vec<T> as Index<usize>>::index` and `IndexMut::index_mut`
 (`library/alloc/src/vec/mod.rs:3866-3881`):
@@ -726,7 +743,9 @@ noncomputable def evalBoxDeref (m : MemoryState) (reqMut : Mutability)
 
 Both allocate a fresh buffer of exactly the boxed size (the `into_boxed_slice`
 shrink is a no-op because `to_vec_in` allocates `len` elements) and copy the
-boxed bytes, so the clone never shares the original's allocation. -/
+boxed bytes, so the clone never shares the original's allocation. Only data
+pointees and elements (`isSupportedV2DataTy`) are admitted, as for
+`evalVecResize`. -/
 noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     (selfPtr : PtrVal) : Except FaultKind (Val × MemoryState) :=
   match readBoxFromRef m false pointee selfPtr with
@@ -735,11 +754,14 @@ noncomputable def evalBoxClone (m : MemoryState) (pointee : MirTy)
     let elemAndCount : Except FaultKind (LayoutData × Nat) :=
       match b.pointee, b.len with
       | .slice elem, some len =>
-        match layoutOfTyV2 elem with
-        | none => .error .unsupported
-        | some lay => .ok (lay, len.toNat)
+        if !isSupportedV2DataTy elem then
+          .error .unsupported
+        else
+          match layoutOfTyV2 elem with
+          | none => .error .unsupported
+          | some lay => .ok (lay, len.toNat)
       | pt, none =>
-        if isUnsizedTy pt then
+        if isUnsizedTy pt || !isSupportedV2DataTy pt then
           .error .unsupported
         else
           match layoutOfTyV2 pt with
@@ -779,7 +801,7 @@ zero-sized `T` returns a dangling pointer without allocating, and calls
 `handle_alloc_error` on failure, which is not modeled. -/
 noncomputable def evalBoxNew (m : MemoryState) (pointee : MirTy)
     (value : Val) : Except FaultKind (Val × MemoryState) :=
-  if isUnsizedTy pointee || !isSupportedPointeeTy pointee ||
+  if isUnsizedTy pointee || !isOwnedDataTyV2 pointee ||
       !checkValV2 value pointee then
     .error .unsupported
   else
@@ -849,12 +871,16 @@ mutual
   `!`, `str`, references, and raw pointers have none. `Vec` and `Box` have
   `Drop` impls and always have drop glue. Structs and `Option` have it exactly
   when a field or the payload does, because capture refuses ADTs with any other
-  `Drop` impl. Fieldless enums have none for the same reason. `rustc-capture`
+  `Drop` impl. Fieldless enums have none for the same reason. A recursive
+  struct (`.recAdt`) and its `.recSelf` occurrences conservatively have drop
+  glue, which `dropGlueV2` does not run (it faults with `.unsupported`), so a
+  recursive value is never dropped as though it owned nothing. `rustc-capture`
   checks this predicate against `rustc`'s `Ty::needs_drop` for every admitted
   `Drop` terminator and refuses on disagreement. `.unsupported` conservatively
   has drop glue. -/
   noncomputable def tyNeedsDropV2 : MirTy → Bool
     | .vec _ | .box _ | .unsupported => true
+    | .recAdt _ _ | .recSelf _ => true
     | .tuple fs => tyNeedsDropV2List fs
     | .struct_ _ fs => tyNeedsDropV2List fs
     | .array elem n => !Nat.beq n 0 && tyNeedsDropV2 elem
@@ -1014,11 +1040,14 @@ mutual
     heap allocation (`dropVecV2`, `dropBoxV2`);
   - tuples and structs (whose values are `.tuple` field lists) drop their
     fields in order, and arrays their elements from first to last;
+  - an `Option` drops its payload when it is `Some` and is a no-op when it
+    is `None`, as the compiler-generated glue of an enum without a `Drop`
+    impl drops the fields of the active variant (`Option` values carry their
+    variant, so no discriminant needs to be read);
   - a type without drop glue is a no-op.
 
-  An `Option` with drop glue faults with `.unsupported`: dropping one first
-  reads its discriminant, and payload enums are not modeled. So does a value
-  whose shape does not match a type with drop glue, and `.unsupported`.
+  A value whose shape does not match a type with drop glue, and
+  `.unsupported`, fault with `.unsupported`.
 
   The recursion is structural on `ty`: element and pointee glue recurse on the
   `elem`/`pointee` subterm through the `glue` argument of the helpers above.
@@ -1034,6 +1063,8 @@ mutual
       dropBoxV2 (fun m' v' => dropGlueV2 m' pointee v') m pointee ptr optLen
     | .tuple ts, .tuple vs => dropGlueFieldsV2 m ts vs
     | .struct_ _ ts, .tuple vs => dropGlueFieldsV2 m ts vs
+    | .option _, .optionVal none => .ok m
+    | .option inner, .optionVal (some v) => dropGlueV2 m inner v
     | .array elem n, .array vs =>
       if !tyNeedsDropV2 (.array elem n) then
         .ok m
