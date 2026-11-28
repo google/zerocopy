@@ -32,6 +32,7 @@ pub(super) fn target_audit_rejects_spliced_overrides(
     let target_dir = stage.join("target-splice-root");
     for rel in [
         "trusted/audit/TrustedBoundary.lean",
+        "trusted/audit/SpecPreflight.lean",
         "trusted/audit/library-lock.json",
         "trusted/lean/foundation-lock.json",
         "trusted/lean/lean-toolchain",

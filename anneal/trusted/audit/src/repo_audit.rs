@@ -338,7 +338,7 @@ impl Checker {
         self.inner.reset_stage()
     }
 
-    /// Authenticate the Lean 4.34.1 binary and `foundation-lock.json` artifacts
+    /// Authenticate the Lean 4.35.0 binary and `foundation-lock.json` artifacts
     /// after invalidating any cached sysroot-foundation state.
     pub fn tool_admission(&mut self) -> Result<&mut AdmittedToolchain, Failure> {
         self.sysroot_foundation = None;

@@ -187,7 +187,7 @@ mod tests {
   "repository": "https://github.com/proofs-rs/lean-miri.git",
   "commit": "c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a",
   "upstream_lean_toolchain": "leanprover/lean4:v4.35.0",
-  "build_lean_toolchain": "leanprover/lean4:v4.34.1",
+  "build_lean_toolchain": "leanprover/lean4:v4.35.0",
   "patched_files": [
     {
       "path": "Miri/Interpreter/Call.lean",

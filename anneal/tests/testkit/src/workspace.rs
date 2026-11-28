@@ -209,6 +209,7 @@ impl WorkspaceBuilder<Building> {
             "trusted/lean/lean-toolchain",
             "trusted/lean/foundation-lock.json",
             "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/SpecPreflight.lean",
             "trusted/audit/library-lock.json",
         ] {
             let src = checkout.join(rel);

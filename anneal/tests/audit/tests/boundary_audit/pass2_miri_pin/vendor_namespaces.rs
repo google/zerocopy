@@ -13,11 +13,13 @@ use super::*;
 /// Verifies that `"correspondence-audit"` rejects a `.vendorMiri` module that
 /// declares a constant in the reserved `Trusted` or `Anneal` root namespace
 /// (including a `private` declaration), declares an `axiom` or `unsafe`
-/// constant, or directly references `sorryAx`, `Lean.ofReduceBool`, or
-/// `Lean.trustCompiler`, while a benign vendor constant passes those checks
-/// and standalone kernel replay and fails only later at unconditional
-/// `closureCorr` (`unknown declaration origin:
-/// Miri.Interpreter.ExecutionMachine.step`).
+/// constant, or directly references `sorryAx`, while a benign vendor constant
+/// passes those checks and standalone kernel replay and fails only later at
+/// unconditional `closureCorr`
+/// (`unknown declaration origin: Miri.Interpreter.ExecutionMachine.step`).
+/// Lean `v4.35.0` no longer defines `Lean.reduceBool`, `Lean.ofReduceBool`,
+/// or `Lean.trustCompiler`, so a vendor module cannot reference those compiler
+/// primitives at all.
 #[test]
 fn rejects_vendor_constants_in_reserved_namespaces() {
     let fix = TempFixture::new(None);
@@ -27,7 +29,7 @@ fn rejects_vendor_constants_in_reserved_namespaces() {
     let trusted_lib = checker.stage().join("lib");
     let vendor_src = checker.stage().join("src/fake-miri");
     let vendor_lib = checker.stage().join("fake-miri-lib");
-    let cases: [(&str, &str, Option<&str>); 12] = [
+    let cases: [(&str, &str, Option<&str>); 10] = [
         (
             "Miri.SpoofTrusted",
             "namespace Trusted\ndef Spoof : Nat := 0\nend Trusted\n",
@@ -68,28 +70,6 @@ fn rejects_vendor_constants_in_reserved_namespaces() {
             Some(
                 "vendor Miri module Miri.SpoofSorry constant Miri.SpoofSorry.spoofSorry \
                  references sorryAx",
-            ),
-        ),
-        (
-            "Miri.SpoofOfReduceBool",
-            "namespace Miri.SpoofOfReduceBool\n\
-             theorem spoof (h : Lean.reduceBool true = true) : true = true := \
-             Lean.ofReduceBool true true h\n\
-             end Miri.SpoofOfReduceBool\n",
-            Some(
-                "vendor Miri module Miri.SpoofOfReduceBool constant \
-                 Miri.SpoofOfReduceBool.spoof references forbidden compiler primitive",
-            ),
-        ),
-        (
-            "Miri.SpoofTrustCompiler",
-            "namespace Miri.SpoofTrustCompiler\n\
-             theorem spoof : True := Lean.trustCompiler\n\
-             end Miri.SpoofTrustCompiler\n",
-            Some(
-                "vendor Miri module Miri.SpoofTrustCompiler constant \
-                 Miri.SpoofTrustCompiler.spoof references forbidden compiler primitive \
-                 Lean.trustCompiler",
             ),
         ),
         (

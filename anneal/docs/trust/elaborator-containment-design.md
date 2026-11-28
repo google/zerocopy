@@ -368,8 +368,8 @@ explicitly passed (producing a tainted Receipt v3).
 - **Decoupled binary admission (`tool_admission()`):**
   - *Pinned mode (`!allow_unpinned_lean`):* Preserves zero-unhashed-exec by
     hashing `sha256_file_deref(&self.lean)` against `foundation-lock.json`
-    and verifying `x86_64` Linux runtime shared libraries against
-    `LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS` **before** running `--version` or
+    and verifying the distribution's runtime shared libraries against
+    `LOCKED_LEAN_RUNTIMES` **before** running `--version` or
     `--print-prefix`, then confirming `canon_prefix/bin/lean` and the runtime
     shared libraries still match the locked digests after probing and during
     sandbox readiness.
@@ -443,7 +443,7 @@ explicitly passed (producing a tainted Receipt v3).
 
 ## 4. `ClaimAudit` Modes and the Universal NDJSON Comparator
 
-On the pinned Lean `v4.34.1` toolchain, `trusted/audit/TrustedBoundary.lean`
+On the pinned Lean `v4.35.0` toolchain, `trusted/audit/TrustedBoundary.lean`
 serves all runtime inspection modes (`"headers"`, `"spec-preflight"`,
 `"resolve-imports"`, and `"target-audit"`). On Lean `v4.35.0+` toolchains
 bundling `leanexport`, `nanoda_bin`, and `con-ron` and admitted with

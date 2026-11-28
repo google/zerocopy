@@ -12,7 +12,7 @@ those terms. -->
 >
 > **Shipped today (Stage 0 alpha, [`#4095`](https://github.com/google/zerocopy/issues/4095)):**
 > Core `anneal/` has zero dependency on Aeneas or Mathlib and verifies small
-> scalar Rust crates on Lean `v4.34.1` (see [alpha guide](../alpha.md)).
+> scalar Rust crates on Lean `v4.35.0` (see [alpha guide](../alpha.md)).
 >
 > **Planned architecture described here:** `anneal/interop/aeneas-bridge/` is
 > an opt-in, zero-TCB interoperability package sequenced after Lean toolchain
@@ -196,7 +196,7 @@ and preserves the surrounding frame.
 
 ## 4. MIR Profile and toolchain prerequisites
 
-Core Anneal currently operates on the Stage 0 scalar MIR profile (`v4.34.1`).
+Core Anneal currently operates on the Stage 0 scalar MIR profile (`v4.35.0`).
 Executing real Rust leaves through `anneal/interop/aeneas-bridge/` requires
 four upstream prerequisites:
 

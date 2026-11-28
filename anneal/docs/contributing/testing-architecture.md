@@ -126,7 +126,7 @@ anneal/
 │   ├── root-manifest.sha256           # Pins Cargo.toml, Cargo.lock, flake.nix, flake.lock
 │   ├── audit/                         # package = "anneal-audit"
 │   │   ├── Cargo.toml
-│   │   ├── TrustedBoundary.lean       # Offline Pass-1/Pass-2 audit & v4.34.1 fallback
+│   │   ├── TrustedBoundary.lean       # Offline Pass-1/Pass-2 audit & pinned replay
 │   │   ├── SpecPreflight.lean         # Target (#4109): runtime preflight + module index (v4.35.0+)
 │   │   ├── library-lock.json
 │   │   └── src/{lib,main,cli,cargo_boundary,miri_pin,repo_audit}.rs
@@ -986,7 +986,7 @@ theorem's own `#print axioms` cone uses only `[propext]`, Anneal separates
 
 Test suites validate two distinct runtime audit paths without silent fallback:
 
-- **Pinned `v4.34.1` (`foundation-lock.json`) & `v4.33.1` compat (`#4139`):**
+- **Pinned `v4.35.0` (`foundation-lock.json`) & `v4.33.1` compat (`#4139`):**
   Exercises `SpecPreflight.lean` + `TrustedBoundary.lean` (`"target-audit"` with
   `#[serde(deny_unknown_fields)]` `LegacyTargetAuditVerdict`) and verifies
   `-DwarningAsError=true` compilation across `v4.33.1`, `v4.34.1`, and

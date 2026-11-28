@@ -273,23 +273,57 @@ fn target_audit_phase1_enforces_whole_spec_opaque_effects_and_unsafe_rec_invaria
         assert!(err.message.contains(expected), "{label}: {err}");
     }
 
-    // 4. Unpaired `partial def Spec.orphan._unsafe_rec` rejected in Phase 1.
-    let err = audit_bypassing_preflight(
-        "import Model\npartial def Spec.orphan._unsafe_rec (n : Nat) : Nat := \
-         Spec.orphan._unsafe_rec n\n\
-         def Spec.specs (p : BitVec 8) : Prop := BitVec.and p p = p\n",
-        clean_proof,
-        false,
-        false,
-    )
-    .unwrap_err();
-    assert_eq!((err.code, err.phase.as_str()), (1, "target-audit"), "{err}");
-    assert!(
-        err.message
-            .contains("opaque declaration Spec.orphan._unsafe_rec")
-            || err.message.contains("unsafe/partial"),
-        "{err}"
-    );
+    // 4. Forged parentless `partial` `.defnInfo` `Spec.orphan._unsafe_rec` in
+    //    `Spec.olean` exercises `pairedSpecUnsafeRecParent?`'s parent-lookup
+    //    guard (`env.checked.get.find? parent` returning `none`) and is
+    //    rejected in Phase 1 as `unsafe/partial` (not `opaque`). Lean
+    //    `v4.35.0` refuses to elaborate an unpaired `._unsafe_rec` definition
+    //    from source, so forge the `.olean` directly via `saveModuleData`.
+    {
+        let f_orphan = Fixture::new(
+            "prelude\nimport Expected\nimport Init.Data.BitVec.Lemmas\n\
+             theorem Proof.verify : Expected.claim := And.intro rfl BitVec.and_self\n",
+        );
+        let mut c_orphan = f_orphan.accepted_checker();
+        let spec_olean = c_orphan.stage().join("lib/Spec.olean");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&spec_olean, fs::Permissions::from_mode(0o600));
+        }
+        let orphan_script = c_orphan.stage().join("ForgeOrphanUnsafeRec.lean");
+        run_lean_script(
+            &mut c_orphan,
+            "forge-orphan-unsafe-rec",
+            &orphan_script,
+            &format!(
+                "import Lean\n\
+                 open Lean in\n\
+                 def main : IO Unit := do\n  \
+                   let p := System.FilePath.mk {:?}\n  \
+                   let (data, _) ← readModuleData p\n  \
+                   let orphanCi : ConstantInfo := .defnInfo {{\n    \
+                     name := `Spec.orphan._unsafe_rec\n    \
+                     levelParams := []\n    \
+                     type := .const `Nat []\n    \
+                     value := .lit (.natVal 0)\n    \
+                     hints := .abbrev\n    \
+                     safety := .partial\n    \
+                     all := [`Spec.orphan._unsafe_rec]\n  \
+                   }}\n  \
+                   let newNames := data.constNames.push `Spec.orphan._unsafe_rec\n  \
+                   let newConsts := data.constants.push orphanCi\n  \
+                   saveModuleData p `Spec \
+                     {{ data with constNames := newNames, constants := newConsts }}\n",
+                spec_olean.to_string_lossy()
+            ),
+        );
+        reject_inspected(
+            &mut c_orphan,
+            f_orphan.request.clone(),
+            "unsafe/partial logical dependency Spec.orphan._unsafe_rec",
+        );
+    }
 
     // 5a. Safe Proof referencing a legitimately paired
     //     `Spec.wfHalf._unsafe_rec` is already rejected by Lean's kernel during

@@ -575,7 +575,7 @@ tar_args=(
   --anchored
   --exclude="$lean_base/include"
   --exclude="$lean_base/bin/lake"
-  --exclude="$lean_base/bin/leanchecker"
+  --exclude="$lean_base/bin/leanchecker*"
   --exclude="$lean_base/bin/clang*"
   --exclude="$lean_base/bin/ld.lld"
   --exclude="$lean_base/bin/lld*"
@@ -606,6 +606,8 @@ tar_args=(
   --exclude="$lean_base/src/lean/Lean.lean"
   --exclude="$lean_base/src/lean/Std.lean"
   --exclude="$lean_base/src/lean/LeanChecker.lean"
+  --exclude="$lean_base/src/lean/LeanExport"
+  --exclude="$lean_base/src/lean/LeanExport.lean"
   --exclude="$lean_base/src/lean/LeanIR.lean"
   --exclude="$lean_base/src/lean/Leanc.lean"
   --exclude="$rust_base/share"

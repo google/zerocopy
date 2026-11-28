@@ -15,7 +15,7 @@ those terms. -->
 > `verify rustc` on x86-64 Linux with monolithic local `ExecSeal` containment
 > (`linux_bwrap` or `linux_landlock_seccomp`), Receipt Schema v3, and the
 > decoupled [`theory/bundle-manifest.json`](../../theory/bundle-manifest.json)
-> manifest pinned to Lean `v4.34.1` (see [alpha guide](../alpha.md) and
+> manifest pinned to Lean `v4.35.0` (see [alpha guide](../alpha.md) and
 > [elaborator containment](../trust/elaborator-containment-design.md)).
 >
 > **Target architecture described here:** The build-system-agnostic
@@ -382,17 +382,16 @@ universal Git-tracked lockfile. Anneal separates manifests into three layers:
 | **Layer 2: Portable module DAG** | `anneal/theory/theory-dag.json` (target) | Yes | ABI-free source and import DAG over `Trusted.*` and `Anneal.*` modules, projected into build definitions for Bazel, Soong, GN, Buck2, and other systems without build-time `lake`. |
 | **Layer 3: Per-ABI compiled lock** | `theory-artifacts.<abi>.lock.json` (target, optional) | No (release/cache) | Maps compiled `.olean*` / `.ir*` digests and `init_primitives_cone.ndjson` digests for a specific `(lean_version, build_flags, host_arch)` tuple. |
 
-### Lean `v4.35.0` target and temporary compatibility window
+### Lean `v4.35.0` pin and compatibility window
 
-Anneal currently pins `leanprover/lean4:v4.34.1`
-([`trusted/lean/lean-toolchain`](../../trusted/lean/lean-toolchain)). The target
-architecture moves to **Lean `v4.35.0+`**, which ships `leanexport`,
-`nanoda_bin`, `con-ron`, and multi-kernel checking in the standard toolchain
-(eliminating separate external kernel builds). During transition, Anneal's
-runtime Lean sources and `module` build contract are designed to remain
-compatible across a sliding compatibility window (`v4.33.1`–`v4.35.0`), with
-only a small compatibility wrapper where legacy in-process replay still runs
-prior to full NDJSON Comparator cutover.
+Anneal pins `leanprover/lean4:v4.35.0`
+([`trusted/lean/lean-toolchain`](../../trusted/lean/lean-toolchain)), which
+ships `leanexport`, `nanoda_bin`, `con-ron`, and multi-kernel checking in the
+standard toolchain (eliminating separate external kernel builds). Anneal's
+runtime Lean sources and `module` build contract remain compatible across a
+sliding window (`v4.33.1`–`v4.35.0`), with only a small compatibility wrapper
+where legacy in-process replay still runs prior to full NDJSON Comparator
+cutover.
 
 ## 7. OSS build-system adapter matrix and zero-`.lake` IDE parity
 

@@ -556,6 +556,7 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "bin/lean": b"lean-bin",
             "bin/lake": b"excluded-lake",
             "bin/leanchecker": b"excluded-leanchecker",
+            "bin/leanchecker-paranoid": b"excluded-leanchecker-paranoid",
             "bin/clang": b"excluded-clang",
             "bin/ld.lld": b"excluded-ld-lld",
             "bin/llvm-ar": b"excluded-llvm-ar",
@@ -596,6 +597,8 @@ class PackOmnibusArchiveBehaviorTests(unittest.TestCase):
             "src/lean/Lean.lean": b"excluded-src-lean",
             "src/lean/Std.lean": b"excluded-src-std",
             "src/lean/LeanChecker.lean": b"excluded-src-lc",
+            "src/lean/LeanExport.lean": b"excluded-src-leanexport",
+            "src/lean/LeanExport/Basic.lean": b"excluded-src-leanexport-dir",
             "src/lean/LeanIR.lean": b"excluded-src-ir",
             "src/lean/Leanc.lean": b"excluded-src-leanc",
         }.items():

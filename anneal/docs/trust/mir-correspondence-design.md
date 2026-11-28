@@ -194,7 +194,7 @@ role-permitted intra-repository `Trusted.*` / `Anneal.*` modules. By contrast,
 `Miri/`; 160 `Miri.*` modules in the transitive import closure of
 `Miri.Interpreter.ExecutionMachine`) uses standard Lean 4 module headers
 without `prelude`, transitively importing `Init.*`, `Std.*`, and `Lean.*`
-modules from the Lean 4.34.1 toolchain sysroot (whose `.olean`,
+modules from the Lean 4.35.0 toolchain sysroot (whose `.olean`,
 `.olean.server`, `.olean.private`, `.ir`, and `.ir.sig` artifacts are
 authenticated in memory once the vendored snapshot lands—via
 `AdmittedToolchain::ensure_sysroot_foundation` in `src/lib.rs` against
@@ -279,7 +279,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `src/miri_pin.rs`) verifies that the manifest's own SHA-256 digest matches
      the TCB constant `LOCKED_UPSTREAM_PIN_SHA256`, that its `commit` equals
      `LOCKED_MIRI_COMMIT`, that its `build_lean_toolchain` matches Anneal's
-     locked `leanprover/lean4:v4.34.1`, and that its patched-file map matches
+     locked `leanprover/lean4:v4.35.0`, and that its patched-file map matches
      the closed TCB allowlist `LOCKED_PATCHED_MIRI_FILES` in the same module,
      so an untrusted change outside `trusted/` cannot alter `UPSTREAM_PIN.json`
      to admit modified `vendor/lean-miri/` sources or `.olean`s. It walks
@@ -531,7 +531,7 @@ allowlists:
   `Init.Data.Nat.Div.Basic`, `Init.Data.Nat.Bitwise.Basic`, and
   `Init.Control.Except`), omit `deriving` clauses in favor of explicit
   structural `beq` functions, and mark recursive definitions `noncomputable def`
-  so Lean 4.34.1 elaborates the identical pure kernel `.defnInfo` without
+  so Lean 4.35.0 elaborates the identical pure kernel `.defnInfo` without
   emitting partial `._unsafe_rec` compiler helpers. Beyond locked modules and
   the `Trusted.*` modules they build on, only `Trusted/Correspondence.lean`
   imports anything else: `Miri.Interpreter.ExecutionMachine` and its
@@ -774,19 +774,17 @@ Anneal uses `lean-miri` (pinned at upstream `proofs-rs/lean-miri` commit
 `7fa591d7d4dd9af8154becbc8332f8096f8323b1` and `rustc` commit
 `8144389c895da997dbdecaa635e41d6a50be6ffd`) as $M_{\text{ref}}$. Upstream
 `c92d1d97` pins `leanprover/lean4:v4.35.0` in its `lean-toolchain` (recorded as
-`upstream_lean_toolchain` in `UPSTREAM_PIN.json`), whereas Anneal builds and
-audits the 160-module `ExecutionMachine` closure under Anneal's locked
-`leanprover/lean4:v4.34.1` toolchain (`build_lean_toolchain`, verified by
-`verify_upstream_pin`). The 160-module closure compiles cleanly under `v4.34.1`
-with kernel typechecking enabled (`-t0 -DElab.async=false
--Ddebug.skipKernelTC=false`) and passes `anneal-audit`'s standalone kernel
-replay. Compiling cleanly under `v4.34.1` establishes kernel well-typedness
-under `v4.34.1`, not semantic equivalence with upstream `lean-miri`'s `v4.35.0`
-test suite; correspondence proofs and canaries therefore validate
-reference-model behavior directly under Anneal's locked `v4.34.1` toolchain,
-and toolchain alignment to `v4.35.0` is planned once Anneal upgrades its locked
-foundation. Because `anneal-rustc-capture` targets Stage 2
-`Runtime(PostCleanup)` MIR from Anneal's pinned `rustc` toolchain
+`upstream_lean_toolchain` in `UPSTREAM_PIN.json`), and Anneal builds and audits
+the 160-module `ExecutionMachine` closure under the same locked
+`leanprover/lean4:v4.35.0` toolchain (`build_lean_toolchain`, verified by
+`verify_upstream_pin`). The 160-module closure compiles cleanly with kernel
+typechecking enabled (`-t0 -DElab.async=false -Ddebug.skipKernelTC=false`) and
+passes `anneal-audit`'s standalone kernel replay. That establishes kernel
+well-typedness, not semantic equivalence with upstream `lean-miri`'s test
+suite; correspondence proofs and canaries therefore validate reference-model
+behavior directly under Anneal's locked toolchain. Because
+`anneal-rustc-capture` targets Stage 2 `Runtime(PostCleanup)` MIR from
+Anneal's pinned `rustc` toolchain
 (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`), the correspondence TCB audits
 that every enabled Stage 2 MIR construct in `Trusted.MirAst` has identical
 post-cleanup operational rules across both `rustc` revisions, and stamps

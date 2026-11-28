@@ -297,7 +297,10 @@ fn rejects_tampered_lean_sysroot_outside_foundation_lock() {
         let name_str = name.to_string_lossy();
         let src_path = entry.path();
         let dst_path = dst_lib_lean.join(&name);
-        if matches!(name_str.as_ref(), "Init" | "Std" | "Lean") {
+        // Pinned admission tolerates symlinks only for the `Lake` and
+        // `LeanChecker` package directories, so copy `LeanExport` (new in Lean
+        // `v4.35.0`) too.
+        if matches!(name_str.as_ref(), "Init" | "Std" | "Lean" | "LeanExport") {
             copy_sysroot_dir(&src_path, &dst_path);
         } else if ["Init.", "Std.", "Lean."].iter().any(|p| name_str.starts_with(p)) {
             if fs::symlink_metadata(&src_path).unwrap().file_type().is_file() {
@@ -663,9 +666,10 @@ fn validates_and_rejects_alternate_foundation_theorem_proofs() {
     );
 }
 
-/// Keeps `LOCKED_LEAN_SHA256` and `LOCKED_LEAN_X86_64_LINUX_SHA256`
-/// synchronized with `foundation-lock.json` `distributions` binary digests,
-/// and validates `LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS` key hygiene.
+/// Keeps `LOCKED_LEAN_SHA256`, `LOCKED_LEAN_X86_64_LINUX_SHA256`, and
+/// `LOCKED_LEAN_RUNTIMES` synchronized with `foundation-lock.json`
+/// `distributions` binary digests, and validates runtime-library key hygiene
+/// for every pinned triple.
 #[test]
 fn locked_lean_sha256_matches_foundation_lock_distributions() {
     let lock_bytes = fs::read(repo_root().join("trusted/lean/foundation-lock.json")).unwrap();
@@ -685,15 +689,30 @@ fn locked_lean_sha256_matches_foundation_lock_distributions() {
         anneal_audit::LOCKED_LEAN_X86_64_LINUX_SHA256.to_ascii_lowercase(),
         x86_64_linux_sha.to_ascii_lowercase()
     );
-    let mut keys = Vec::with_capacity(anneal_audit::LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS.len());
-    for &(rel, sha) in anneal_audit::LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS {
-        assert!(anneal_audit::is_sha256_hex(sha), "invalid sha256 for {rel}");
-        keys.push(rel);
+    let runtime_shas: BTreeSet<String> = anneal_audit::LOCKED_LEAN_RUNTIMES
+        .iter()
+        .map(|rt| rt.lean_sha256.to_ascii_lowercase())
+        .collect();
+    assert_eq!(runtime_shas, expected, "every pinned distribution needs a runtime catalog");
+    for rt in &anneal_audit::LOCKED_LEAN_RUNTIMES {
+        let dist_sha = dists
+            .iter()
+            .find_map(|(k, v)| k.contains(rt.triple).then(|| v.as_str().unwrap()))
+            .unwrap_or_else(|| panic!("{} entry in foundation-lock.json distributions", rt.triple));
+        assert_eq!(rt.lean_sha256.to_ascii_lowercase(), dist_sha.to_ascii_lowercase());
+        let mut keys = Vec::with_capacity(rt.libs.len());
+        for &(rel, sha) in rt.libs {
+            assert!(anneal_audit::is_sha256_hex(sha), "invalid sha256 for {}: {rel}", rt.triple);
+            keys.push(rel);
+        }
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(keys, sorted, "{} runtime lib keys must be sorted and unique", rt.triple);
+        for required in rt.required {
+            assert!(keys.contains(required), "{} catalog lacks required {required}", rt.triple);
+        }
     }
-    let mut sorted = keys.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(keys, sorted, "runtime lib keys must be sorted and unique");
 }
 
 /// Verifies specification preflight and target-audit isolation across preflight
@@ -1619,5 +1638,60 @@ fn rejects_spec_preflight_and_target_audit_admission_and_namespace_violations() 
         }
         swap_spec_artifact(&mut tgt_chk, &clean_spec);
         swap_proof_artifact(&mut tgt_chk, &clean_proof);
+    }
+}
+
+/// Verifies that pinned `tool_admission()` fails closed before executing
+/// `--version` or `--print-prefix` when a binary listed in
+/// `foundation-lock.json` has no runtime shared-library catalog in
+/// `LOCKED_LEAN_RUNTIMES`, in both unsandboxed and sandboxed modes.
+#[test]
+fn pinned_admission_rejects_uncatalogued_lean_binary_before_exec() {
+    let fix = TempFixture::new(Some(HEADER));
+    let fake_root = fix.root.join("uncatalogued-sysroot");
+    let fake_bin = fake_root.join("bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    fs::create_dir_all(fake_root.join("lib/lean")).unwrap();
+    let sentinel = fake_root.join("executed");
+    let fake_lean = fake_bin.join("lean");
+    fs::write(
+        &fake_lean,
+        format!("#!/bin/sh\necho ran > {:?}\necho 'Lean (version 4.35.0, synthetic)'\n", sentinel),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_lean, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let fake_sha = sha256_file(&fake_lean, "test").unwrap();
+    let lock_path = fix.root.join("trusted/lean/foundation-lock.json");
+    let mut lock: Json = serde_json::from_str(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+    lock["distributions"]
+        .as_object_mut()
+        .unwrap()
+        .insert("Lean (version 4.35.0, synthetic)".into(), json!(fake_sha));
+    fs::write(&lock_path, serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+
+    for sandbox_mode in [
+        cargo_anneal::SandboxMode::Unsandboxed,
+        cargo_anneal::SandboxMode::PreferBwrapOrLandlock,
+    ] {
+        let mut checker = cargo_anneal::Checker::new(&fix.root, Some(&fake_lean)).unwrap();
+        checker.set_sandbox_mode(sandbox_mode);
+        let err = checker.tool_admission().unwrap_err();
+        assert_eq!(
+            (err.code, err.phase.as_str()),
+            (2, "toolchain"),
+            "{sandbox_mode:?}: {err}"
+        );
+        assert!(
+            err.message.contains("has no runtime shared-library catalog"),
+            "{sandbox_mode:?}: {err}"
+        );
+        assert!(
+            !sentinel.exists(),
+            "{sandbox_mode:?}: uncatalogued binary must not execute before failing closed"
+        );
     }
 }

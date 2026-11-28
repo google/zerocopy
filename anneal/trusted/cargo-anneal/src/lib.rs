@@ -45,10 +45,8 @@
 //!
 //! Toolchain admission hashes the pinned `lean` executable, foundation
 //! modules, sysroot `{Init,Std,Lean}*` `.olean`/`.ir` manifest, the 4-tree
-//! `Init`/`Std` sysroot digests in `library-lock.json`, and (on `x86_64`
-//! Linux) Lean runtime shared libraries; on uncatalogued triples, shared
-//! libraries are identified by `lean --version` under the uncompromised
-//! execution environment assumed by `THREAT_MODEL.md`.
+//! `Init`/`Std` sysroot digests in `library-lock.json`, and the Lean runtime
+//! shared libraries for every pinned triple (`LOCKED_LEAN_RUNTIMES`).
 
 #[doc(hidden)]
 pub mod bundle;
@@ -108,8 +106,9 @@ pub use target::TargetProgress;
 pub use target::{TargetAuditRequest, TargetBindings, TargetModule, TargetRole};
 #[doc(hidden)]
 pub use toolchain::{
-    AdmittedToolchain, CandidateFeature, FOUNDATION_AXIOMS, LOCKED_LEAN_SHA256,
-    LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS, LOCKED_LEAN_X86_64_LINUX_SHA256,
+    AdmittedToolchain, CandidateFeature, FOUNDATION_AXIOMS, LOCKED_LEAN_RUNTIMES,
+    LOCKED_LEAN_SHA256, LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS, LOCKED_LEAN_X86_64_LINUX_SHA256,
+    LockedLeanRuntime,
     LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256, NdjsonComparatorTools, ParallelDagPlan,
     PreflightHeader, PreflightResult,
     TOOLCHAIN, TrustTier, UNPINNED_FOUNDATION_MODULES, default_compile_workers,

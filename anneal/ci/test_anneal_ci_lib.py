@@ -516,7 +516,7 @@ class AnnealCiLibTests(unittest.TestCase):
             os.utime(tc_new, (2000.0, 2000.0))
 
             elan_lean = (
-                home / ".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean"
+                home / ".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean"
             )
             elan_lean.parent.mkdir(parents=True)
             elan_lean.write_text("#!/bin/sh\n", encoding="utf-8")

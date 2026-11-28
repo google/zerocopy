@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Defines the shared Lean 4.34.1 toolchain lock schemas, artifact records,
+//! Defines the shared Lean 4.35.0 toolchain lock schemas, artifact records,
 //! digest and path validators, deterministic topological ordering, and bounded
 //! parallel DAG scheduling.
 
@@ -38,7 +38,7 @@ pub type Json = serde_json::Value;
 
 /// Names the pinned Lean 4 toolchain identifier required by
 /// `foundation-lock.json`.
-pub const TOOLCHAIN: &str = "leanprover/lean4:v4.34.1";
+pub const TOOLCHAIN: &str = "leanprover/lean4:v4.35.0";
 
 /// Upper bound on worker threads for parallel sysroot SHA-256 verification.
 const SYSROOT_HASH_MAX_WORKERS: usize = 16;
@@ -110,17 +110,15 @@ pub const FOUNDATION_AXIOMS: [(&str, &str); 3] = [
 
 // `OLEAN_PARTS`, `IR_PARTS`, and `PARTS` are re-exported from `crate::core`.
 
-/// Lists the pinned SHA-256 digests of the official Lean 4.34.1 `bin/lean`
+/// Lists the pinned SHA-256 digests of the official Lean 4.35.0 `bin/lean`
 /// binaries from `trusted/lean/foundation-lock.json`.
 ///
-/// For `x86_64-unknown-linux-gnu` (`LOCKED_LEAN_X86_64_LINUX_SHA256`), runtime
-/// shared libraries under `<prefix>/lib` and `<prefix>/lib/lean` are
-/// additionally pinned in [`LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`]; runtime
-/// shared libraries on the other triples remain uncatalogued here.
+/// Runtime shared libraries under `<prefix>/lib` and `<prefix>/lib/lean` are
+/// additionally pinned per distribution in [`LOCKED_LEAN_RUNTIMES`].
 pub const LOCKED_LEAN_SHA256: [&str; 4] = [
-    "79fb1d26fa5a39385d59fdc48a711a14b0710ca6480271acce99b4d177cea085",
-    "1b370cfcbf44e80d1b004ab1b1ab9a4c73951f9f7c242140bcff9bc577576554",
-    "998f0cc2a5a754cc66df1f33b85e1447528737ff15012db35d8c501754b02f1e",
+    LOCKED_LEAN_AARCH64_LINUX_SHA256,
+    LOCKED_LEAN_ARM64_DARWIN_SHA256,
+    LOCKED_LEAN_X86_64_DARWIN_SHA256,
     LOCKED_LEAN_X86_64_LINUX_SHA256,
 ];
 
@@ -607,8 +605,10 @@ pub struct AdmittedToolchain {
     /// `Checker` from `control/TrustedBoundary.lean`, plus its SHA-256 digest.
     pub(crate) inspector_olean: Option<(PathBuf, String)>,
     /// Whether this toolchain's runtime shared libraries were verified against
-    /// a pinned runtime-library allowlist
-    /// (`LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`).
+    /// its distribution's pinned runtime-library allowlist
+    /// (`LOCKED_LEAN_RUNTIMES`). Pinned admission fails closed otherwise
+    /// (outside unit tests, which admit synthetic `lean` stubs), so this is
+    /// `true` after pinned admission and `false` after unpinned admission.
     pub runtime_libs_verified: bool,
     /// Staged precompiled `control/SpecPreflight.olean` built once per
     /// `Checker` from `control/SpecPreflight.lean`, plus its SHA-256 digest.
@@ -1027,7 +1027,7 @@ fn lean_search_locations_for_platform(
     let home = non_empty_path(home).unwrap_or_else(|| PathBuf::from("/root"));
     let cache = cache_dir_for_platform(is_macos, xdg_cache_home, &home);
     let tc_bases = [cache.join("anneal/toolchain"), home.join("anneal/toolchain")];
-    let elan_lean = home.join(".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean");
+    let elan_lean = home.join(".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean");
     (tc_bases, elan_lean)
 }
 
@@ -1087,7 +1087,7 @@ fn default_lean_path_from_env(xdg_cache_home: Option<&OsStr>, home: Option<&OsSt
     default_lean_path_for_platform(cfg!(target_os = "macos"), xdg_cache_home, home)
 }
 
-/// Resolve the default pinned Lean 4.34.1 binary path when none is explicitly
+/// Resolve the default pinned Lean 4.35.0 binary path when none is explicitly
 /// provided, selecting a candidate binary whose SHA-256 matches
 /// [`LOCKED_LEAN_SHA256`].
 pub fn default_lean_path() -> PathBuf {
@@ -1945,10 +1945,25 @@ where
     Ok(())
 }
 
-/// SHA-256 digest of the pinned `leanprover/lean4:v4.34.1` `bin/lean` stub for
+/// SHA-256 digest of the pinned `leanprover/lean4:v4.35.0` `bin/lean` stub for
 /// `x86_64-unknown-linux-gnu` (`foundation-lock.json` `distributions`).
 pub const LOCKED_LEAN_X86_64_LINUX_SHA256: &str =
-    "e8baaa71855a616dc351028f3ad2200051b0671f423a1696a100e809302d5550";
+    "bf8d54e4714cc4b03d3f6bb34c83b7202b87e49c8bfcbff6895c085bb90ceb38";
+
+/// SHA-256 digest of the pinned `leanprover/lean4:v4.35.0` `bin/lean` stub for
+/// `aarch64-unknown-linux-gnu` (`foundation-lock.json` `distributions`).
+pub const LOCKED_LEAN_AARCH64_LINUX_SHA256: &str =
+    "72d674b469a5732f69b4d6408c215040c227cc25b4c6b7c7826c16fe19e088b3";
+
+/// SHA-256 digest of the pinned `leanprover/lean4:v4.35.0` `bin/lean` stub for
+/// `x86_64-apple-darwin` (`foundation-lock.json` `distributions`).
+pub const LOCKED_LEAN_X86_64_DARWIN_SHA256: &str =
+    "3f04956c5cef436a26fd88956effdb6767d8beb0174012c19989764bd74a4f3b";
+
+/// SHA-256 digest of the pinned `leanprover/lean4:v4.35.0` `bin/lean` stub for
+/// `arm64-apple-darwin` (`foundation-lock.json` `distributions`).
+pub const LOCKED_LEAN_ARM64_DARWIN_SHA256: &str =
+    "d1d9c26a539f54fe839d2aa7760bf1ac1dd76a30b26e2c9684bebf2900038fcf";
 
 /// Core Lean runtime shared libraries required under `<prefix>/lib/` on
 /// `x86_64-unknown-linux-gnu`.
@@ -1961,7 +1976,7 @@ const REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS: &[&str] = &[
 ];
 
 /// Canonical SHA-256 allowlist for all shared libraries and linker scripts
-/// shipped under `<prefix>/lib/` in `leanprover/lean4:v4.34.1` for
+/// shipped under `<prefix>/lib/` in `leanprover/lean4:v4.35.0` for
 /// `x86_64-unknown-linux-gnu` (including both `elan` and Anneal omnibus
 /// distributions).
 pub const LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS: &[(&str, &str)] = &[
@@ -1972,34 +1987,222 @@ pub const LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS: &[(&str, &str)] = &[
     ("glibc/libm.so", "dd9e596df3c48d1805c235fc5b89161c4942dc6641200a813fa75914152d04e9"),
     ("glibc/libpthread.so", "27ba14f60ea7a4d46579879c87e206de33eaac0ccd130d87e6ef4cb3fa28cf86"),
     ("glibc/librt.so", "542ef722b42111dbeaa9f1f6579b933e7bbf1c95466f4dc3604d7905d657e924"),
-    ("lean/libInit_shared.so", "07f8c1156271ab6ec36c14c3031b5572329325d5f73dde3e89a1615d88f4e5cb"),
-    ("lean/libLake_shared.so", "ef0eb8942cd68ffb61ae573850a7181f70860580959e296c6e1a0e31ec50a38a"),
-    ("lean/libleanshared.so", "6b30cc963d065fc9d2f87f7e9cbe0682b23000ae5425bccd769c5d477fa74f13"),
-    ("lean/libleanshared_1.so", "69e900c025f40bf05c14f5b9ec48071b3130e34c96a7c45ee2eb5b6f307e19e6"),
-    ("lean/libleanshared_2.so", "38d0a03750b2e8d51161885ad597a8b4f6d3b85215c5a52aecd2b3753273cf3f"),
-    ("libLLVM-22.so", "5145af96bc961289f6dff7efc0dc7f75cbc4b91634aa3b5d517749dce5f3f300"),
-    ("libLLVM.so", "5145af96bc961289f6dff7efc0dc7f75cbc4b91634aa3b5d517749dce5f3f300"),
-    ("libLLVM.so.22.1", "5145af96bc961289f6dff7efc0dc7f75cbc4b91634aa3b5d517749dce5f3f300"),
+    ("glibc/libutil.so", "e659053ca496683d5da0e9d571c7c12cb990239a04f60ff94a8e32e6bc1f46c3"),
+    ("lean/libInit_shared.so", "7831b707e868cee76c353d26649fbd8981b2f4d7e0329af55bbf4fa9e0c69350"),
+    ("lean/libLake_shared.so", "d68867df340056b40726fde3939a9d2021901cc6944f971dd6a6a778bd9ea25b"),
+    ("lean/libleanshared.so", "efef27df56f2197139afe12f1a2b63913a05f1aba81ce88824c44100431ed8c4"),
+    ("lean/libleanshared_1.so", "691bf49d9e542a15808fad9d1f8c5df45860166f77efa57961b5335e65a3a0ed"),
+    ("lean/libleanshared_2.so", "141cbfdb3bc2016cd68e0bebc2e5494818213b462ed985afa6d975d4872fb8ec"),
+    ("libLLVM-23.so", "d156f2240517cf3e363dbe74492491494f74300a2a0513f8606f802dca2f2fbe"),
+    ("libLLVM.so", "d156f2240517cf3e363dbe74492491494f74300a2a0513f8606f802dca2f2fbe"),
+    ("libLLVM.so.23.1", "d156f2240517cf3e363dbe74492491494f74300a2a0513f8606f802dca2f2fbe"),
     ("libatomic.so", "b2d3f7d9ebf9a0d5dc9caedcb33a43f6ac1b33221ada1f029147d8a66db43c09"),
     ("libatomic.so.1", "b2d3f7d9ebf9a0d5dc9caedcb33a43f6ac1b33221ada1f029147d8a66db43c09"),
     ("libatomic.so.1.2.0", "b2d3f7d9ebf9a0d5dc9caedcb33a43f6ac1b33221ada1f029147d8a66db43c09"),
     ("libc++.so", "9a82146864488c9d491a6e60be5af3ca986a9af57f6057763c5c0a8dda85a66e"),
-    ("libc++.so.1", "0ec88ab403524f6c3bc3d9029772b97d9af08837267a2973bf6b24fa79119704"),
-    ("libc++.so.1.0", "0ec88ab403524f6c3bc3d9029772b97d9af08837267a2973bf6b24fa79119704"),
-    ("libc++abi.so", "3cb42a1a34f48dd20da4aa7559e634ca2eaeab6b019869fd060f90128ae3cb8b"),
-    ("libc++abi.so.1", "3cb42a1a34f48dd20da4aa7559e634ca2eaeab6b019869fd060f90128ae3cb8b"),
-    ("libc++abi.so.1.0", "3cb42a1a34f48dd20da4aa7559e634ca2eaeab6b019869fd060f90128ae3cb8b"),
-    ("libclang-cpp.so", "e11640dbbd29d2abebcdb62f8e90e8a965d7276df914e3cdcfd5263f427208eb"),
-    ("libclang-cpp.so.22.1", "e11640dbbd29d2abebcdb62f8e90e8a965d7276df914e3cdcfd5263f427208eb"),
-    ("libgcc_s.so", "69a56a9993b7729b29b274e65016031c81f2397f176ed5ad44d59bd50425e0bd"),
+    ("libc++.so.1", "f074b78d387f3b0db490e3e61289300ee4cf3c4cdb89a7485983e5605cee6c68"),
+    ("libc++.so.1.0", "f074b78d387f3b0db490e3e61289300ee4cf3c4cdb89a7485983e5605cee6c68"),
+    ("libc++abi.so", "43ae4baf280de152662d88ed938cef229022900e13457683b6a19ae82fafac66"),
+    ("libc++abi.so.1", "43ae4baf280de152662d88ed938cef229022900e13457683b6a19ae82fafac66"),
+    ("libc++abi.so.1.0", "43ae4baf280de152662d88ed938cef229022900e13457683b6a19ae82fafac66"),
+    ("libclang-cpp.so", "d7adb9dfd7170742a0dce7773e4ffe5903830b11c2af316908058516017fcc92"),
+    ("libclang-cpp.so.23.1", "d7adb9dfd7170742a0dce7773e4ffe5903830b11c2af316908058516017fcc92"),
+    ("libgcc_s.so", "3f499bb3b14f33c5c321f52015d385c145c7bd4551a66c5fcff4262c833f2d2a"),
     ("libgcc_s.so.1", "3f499bb3b14f33c5c321f52015d385c145c7bd4551a66c5fcff4262c833f2d2a"),
-    ("libunwind.so", "c54929622b0991b21088050bf3f23d6756d3d2e082acd293b0e788ddc901da72"),
-    ("libunwind.so.1", "c54929622b0991b21088050bf3f23d6756d3d2e082acd293b0e788ddc901da72"),
-    ("libunwind.so.1.0", "c54929622b0991b21088050bf3f23d6756d3d2e082acd293b0e788ddc901da72"),
+    ("libunwind.so", "da12c79a1651232a6c36a2844e01c612d5e002d759401356c5a8ac597f7e2890"),
+    ("libunwind.so.1", "da12c79a1651232a6c36a2844e01c612d5e002d759401356c5a8ac597f7e2890"),
+    ("libunwind.so.1.0", "da12c79a1651232a6c36a2844e01c612d5e002d759401356c5a8ac597f7e2890"),
     ("libz.so", "d0aeafffcfe309a107a857dfa1f9afd0db90796d32c2b735a3959eccb317f5b4"),
     ("libz.so.1", "d0aeafffcfe309a107a857dfa1f9afd0db90796d32c2b735a3959eccb317f5b4"),
     ("libz.so.1.2.11", "d0aeafffcfe309a107a857dfa1f9afd0db90796d32c2b735a3959eccb317f5b4"),
 ];
+
+/// Core Lean runtime shared libraries required under `<prefix>/lib/` on
+/// `aarch64-unknown-linux-gnu`.
+const REQUIRED_LEAN_AARCH64_LINUX_RUNTIME_LIBS: &[&str] = &[
+    "lean/libInit_shared.so",
+    "lean/libLake_shared.so",
+    "lean/libleanshared.so",
+    "lean/libleanshared_1.so",
+    "lean/libleanshared_2.so",
+];
+
+/// Canonical SHA-256 allowlist for all shared libraries and linker scripts
+/// shipped under `<prefix>/lib/` in `leanprover/lean4:v4.35.0` for
+/// `aarch64-unknown-linux-gnu` (including both `elan` and Anneal omnibus
+/// distributions).
+pub const LOCKED_LEAN_AARCH64_LINUX_RUNTIME_LIBS: &[(&str, &str)] = &[
+    ("glibc/ld-linux.so", "38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6"),
+    ("glibc/ld.so", "38de11f9f824a2e4b28a05709d77128c3c71f6e625ec7838dde9f8c9203407e6"),
+    ("glibc/libc.so", "5e605530556b66f5f95aa1cec951e34f4ff415fa417930320a72bdf21ace0beb"),
+    ("glibc/libdl.so", "2cb2b25c9edef394a13cad814910f5a820eb4103420aed073245cb857eb1e099"),
+    ("glibc/libm.so", "2fbc417dbfbd497863b54660e0c32880087b467fbd897e1b60afaeb7cf86a95a"),
+    ("glibc/libpthread.so", "895dff07c815a9cd5107087e009510466c52a798547cbd6e24776a1ed88d9759"),
+    ("glibc/librt.so", "a992bc6b7a365bba04851abacc78d764aa9b9b05922da1e7e8ae568f1185d4a4"),
+    ("glibc/libutil.so", "7b28d1c339ecafa959e3e777351ceb99d964b451f27f6307b626c55c14b628e8"),
+    ("lean/libInit_shared.so", "666ab507cd0de8e99a60e5a02a1bf8753fd05f9f215c733d87a525acbfbfc1a0"),
+    ("lean/libLake_shared.so", "04df57bb0d177d2eaf3f566f5daf5cb2403d867aef02be0f493756dbf6f3c4fd"),
+    ("lean/libleanshared.so", "fd65313b39ab6fc7c13e3bea8fdf6c9ff39e1e4e6e845be208fb61b1bd8005b7"),
+    ("lean/libleanshared_1.so", "6684dce2d05249b4dc65949dc4afeb5dbb367654f1f4869cc3bde69ab299b044"),
+    ("lean/libleanshared_2.so", "884247dd0cbdf9e371e6b993aadc55749cf9b36cf8a07fdcb6af6a95d9da44d2"),
+    ("libLLVM-23.so", "9311408569139fb507950a3d93991498f83fead1a3f3e54f1c234bd7b8d5731c"),
+    ("libLLVM.so", "9311408569139fb507950a3d93991498f83fead1a3f3e54f1c234bd7b8d5731c"),
+    ("libLLVM.so.23.1", "9311408569139fb507950a3d93991498f83fead1a3f3e54f1c234bd7b8d5731c"),
+    ("libatomic.so", "129877c8c9cd6ba0d039ba238b510ac3ce2e134fd7829fa831b58929262c053c"),
+    ("libatomic.so.1", "129877c8c9cd6ba0d039ba238b510ac3ce2e134fd7829fa831b58929262c053c"),
+    ("libatomic.so.1.2.0", "129877c8c9cd6ba0d039ba238b510ac3ce2e134fd7829fa831b58929262c053c"),
+    ("libc++.so", "9a82146864488c9d491a6e60be5af3ca986a9af57f6057763c5c0a8dda85a66e"),
+    ("libc++.so.1", "0b4478e2754fe0626475add778269c4bf93c0c8b0f53210ecc5e1b4417dba839"),
+    ("libc++.so.1.0", "0b4478e2754fe0626475add778269c4bf93c0c8b0f53210ecc5e1b4417dba839"),
+    ("libc++abi.so", "aabd67c0715d8c299f6be2b2a589673956e18e717fb63528249e55bad149d28b"),
+    ("libc++abi.so.1", "aabd67c0715d8c299f6be2b2a589673956e18e717fb63528249e55bad149d28b"),
+    ("libc++abi.so.1.0", "aabd67c0715d8c299f6be2b2a589673956e18e717fb63528249e55bad149d28b"),
+    ("libclang-cpp.so", "47846a605d442bbe04e4953143221d7abf74080d320a442ff8810741ad42e6da"),
+    ("libclang-cpp.so.23.1", "47846a605d442bbe04e4953143221d7abf74080d320a442ff8810741ad42e6da"),
+    ("libgcc_s.so", "a8a1f52f29c686142b28d2d25654dfe5d2312a061da14e5361c1964261afa926"),
+    ("libgcc_s.so.1", "a8a1f52f29c686142b28d2d25654dfe5d2312a061da14e5361c1964261afa926"),
+    ("libunwind.so", "bd0a69ab72f52f37b369fb379af4352c80909de9cbadd6668211bc14e2010522"),
+    ("libunwind.so.1", "bd0a69ab72f52f37b369fb379af4352c80909de9cbadd6668211bc14e2010522"),
+    ("libunwind.so.1.0", "bd0a69ab72f52f37b369fb379af4352c80909de9cbadd6668211bc14e2010522"),
+    ("libz.so", "4b55eaf79999ab7418a50e17b9a84d3677ec573377842db30ecaa3873f05dae2"),
+    ("libz.so.1", "4b55eaf79999ab7418a50e17b9a84d3677ec573377842db30ecaa3873f05dae2"),
+    ("libz.so.1.2.11", "4b55eaf79999ab7418a50e17b9a84d3677ec573377842db30ecaa3873f05dae2"),
+];
+
+/// Core Lean runtime shared libraries required under `<prefix>/lib/` on
+/// `x86_64-apple-darwin`.
+const REQUIRED_LEAN_X86_64_DARWIN_RUNTIME_LIBS: &[&str] = &[
+    "lean/libInit_shared.dylib",
+    "lean/libLake_shared.dylib",
+    "lean/libleanshared.dylib",
+    "lean/libleanshared_1.dylib",
+    "lean/libleanshared_2.dylib",
+];
+
+/// Canonical SHA-256 allowlist for all shared libraries and linker scripts
+/// shipped under `<prefix>/lib/` in `leanprover/lean4:v4.35.0` for
+/// `x86_64-apple-darwin` (including both `elan` and Anneal omnibus
+/// distributions).
+pub const LOCKED_LEAN_X86_64_DARWIN_RUNTIME_LIBS: &[(&str, &str)] = &[
+    (
+        "lean/libInit_shared.dylib",
+        "ee905b72cbcbb5dec34278c323190d147cac48f8e9b2f234fff0d0abc7b51a7f",
+    ),
+    (
+        "lean/libLake_shared.dylib",
+        "8c80f23571316e90d1cd2d28b549eb22438df521012e4910d651b7c9de330d6b",
+    ),
+    (
+        "lean/libleanshared.dylib",
+        "abc3920d022ef5a1cb300d1a8bab1c30773a14061c5c20d451640ea1cdc424e5",
+    ),
+    (
+        "lean/libleanshared_1.dylib",
+        "037d08a01c74f90f8e29fb5bdccfcdcf1eb202163d80acaf0418d511be12f264",
+    ),
+    (
+        "lean/libleanshared_2.dylib",
+        "b5051a05dbc9c8dae47175f91be1831712a9b05333ccf5bfd5f691f498f7cc5a",
+    ),
+    ("libLLVM-23.dylib", "6d238c3dd997e92e56d3982c135f404ae5585c0c7f12f95f2402391ab56c0f07"),
+    ("libLLVM.23.1.dylib", "6d238c3dd997e92e56d3982c135f404ae5585c0c7f12f95f2402391ab56c0f07"),
+    ("libLLVM.dylib", "6d238c3dd997e92e56d3982c135f404ae5585c0c7f12f95f2402391ab56c0f07"),
+    ("libc/libc++.dylib", "8419b6d4d15b39b77ef2eddc2e9b938ac995f0349a8afdc9578959c12cbb32b8"),
+    ("libclang-cpp.23.1.dylib", "876dec643a6265d360d72746af3365cf0d061d0d3c5b7582d00353cd56292308"),
+    ("libclang-cpp.dylib", "876dec643a6265d360d72746af3365cf0d061d0d3c5b7582d00353cd56292308"),
+];
+
+/// Core Lean runtime shared libraries required under `<prefix>/lib/` on
+/// `arm64-apple-darwin`.
+const REQUIRED_LEAN_ARM64_DARWIN_RUNTIME_LIBS: &[&str] = &[
+    "lean/libInit_shared.dylib",
+    "lean/libLake_shared.dylib",
+    "lean/libleanshared.dylib",
+    "lean/libleanshared_1.dylib",
+    "lean/libleanshared_2.dylib",
+];
+
+/// Canonical SHA-256 allowlist for all shared libraries and linker scripts
+/// shipped under `<prefix>/lib/` in `leanprover/lean4:v4.35.0` for
+/// `arm64-apple-darwin` (including both `elan` and Anneal omnibus
+/// distributions).
+pub const LOCKED_LEAN_ARM64_DARWIN_RUNTIME_LIBS: &[(&str, &str)] = &[
+    (
+        "lean/libInit_shared.dylib",
+        "b788cf0d038e33afe699fa994c52bcee3bf072d84ac71901739d870369ec318b",
+    ),
+    (
+        "lean/libLake_shared.dylib",
+        "43e2aa2877eccaeb9d57a6d01b5947e02b71070e99099939a07bfad113bab270",
+    ),
+    (
+        "lean/libleanshared.dylib",
+        "cd332259fb604bf910288efdbf6f840dc35e00972a7df13aea2b717dacf8cddb",
+    ),
+    (
+        "lean/libleanshared_1.dylib",
+        "2a10216dd8fd3dadae11dbbe4863162db13eaaf3cecfa82a691bb22cbf062f2a",
+    ),
+    (
+        "lean/libleanshared_2.dylib",
+        "7e5de27f8138151784f77cdfb9ea1f630cf32d36e8fe6acdc862bba51a65d566",
+    ),
+    ("libLLVM-23.dylib", "1c1d843be4fc453cbe3c4baa658b6f8d6b647ca3f49fc60483f22f98b89425b7"),
+    ("libLLVM.23.1.dylib", "1c1d843be4fc453cbe3c4baa658b6f8d6b647ca3f49fc60483f22f98b89425b7"),
+    ("libLLVM.dylib", "1c1d843be4fc453cbe3c4baa658b6f8d6b647ca3f49fc60483f22f98b89425b7"),
+    ("libc/libc++.dylib", "0eceef276b13a298c93358b9a2d5d42088c8bff94573270c3ac2a521d2a7918a"),
+    ("libclang-cpp.23.1.dylib", "09902b5e867ef74d8fa67dcc28aa74093e9de959b981e6d9611d03c57af81b44"),
+    ("libclang-cpp.dylib", "09902b5e867ef74d8fa67dcc28aa74093e9de959b981e6d9611d03c57af81b44"),
+];
+
+/// Runtime shared-library catalog for one pinned Lean distribution.
+#[derive(Debug, Clone, Copy)]
+pub struct LockedLeanRuntime {
+    /// Names the target triple of the distribution.
+    pub triple: &'static str,
+    /// Holds the SHA-256 digest of the distribution's `bin/lean` stub.
+    pub lean_sha256: &'static str,
+    /// Lists the core Lean runtime libraries that must be present.
+    pub required: &'static [&'static str],
+    /// Maps every permitted runtime library path under `<prefix>/lib/` to its
+    /// SHA-256 digest.
+    pub libs: &'static [(&'static str, &'static str)],
+}
+
+/// Lists the runtime shared-library catalogs of every pinned Lean
+/// distribution in [`LOCKED_LEAN_SHA256`].
+pub const LOCKED_LEAN_RUNTIMES: [LockedLeanRuntime; 4] = [
+    LockedLeanRuntime {
+        triple: "x86_64-unknown-linux-gnu",
+        lean_sha256: LOCKED_LEAN_X86_64_LINUX_SHA256,
+        required: REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+        libs: LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+    },
+    LockedLeanRuntime {
+        triple: "aarch64-unknown-linux-gnu",
+        lean_sha256: LOCKED_LEAN_AARCH64_LINUX_SHA256,
+        required: REQUIRED_LEAN_AARCH64_LINUX_RUNTIME_LIBS,
+        libs: LOCKED_LEAN_AARCH64_LINUX_RUNTIME_LIBS,
+    },
+    LockedLeanRuntime {
+        triple: "x86_64-apple-darwin",
+        lean_sha256: LOCKED_LEAN_X86_64_DARWIN_SHA256,
+        required: REQUIRED_LEAN_X86_64_DARWIN_RUNTIME_LIBS,
+        libs: LOCKED_LEAN_X86_64_DARWIN_RUNTIME_LIBS,
+    },
+    LockedLeanRuntime {
+        triple: "arm64-apple-darwin",
+        lean_sha256: LOCKED_LEAN_ARM64_DARWIN_SHA256,
+        required: REQUIRED_LEAN_ARM64_DARWIN_RUNTIME_LIBS,
+        libs: LOCKED_LEAN_ARM64_DARWIN_RUNTIME_LIBS,
+    },
+];
+
+/// Returns the runtime shared-library catalog for the pinned Lean
+/// distribution whose `bin/lean` digest is `lean_sha256`, if any.
+pub fn locked_lean_runtime(lean_sha256: &str) -> Option<&'static LockedLeanRuntime> {
+    LOCKED_LEAN_RUNTIMES.iter().find(|rt| rt.lean_sha256.eq_ignore_ascii_case(lean_sha256))
+}
 
 fn is_dynamic_runtime_lib_candidate(name: &str) -> bool {
     name.ends_with(".so")
@@ -2144,23 +2347,22 @@ fn walk_and_check_runtime_lib_dir(
 /// or `<prefix>/lib`) against pinned distribution digests.
 ///
 /// Returns `Ok(true)` when runtime shared libraries for `lean_sha256` were
-/// checked and matched, or `Ok(false)` only for distributions whose runtime
-/// shared-library manifest is not yet catalogued in this build (currently
-/// non-`x86_64-unknown-linux-gnu` triples).
+/// checked and matched, or `Ok(false)` only when `lean_sha256` names no
+/// distribution in [`LOCKED_LEAN_RUNTIMES`] (never the case for a binary
+/// already authenticated against [`LOCKED_LEAN_SHA256`]).
 pub fn verify_sysroot_runtime_libs_for_sha(
     prefix: &Path,
     lean_sha256: &str,
 ) -> Result<bool, Failure> {
-    if !lean_sha256.eq_ignore_ascii_case(LOCKED_LEAN_X86_64_LINUX_SHA256) {
+    let Some(runtime) = locked_lean_runtime(lean_sha256) else {
         return Ok(false);
-    }
+    };
     check_no_dynamic_libs_in_bin(&prefix.join("bin"))?;
     let lib_root = prefix.join("lib");
-    let allowed: BTreeMap<&str, &str> =
-        LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS.iter().copied().collect();
+    let allowed: BTreeMap<&str, &str> = runtime.libs.iter().copied().collect();
     let mut seen = BTreeSet::new();
     walk_and_check_runtime_lib_dir(&lib_root, &lib_root, &allowed, &mut seen)?;
-    for &required in REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS {
+    for &required in runtime.required {
         if !seen.contains(required) {
             return Err(Failure::new(
                 2,
@@ -2662,7 +2864,7 @@ mod default_lean_path_tests {
         );
         assert_eq!(
             elan,
-            PathBuf::from("/home/alice/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean")
+            PathBuf::from("/home/alice/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
         );
 
         // Per XDG spec (matching `dirs::cache_dir`), relative `XDG_CACHE_HOME`
@@ -2682,7 +2884,7 @@ mod default_lean_path_tests {
             );
             assert_eq!(
                 elan,
-                PathBuf::from("/home/bob/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean")
+                PathBuf::from("/home/bob/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
             );
         }
 
@@ -2702,7 +2904,7 @@ mod default_lean_path_tests {
         );
         assert_eq!(
             elan,
-            PathBuf::from("/Users/alice/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean")
+            PathBuf::from("/Users/alice/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
         );
 
         for empty_or_none in [None, Some(OsStr::new(""))] {
@@ -2716,7 +2918,7 @@ mod default_lean_path_tests {
             );
             assert_eq!(
                 elan,
-                PathBuf::from("/root/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean")
+                PathBuf::from("/root/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
             );
         }
 
@@ -2734,7 +2936,7 @@ mod default_lean_path_tests {
         );
         assert_eq!(
             elan,
-            PathBuf::from("/root/.elan/toolchains/leanprover--lean4---v4.34.1/bin/lean")
+            PathBuf::from("/root/.elan/toolchains/leanprover--lean4---v4.35.0/bin/lean")
         );
     }
 
@@ -2748,7 +2950,7 @@ mod default_lean_path_tests {
         let home_cache_lean = home.join(".cache/anneal/toolchain/v1/lean/bin/lean");
         let macos_cache_lean = home.join("Library/Caches/anneal/toolchain/v1/lean/bin/lean");
         let home_tc_lean = home.join("anneal/toolchain/v1/lean/bin/lean");
-        let elan_lean = home.join(".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean");
+        let elan_lean = home.join(".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean");
 
         for p in [&xdg_lean, &home_cache_lean, &macos_cache_lean, &home_tc_lean, &elan_lean] {
             fs::create_dir_all(p.parent().unwrap()).unwrap();

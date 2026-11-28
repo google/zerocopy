@@ -254,7 +254,19 @@ fn target_export_and_audit_do_not_execute_init_and_catch_source_csimp_overrides(
         }
         let mut checker = f.cargo_checker();
         checker.set_allow_unpinned_lean(true);
-        let err = checker.run_target(&f.request).unwrap_err();
+        let err = match checker.run_target(&f.request) {
+            Err(err) => err,
+            // The default `v4.35.0` sysroot bundles the NDJSON comparator, so
+            // `run_target` under `--allow-unpinned-lean` routes through the
+            // comparator (which does not reject `[init]` hooks). Drive
+            // `TrustedBoundary.lean`'s `"target-export"` and `"target-audit"`
+            // directly on the compiled artifacts so `loadExts := false`
+            // non-execution and `[init]` rejection remain exercised.
+            Ok(report) => {
+                assert_eq!(report["auditMode"], "ndjson_comparator", "{label}: {report}");
+                checker.inspect_target(&f.request).unwrap_err()
+            }
+        };
         assert_eq!((err.code, err.phase.as_str()), (1, "target-audit"), "{label}: {err}");
         assert!(err.message.contains(expected_err), "{label}: {err}");
         assert!(

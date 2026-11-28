@@ -1,807 +1,807 @@
 {
-  "build_lean_toolchain": "leanprover/lean4:v4.34.1",
+  "build_lean_toolchain": "leanprover/lean4:v4.35.0",
   "commit": "c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a",
   "execution_machine_closure": [
     {
       "module": "Miri.ABI.Size",
-      "olean_sha256": "7d8a0ebacb100cf9d4a2bc181044ee4637aab293913c609809577713021bc304",
+      "olean_sha256": "afa1e0b3a7749b62371db9a9fdc2a80b7195f9a896a35a7291cd77a0411156b9",
       "path": "Miri/ABI/Size.lean"
     },
     {
       "module": "Miri.ABI.Align",
-      "olean_sha256": "a521827fa003d9c7967ac7055eb444036255fd843d42636aabff24dc87fe5671",
+      "olean_sha256": "50e2ba02ae4fa2c8a90e1bc0d64d0267fcfdf109413759b52b632d18adaba241",
       "path": "Miri/ABI/Align.lean"
     },
     {
       "module": "Miri.ABI.WrappingRange",
-      "olean_sha256": "b6c627adec53d04dd167041feaa764c15a6c33ba2b20656366590d63fdcf229d",
+      "olean_sha256": "2b6dfe26a69b24c537d6ff5ae226dc79ba253cf8548d43b85611187a6919eaed",
       "path": "Miri/ABI/WrappingRange.lean"
     },
     {
       "module": "Miri.ABI.RuntimeLayout",
-      "olean_sha256": "b8f1534e5f4e24ddc27c1f7b27a9fb392a7f67bc936f8c8c438c52cbe7fc1c7c",
+      "olean_sha256": "6b3acf617288cb0743ecc5bbc23aa3a53ff5c9a28953f546fdcf8e51724cd303",
       "path": "Miri/ABI/RuntimeLayout.lean"
     },
     {
       "module": "Miri.ABI.Layout",
-      "olean_sha256": "11e8c8eea8345873ecd2db359cfaaa7378537abc3904ed6dd652b4001479ba05",
+      "olean_sha256": "ced1457c73a91da6ec6f2e5f58629b870aca1bf0fcfbf6d6bcbc03ebaad15631",
       "path": "Miri/ABI/Layout.lean"
     },
     {
       "module": "Miri.ABI.CallConv",
-      "olean_sha256": "326ca066e16872ac2310a31b5eb37b3bab434759897a19cde843c79b91f822e0",
+      "olean_sha256": "55bfe300fc8008e707452d037affba977b59e42cd83e2de8cc27dd5f90627359",
       "path": "Miri/ABI/CallConv.lean"
     },
     {
       "module": "Miri.ABI.FnAbi",
-      "olean_sha256": "0d5b4a40c0377abc9f1d5771f10c732ae156bb6da374a3856e7d07cd9d5cb6ed",
+      "olean_sha256": "f09e4eac76ec082a0a7a25e74ed43f21de06f88a9c1a0a20ceca3311d5223ffa",
       "path": "Miri/ABI/FnAbi.lean"
     },
     {
       "module": "Miri.Interpreter.OperandPath",
-      "olean_sha256": "16e2216a25699b150c200ef76b204b5b6ac31899fe563183a6013b042035a260",
+      "olean_sha256": "efdf4b8ae9e33bfb65689e65a8301165c0701031396298963c974e2438188c79",
       "path": "Miri/Interpreter/OperandPath.lean"
     },
     {
       "module": "Miri.Memory.ScalarInt",
-      "olean_sha256": "2a8cf0b20a75072e13573fca2e74eca865f9a4e14293fd6e5315e948767e79c0",
+      "olean_sha256": "223dc96ce5f6a99578f231a2eb51089f29ff21b631489251538d6b9bcb1d6df8",
       "path": "Miri/Memory/ScalarInt.lean"
     },
     {
       "module": "Miri.Memory.Identity",
-      "olean_sha256": "e54724322035ad310e39b68a4583ddc85b244498cdeef01a15c7a8a663fbc631",
+      "olean_sha256": "a24a343a1a0694f29647ba33e8f8c0916c7205cf675a5056cba88d7b2e39e6eb",
       "path": "Miri/Memory/Identity.lean"
     },
     {
       "module": "Miri.Memory.Pointer",
-      "olean_sha256": "19f2f8d967fd3acdb97b604d47396dd9ef0e0826300420507e49ad45301790a1",
+      "olean_sha256": "3500ef00ddb5d153c073ed4d8b26fa76470e39dd6461d905c35c8c7f95b539a2",
       "path": "Miri/Memory/Pointer.lean"
     },
     {
       "module": "Miri.Memory.CtfeProvenance",
-      "olean_sha256": "1893a9fe9ad5791968cf9b4f8f6e967031a65449e54920d86c05888725d3cf99",
+      "olean_sha256": "88a98631a9ed6ec4f3bd81586dc13cd9ded7f9084c2127baf6a3b257497ba63c",
       "path": "Miri/Memory/CtfeProvenance.lean"
     },
     {
       "module": "Miri.Memory.Scalar",
-      "olean_sha256": "4ec95a9fd5e71bdd56fc318f2401e0c3008d42d2884f616d960c1d41c5ae81e8",
+      "olean_sha256": "a2d731b8c3f0b3ca1baf3a0804103cdba8ab6a4b014217ff21c12b2a3c67e979",
       "path": "Miri/Memory/Scalar.lean"
     },
     {
       "module": "Miri.Interpreter.Immediate",
-      "olean_sha256": "8eb012347110499a47641300e1184df09cebb1b7265cfc0992f98e8a7d0ca9cf",
+      "olean_sha256": "51c8f1b6217ae959a20719aab8476e0332b6ccd70d120cc935640576532b9b87",
       "path": "Miri/Interpreter/Immediate.lean"
     },
     {
       "module": "Miri.Memory.NativeBuffer",
-      "olean_sha256": "bf011faf6dc8a96cbc07933293589cb0b7c3ba8e0c086d8d161342fcf2ed152b",
+      "olean_sha256": "ef733901ad7ac5f9f71b7732eca8f5316e8655017a440fd7e352733d806785cf",
       "path": "Miri/Memory/NativeBuffer.lean"
     },
     {
       "module": "Miri.Memory.AllocRange",
-      "olean_sha256": "68bfb9890f9898c6d9d471e51f1ef2d805ee7aa66b9733443d96a3fc131d2be9",
+      "olean_sha256": "a7e980ff1c5a6224031d825043e8e153e61b36e51f59fa195d0b789640c955a6",
       "path": "Miri/Memory/AllocRange.lean"
     },
     {
       "module": "Miri.Memory.InitMask",
-      "olean_sha256": "f8c459dd6f4e76adee3239fcb114d4335123e486bb92339f685d820722a5528f",
+      "olean_sha256": "8a7b41fb2942d5b710f6b7050326b19e88561f1db84c4964201ba6e92973d3d8",
       "path": "Miri/Memory/InitMask.lean"
     },
     {
       "module": "Miri.Memory.QSortProof",
-      "olean_private_sha256": "a0a34e960b375417d49d53513148cd3afca0e8b72c3c20b44eea203f796850c6",
-      "olean_server_sha256": "4e9abb56a93edfecaa20dbbab4659261d9585f0b52d9efd29a3e6062d35b96fc",
-      "olean_sha256": "d970a908b18afc56abc092903090a8edb2dedeaf65659c27a62e44a7848cad3f",
+      "olean_private_sha256": "1e9bafaa3624e3b121ddb82f81647ea86fae2432e28076c0b4538c682f152b9d",
+      "olean_server_sha256": "35aac0ad80415354a1f6f1259126e6f030379b5ade994b48cf8279c8becee3c0",
+      "olean_sha256": "65e95bdd24a3cda5e8725042d651aa35215863447b42c004f13b4ab53d493de0",
       "path": "Miri/Memory/QSortProof.lean"
     },
     {
       "module": "Miri.Memory.ProvenanceMap",
-      "olean_sha256": "945bd7ef8d487a86ff5825a2f2147c6509122d64e8795d78fc13d48a72cd9e00",
+      "olean_sha256": "2330d8cc88eca8685176e81784913fae0b34e1b20c0f3e2123bd9b8e3c7615e0",
       "path": "Miri/Memory/ProvenanceMap.lean"
     },
     {
       "module": "Miri.Memory.Allocation",
-      "olean_sha256": "cb4149d34a4907b8f8a27706572a1b237ff4df36ddd11b6c046a52990f426306",
+      "olean_sha256": "15ab7bb8347b91e171614d52c53b747bc6684d8fbe77ae057556cb3a00836dea",
       "path": "Miri/Memory/Allocation.lean"
     },
     {
       "module": "Miri.Memory.Access",
-      "olean_sha256": "b991f536eea9aca7007657b50c2f01a038a62fa67472663198aa604a7180601d",
+      "olean_sha256": "e0e627930a19b7e6d97880d348d1bd7a01728323fe24ca58623fb82968d90f3a",
       "path": "Miri/Memory/Access.lean"
     },
     {
       "module": "Miri.Interpreter.PointerOffset",
-      "olean_sha256": "dfbd33cbb4bf35a981304adc746e5f582c223e91139d7edb962b365fa9e7b87e",
+      "olean_sha256": "e0a53d1315aa066135435ae0a5758883170a10c0e957cb7031baf23ab5f9c0b3",
       "path": "Miri/Interpreter/PointerOffset.lean"
     },
     {
       "module": "Miri.Interpreter.Operand",
-      "olean_sha256": "09a49cb44bc4f3db67108e218818dacd4dd08d56f95990ec4bc43addcb42635f",
+      "olean_sha256": "27c92123f5d303452afcb938cbb525737f3b52db7ced09eaa068bb9b1d886d7e",
       "path": "Miri/Interpreter/Operand.lean"
     },
     {
       "module": "Miri.Memory.KeyedArray",
-      "olean_sha256": "878ea4c878ac3ba90f469402cd74777e431d409e18017e230c2f5bbd79f41411",
+      "olean_sha256": "cdce5d04a801efb44bd8dbfac4f1c7d25d512249706c9f6869598cd788629d96",
       "path": "Miri/Memory/KeyedArray.lean"
     },
     {
       "module": "Miri.Memory.MemoryState",
-      "olean_sha256": "0688e1145b4607a0256fcdc2b7ad46128043d9822a0c124c3951c79951b9b4de",
+      "olean_sha256": "3ec4baf1a3a0760359a0f9b78186b77b688dd654f9ffaf6edd51ce36af1dfe62",
       "path": "Miri/Memory/MemoryState.lean"
     },
     {
       "module": "Miri.Memory.AllocationAccess",
-      "olean_sha256": "a88d5042f7d1009b395c12a2558dfea25a11c7babb5bbc87a300e2c4d4afb5f0",
+      "olean_sha256": "b022f5d562d2ac2fed602d0fdb6ea7f957f4d178e8123deeb7595f480316aa87",
       "path": "Miri/Memory/AllocationAccess.lean"
     },
     {
       "module": "Miri.Interpreter.MemoryOperand",
-      "olean_sha256": "8c012d474526841fef6c13798d12aaab11f439c45dc9dc6302de29ebd0cfc167",
+      "olean_sha256": "8a43c773fcfedcfa55301c063033fbcc98c207632ef441a01c62274cf93793e6",
       "path": "Miri/Interpreter/MemoryOperand.lean"
     },
     {
       "module": "Miri.Interpreter.LocalsIdentity",
-      "olean_sha256": "2fe0a73e0d1a824fe520e15b67dcb6766c8173183dae086def34e6d68dbcdedb",
+      "olean_sha256": "5ffa3bec31c3c74822f665c763070072875e26468016d44db03e2d127089f544",
       "path": "Miri/Interpreter/LocalsIdentity.lean"
     },
     {
       "module": "Miri.MIR.Operators",
-      "olean_sha256": "7fba8ffb6cc7f14372530a1f4de56d87f09b08bacfae1c93daa7d654f6ac7c2e",
+      "olean_sha256": "0945af22cc072209a6f13ba5d802bc55654f6e510a03b9ab79b66aa436427e1c",
       "path": "Miri/MIR/Operators.lean"
     },
     {
       "module": "Miri.MIR.Syntax",
-      "olean_sha256": "a24e68e1f6835d5e6a858e9d4364703b7637d527efe9849bb46ac7f56d84a9d9",
+      "olean_sha256": "cf8ca75492662e6660301efd26a6e6c06b64ee5bf999244f4fa2288e77b052e7",
       "path": "Miri/MIR/Syntax.lean"
     },
     {
       "module": "Miri.Interpreter.PlaceTypes",
-      "olean_sha256": "20c84557e9a3b671caa745ed9bc6b53abce27604fb903ae8ef45f315cb143002",
+      "olean_sha256": "828c34dbc11b3e6e5f11d4c9f5275e90d3d210007f8ee81ab209e65007659b0b",
       "path": "Miri/Interpreter/PlaceTypes.lean"
     },
     {
       "module": "Miri.Interpreter.BodyIdentity",
-      "olean_sha256": "d6287a17a37965183c45c0aaa7925c2fb083908bc2083b12095bd5c77b0ea8ee",
+      "olean_sha256": "3f1212127b789ba81815c514e84b4631127dd5571dae6b90259a0f5b231cdc78",
       "path": "Miri/Interpreter/BodyIdentity.lean"
     },
     {
       "module": "Miri.Interpreter.Instance",
-      "olean_sha256": "d0d703b322cc2ec906e6579cc3ef45b27cef41b58cafbe904c97eed25ef75b83",
+      "olean_sha256": "720f83bef2f3d4d0315d6be8c1a45bb54b545c873c48dfd583080302f16f08eb",
       "path": "Miri/Interpreter/Instance.lean"
     },
     {
       "module": "Miri.Interpreter.Stack",
-      "olean_sha256": "32906ce8d80aaa724bf41cbbef56677109f931aa33d506797dc1b7031072a15c",
+      "olean_sha256": "fbcc681994e9859ccfbef4f60db06fd0c7b9ef27bd72fe681c6132d69158ff24",
       "path": "Miri/Interpreter/Stack.lean"
     },
     {
       "module": "Miri.Concurrency.Termination",
-      "olean_sha256": "9a37974b3fcd9e2578a8adc472b0bb81da1f15525501528291a49860f5ae8cb8",
+      "olean_sha256": "384ff6857fda92fb785621ac1efcb645fb665182eb0c898efd70a15eed6199fe",
       "path": "Miri/Concurrency/Termination.lean"
     },
     {
       "module": "Miri.Interpreter.Step",
-      "olean_sha256": "022f8ba9ee8863392e83a7e71fe8775717a7fd86e79b403c72cbd363dadfd70e",
+      "olean_sha256": "19b2718e8f3b72f4713088d23977a48a1861e14ad63bcd6b16e09ddc5d5d8854",
       "path": "Miri/Interpreter/Step.lean"
     },
     {
       "module": "Miri.Interpreter.ControlFlow",
-      "olean_sha256": "14ce776fac991659167dd9b158cc24ffff41511eb01bf2aed0a4149ef45ac6a7",
+      "olean_sha256": "8b642198014dfa9878779406c426cea9be7fcd3613dbdd3a390dbda2c6b51ea8",
       "path": "Miri/Interpreter/ControlFlow.lean"
     },
     {
       "module": "Miri.Interpreter.IntegerOps",
-      "olean_sha256": "19361346f3097e3ac2e9ce9af987c6c61c76681550b8a7d1c2e571302624596c",
+      "olean_sha256": "ab0991daf3219f7caacbcbc98ab19747c4d032ceb862dfb432dd1057c0f61dbd",
       "path": "Miri/Interpreter/IntegerOps.lean"
     },
     {
       "module": "Miri.Interpreter.Projection",
-      "olean_sha256": "e210729f1246808ed1d4a79459a8d25af4f6fe8aa3515ae8b60f3ac2c001ef6f",
+      "olean_sha256": "0b6227b09f72a1c7a90a9173950f4b3937e50342f0ed5d82048d4c2876da7d32",
       "path": "Miri/Interpreter/Projection.lean"
     },
     {
       "module": "Miri.TreeBorrows.Permissions",
-      "olean_sha256": "0caa9890e9c39f13007cf3ce15ca40541370e94c566c69c0059828172abc9dae",
+      "olean_sha256": "96cff79e7433c90ca6e8ddbe9d26155de268f840a570c4541f80a0abed965c62",
       "path": "Miri/TreeBorrows/Permissions.lean"
     },
     {
       "module": "Miri.TreeBorrows.GlobalState",
-      "olean_sha256": "a01a95376570e79db5c2be49a4b87401d62e0b2abe994b70232255824dfc8112",
+      "olean_sha256": "77b209b08c811e8b8aef5f069cca7283df7e5663106d77fe4a65607d316924fb",
       "path": "Miri/TreeBorrows/GlobalState.lean"
     },
     {
       "module": "Miri.TreeBorrows.UniMap",
-      "olean_sha256": "99b4a4ceda66a420531be0a5db23e264d18e70250027d9d5ffb13220edd41881",
+      "olean_sha256": "94f207c01f0004051f4d40eb069dd93c29f5e4988d5819d21310ca25bec2fd80",
       "path": "Miri/TreeBorrows/UniMap.lean"
     },
     {
       "module": "Miri.TreeBorrows.LocationState",
-      "olean_sha256": "f51443122d7a8a22a87ce40f93bb56491cb9d66c13823a9674a8ce8dcbac2ed4",
+      "olean_sha256": "3fa3fdfb0dc5a6a4c001e2eba025d414cae90b057bb42735cdba3b04d5090f07",
       "path": "Miri/TreeBorrows/LocationState.lean"
     },
     {
       "module": "Miri.TreeBorrows.Traversal",
-      "olean_sha256": "74679ec019e20679014622bf12b0337ff2d60af06651fe34c85c4dbada7df4fe",
+      "olean_sha256": "9940e031c72d09328edb01500af1c141ff6a4f2f124d959f8e5117fbd89b87c0",
       "path": "Miri/TreeBorrows/Traversal.lean"
     },
     {
       "module": "Miri.TreeBorrows.NormalTree",
-      "olean_sha256": "94502617f552218bee33efa8a0ae4d9507559d0742160420619dc8bf66291a11",
+      "olean_sha256": "8cf9ca9805d6315312911ecc9045bb770e4eea7bfc2914ef37c52996f5522ff2",
       "path": "Miri/TreeBorrows/NormalTree.lean"
     },
     {
       "module": "Miri.DataStructures.DedupRangeMap",
-      "olean_sha256": "d25bfebeb5352a3d97df7d86d317e5cea289e4c0603d03ec63b16c0d117ca666",
+      "olean_sha256": "b8c2493e318a5fb96f22b04f5030935345136e654fc158556001ea00ac17f72c",
       "path": "Miri/DataStructures/DedupRangeMap.lean"
     },
     {
       "module": "Miri.TreeBorrows.TreeState",
-      "olean_sha256": "32f8e8e5ebf74ac89abf43eeea8d56881861bd0a2a503f136095a0d03d81b0b6",
+      "olean_sha256": "219c082f60bb702930677fe7fa3200ada0d3f3f0d573e7841191a97f7f72d352",
       "path": "Miri/TreeBorrows/TreeState.lean"
     },
     {
       "module": "Miri.TreeBorrows.RetagPolicy",
-      "olean_sha256": "742671c04096800bcd5831b50fc730cd295263a4957e84dcbe24ad77b4793cad",
+      "olean_sha256": "5b1658ecfa15c94c876e623624e8d95cd84655a5142e2b25b10b7962e0e41e32",
       "path": "Miri/TreeBorrows/RetagPolicy.lean"
     },
     {
       "module": "Miri.Interpreter.Rvalue",
-      "olean_sha256": "a2ce12b3059a500a0a9ac254f851f5b41fb4ad03e00e4fc58f8a8510db89361b",
+      "olean_sha256": "3c6fcaf828f9eb49f11c3493704395459c92485a5bb6e126203ab7607c46350d",
       "path": "Miri/Interpreter/Rvalue.lean"
     },
     {
       "module": "Miri.Interpreter.LocalAccess",
-      "olean_sha256": "135dae759f5f9f77f963e36d44e668f9b86e6466a5d54328ca01504fdcbfcfbd",
+      "olean_sha256": "78eb262905014207cbb95179a45945ecdc213c4e1ca60fae7c3838babd91da37",
       "path": "Miri/Interpreter/LocalAccess.lean"
     },
     {
       "module": "Miri.Interpreter.Call",
-      "olean_sha256": "1a494d8bb1f9a025f552d9f2f2e3e9f02f2565781f630619a3ee1e84adfd3bf7",
+      "olean_sha256": "9497a1e3cc60e9ba6776a271933bebf4d98d649ab89469388aca2b91323ec4a5",
       "path": "Miri/Interpreter/Call.lean"
     },
     {
       "module": "Miri.Interpreter.ScalarOps",
-      "olean_sha256": "c3a843f683666382e9c43fd0b46eab9d751cec91ad28317d5f8c1b2b4a158aa8",
+      "olean_sha256": "66d2bff8df2add4fc36b8edc371f26efd6c12174623c363fd4b167a766100cd5",
       "path": "Miri/Interpreter/ScalarOps.lean"
     },
     {
       "module": "Miri.Interpreter.VTable",
-      "olean_sha256": "25c5b85547521b8a4ad05825c2e5000a920275e9b6c44029209e1c275afb9d4f",
+      "olean_sha256": "8c25aef92e137330b305330cf8700e369be03a18ab6439ef0036300915cf055f",
       "path": "Miri/Interpreter/VTable.lean"
     },
     {
       "module": "Miri.Concurrency.VectorClock",
-      "olean_sha256": "45fa495fd3ca87aaa20a235db98e5d3e6babd5d25e33c6b7e2017a1692d3ae4b",
+      "olean_sha256": "4c8cd3bd6d0d1a71a1a2be44128adbe385a7bccc2a05738181e77f7762f70585",
       "path": "Miri/Concurrency/VectorClock.lean"
     },
     {
       "module": "Miri.Concurrency.DataRace",
-      "olean_sha256": "81694a5df6a37198d7c622baf62d059de096de3bb1f3719de9c40f37b91a03d4",
+      "olean_sha256": "4dfd531628a15f07b814d71edc2f7a802d24749b43d6b36eda4ac6a579ed6a5c",
       "path": "Miri/Concurrency/DataRace.lean"
     },
     {
       "module": "Miri.Concurrency.Thread",
-      "olean_sha256": "c51f002f2e887b3ce6b37ed246a79670d48c6ddf6fe9a9cc8dd24a5619f8aea8",
+      "olean_sha256": "82b8301d7144efff4263fd3f8d957a995e88216dcaa0a2494b887cbca55b8100",
       "path": "Miri/Concurrency/Thread.lean"
     },
     {
       "module": "Miri.Concurrency.GlobalState",
-      "olean_sha256": "e78d17e90f644d3f470ca563ed04ac1fc3be4c525c765b6b89a6c23f8826fc85",
+      "olean_sha256": "fe38796774478e567e656dfa2db51e09222b0dc67ff3120fb52b1a69c3e38d65",
       "path": "Miri/Concurrency/GlobalState.lean"
     },
     {
       "module": "Miri.Concurrency.LocalRace",
-      "olean_sha256": "320f662c41fedc1308637393c1785b1ecd18a3a9fb153728778a63065ae08fc6",
+      "olean_sha256": "2e519097c0aa4662b3888475c96cf758db2b9d81fae76db86658684c9656cfb3",
       "path": "Miri/Concurrency/LocalRace.lean"
     },
     {
       "module": "Miri.TreeBorrows.RetagPipeline",
-      "olean_sha256": "d378c55a755fcbbc4498733f4d2fbaacc52055fa95244665f03d1b9438f04eea",
+      "olean_sha256": "6f2898646aa303c6328f17964643bde5d7be64d9b1a5a2ee15d6707c948a0b51",
       "path": "Miri/TreeBorrows/RetagPipeline.lean"
     },
     {
       "module": "Miri.TreeBorrows.RetagPipelineEffectful",
-      "olean_sha256": "2a89818c2be75c8edf65443455854e0fff9f52a56aab7ab757482c5224a4f2a4",
+      "olean_sha256": "d647f1a2abfbd50d0d2cc826c941fe66e2db4518bcc984a76414d3b0ff53278b",
       "path": "Miri/TreeBorrows/RetagPipelineEffectful.lean"
     },
     {
       "module": "Miri.Interpreter.MachineHooks",
-      "olean_sha256": "4e2b2489e865c5c3e663bf1c888b967226ab7073629fb39b8da3c77d589ba4eb",
+      "olean_sha256": "8de26ba470b5526ea845114eae6733136fec2ce157a240d5b122860f50318790",
       "path": "Miri/Interpreter/MachineHooks.lean"
     },
     {
       "module": "Miri.Interpreter.ForeignItems",
-      "olean_sha256": "d7ae8ee4fddd5a5ef75f12d06e43395a48f416896bd2d9ae96105e35999b1552",
+      "olean_sha256": "34f2bc51dbefc335aa80527ec4e669c39ad66c7ff8d5341890070eb9d6806079",
       "path": "Miri/Interpreter/ForeignItems.lean"
     },
     {
       "module": "Miri.Interpreter.Backtrace",
-      "olean_sha256": "230952456ae9f5277e0bef874501ccdfaa1b0befa8c2a35d21bbe9a41c61dbb7",
+      "olean_sha256": "df62f21b1611214e4b97a7a80051acd87b8064997d1901fce1a8ddefdd996ba4",
       "path": "Miri/Interpreter/Backtrace.lean"
     },
     {
       "module": "Miri.Interpreter.FrameRelevance",
-      "olean_sha256": "ef44bd50ee8f57bd5089a05cd8588fa51d811924078f3f59b378a594d2364a6d",
+      "olean_sha256": "e403e7943d96ebbc23ace9dbe3fb67ba8a2c37cbe43e4c385d22f8ba23964f85",
       "path": "Miri/Interpreter/FrameRelevance.lean"
     },
     {
       "module": "Miri.TreeBorrows.FreezeVisitor",
-      "olean_sha256": "d1cae3e9bf11bd2a861b8cd7316cfd02e5a4efe203f9b089f9155c1c47898b68",
+      "olean_sha256": "d63fd9b03852d8ea710d426e3bd9ba767c001d6b4e99ea3e474d46f897e7a736",
       "path": "Miri/TreeBorrows/FreezeVisitor.lean"
     },
     {
       "module": "Miri.TreeBorrows.FreezeMap",
-      "olean_sha256": "b7bc98898bee12ef541d4c583d784fc1eea6da59b312ae95695aaa5b33ea8d2d",
+      "olean_sha256": "a015d844e9d9d02370fddbebccddaf6c4d569a30f2bb7fa5de221a782ed3311e",
       "path": "Miri/TreeBorrows/FreezeMap.lean"
     },
     {
       "module": "Miri.Interpreter.TypedRetag",
-      "olean_sha256": "61e5787b01b007e64feb9671558ab15116d63556419578fee084c96862777203",
+      "olean_sha256": "405c9a87a908095c16bc61e83524bc8231827388ff4d6909e2db4fd6ec92a4d3",
       "path": "Miri/Interpreter/TypedRetag.lean"
     },
     {
       "module": "Miri.Interpreter.Place",
-      "olean_sha256": "1fa4f0ce2f28de1da6e79c564ca4b1ef641ce994b80e5918f0a10c0eb814b890",
+      "olean_sha256": "4fa3ff5be11235595867d38d054794753cac1e89cfa2c90cfe118f604eaa10f3",
       "path": "Miri/Interpreter/Place.lean"
     },
     {
       "module": "Miri.Interpreter.DynamicLayout",
-      "olean_sha256": "25e11dce43de6638abc554acd87a3cac0076997de470f37c92b7191406455f29",
+      "olean_sha256": "1a047a8a5bb3586e6c49991ca4b7b993edfd6e615bc1943312ac74fc057df9f6",
       "path": "Miri/Interpreter/DynamicLayout.lean"
     },
     {
       "module": "Miri.Interpreter.PlaceDynamic",
-      "olean_sha256": "137b2c99c139b0e13d6e5bf18d0f61f54347eb88183aed20215237f99c793c0e",
+      "olean_sha256": "a9900d2c93a5f8b6938422a3c043cf925d89a682ed5db951f0d92916a605bf74",
       "path": "Miri/Interpreter/PlaceDynamic.lean"
     },
     {
       "module": "Miri.Interpreter.PlaceMachine",
-      "olean_sha256": "587b7cb2ff67729bbc335fc740c34eb961d4ce79c70e03b480fec294d9067069",
+      "olean_sha256": "38805234dec6c74ab592a5b1c9449e424a9a1fff6b73e43e706c9ec9e8c91467",
       "path": "Miri/Interpreter/PlaceMachine.lean"
     },
     {
       "module": "Miri.Interpreter.Discriminant",
-      "olean_sha256": "6587e5c08ef80ef9f88b7211fa3af63e8c5132aebca844a1761f68915d1b4dc6",
+      "olean_sha256": "f4afb61d223590ee3104e5c0f290a9e8fe4c9514c2be33ff171f7b059251d3ca",
       "path": "Miri/Interpreter/Discriminant.lean"
     },
     {
       "module": "Miri.Input.Model.Types",
-      "olean_sha256": "eae865bec1bc4db3dfd3e93ebf4ff4a4e6ce13c24d6f819d3cffb4c37518b80e",
+      "olean_sha256": "060ce77004b9d7c6ffae01f55ed329b57fa6974b25f8933b0b47937c85364743",
       "path": "Miri/Input/Model/Types.lean"
     },
     {
       "module": "Miri.Input.SharedPayloads",
-      "olean_sha256": "8682cce5093dec4f27d86195f1d3898c11fd1d0f890f9c877d1caeb5f931ddf9",
+      "olean_sha256": "6aff2bf46f9eb413dc0f7fa257a6359cff6e0f8f7476fd9ecdbd5799a8a4a606",
       "path": "Miri/Input/SharedPayloads.lean"
     },
     {
       "module": "Miri.Input.JsonTraversalCache",
-      "olean_sha256": "6a84290fd524564103fbf15d518b03c4969ac48feb8a671f9ed648a2f3b62e47",
+      "olean_sha256": "8259fa970c366c89cec6ddb67efef352e9ca3455ab02912d89c3d81b7dba5af7",
       "path": "Miri/Input/JsonTraversalCache.lean"
     },
     {
       "module": "Miri.Input.DecoderValues",
-      "olean_sha256": "9d4571b66f2b794038bff47ef977c908b3bfd6271cdda0e815753c0b409bb628",
+      "olean_sha256": "a5f98d005c3a9ebe5311761e330f3e55e3a759bccb103e4cce6118ab3df11f32",
       "path": "Miri/Input/DecoderValues.lean"
     },
     {
       "module": "Miri.Input.Model",
-      "olean_sha256": "5a618240c3d0a1c8cc31cb7c788c39697113477b8ea22a0990dc6df2a9ad43bd",
+      "olean_sha256": "5f4e8826b5fffdea3cd841f36ab3bca8bceccf110b3d4b9c865ab53bbe9d4a77",
       "path": "Miri/Input/Model.lean"
     },
     {
       "module": "Miri.Input.Decoder",
-      "olean_sha256": "0e130d6f33bbab397c5ec7dea8869108d4aa0338b5867390e58001b252b37644",
+      "olean_sha256": "3952bd0089e576a383aea13d1117e4d7122a7f783a8821e174d2810458c20898",
       "path": "Miri/Input/Decoder.lean"
     },
     {
       "module": "Miri.Input.LowerMIR",
-      "olean_sha256": "449a3b6a8c447b8193a6cc7d92fd7c47be64c8b8faedcbccc17602dd3e1589f2",
+      "olean_sha256": "f15e11f61f6df38e8716ea902906099d181c0561ff4b026f7f41b1c450beb039",
       "path": "Miri/Input/LowerMIR.lean"
     },
     {
       "module": "Miri.Input.RuntimeMetadata",
-      "olean_sha256": "44a7666953871bf5a90e3de17c605c6b61359ea537e2d61c2e461a4fa738c769",
+      "olean_sha256": "8521b64b9cdaa2677b88456fa90b8582d718e8ca7fb86bfbcb51398a07eccfcc",
       "path": "Miri/Input/RuntimeMetadata.lean"
     },
     {
       "module": "Miri.Input.AllocationImage",
-      "olean_sha256": "1b3c2185458ea16a5cdc49437516be6d1c51ccffae14b240f1b3c6f5896c96d9",
+      "olean_sha256": "f89d4f83c4f89348bd74ddc553363912b03e777f56ce529c67a80fbdc2289a58",
       "path": "Miri/Input/AllocationImage.lean"
     },
     {
       "module": "Miri.Interpreter.Constant",
-      "olean_sha256": "500389ea64c5a8da49e321998f0c4e2b51b70d05af3d7291a5e687aa9b341dc0",
+      "olean_sha256": "a507744e0c89578f9131d262276f61462a19bb51ec340d4215b9a2813ab820a0",
       "path": "Miri/Interpreter/Constant.lean"
     },
     {
       "module": "Miri.Interpreter.MemoryErrors",
-      "olean_sha256": "83ec37e831b345e07294ac631a892de8b8ae48169bb8796bab11a196c18b47e0",
+      "olean_sha256": "f0d9af9d9fd751874da2ca431c5f1e675549e4076f5a6842414d3acac0758937",
       "path": "Miri/Interpreter/MemoryErrors.lean"
     },
     {
       "module": "Miri.Memory.Validity",
-      "olean_sha256": "9dc4a0bbf451e5285f6eee17d86ccf3b4611f59463bec6d6001cef06a97ec055",
+      "olean_sha256": "c531599d313290be0583a47b3fcf718a177d1657625b906ce824835215e9eb4c",
       "path": "Miri/Memory/Validity.lean"
     },
     {
       "module": "Miri.Interpreter.ValidityVisitor",
-      "olean_sha256": "4a3d529a29b9f4d884b9e3c0866beac75f49acc1da904bdc45d27d322a8d8b07",
+      "olean_sha256": "b9f3ef79ccf73002bb8e3c47830f5b2c7a954491ad4d34f44b762a14dc3d79b6",
       "path": "Miri/Interpreter/ValidityVisitor.lean"
     },
     {
       "module": "Miri.Interpreter.TypedMachineBindings",
-      "olean_sha256": "996b22fd80b2016ec338b1435b8ff651bdd1b388d8a049f28ed9ec144042d821",
+      "olean_sha256": "3f5baa10737c636ae71ea6c011aeaaf75770b4ecfb25ce7ee7e7ce64a408cda2",
       "path": "Miri/Interpreter/TypedMachineBindings.lean"
     },
     {
       "module": "Miri.Interpreter.Unwind",
-      "olean_sha256": "460f497ecfc554bca8f85bdf8eb6d24bf294b0cceee67ffa315195edb047e3e0",
+      "olean_sha256": "e6952fa989d48ae2a5411e5d590638ff42ed55a5559838ce51952109f8bc43fd",
       "path": "Miri/Interpreter/Unwind.lean"
     },
     {
       "module": "Miri.Memory.AllocAddresses.AddressGenerator",
-      "olean_sha256": "cb3be113af8f6b142f5ecbfada1e3cacf0b031869d58f052fb55d902cc7101bd",
+      "olean_sha256": "c49af50ee8f3d7e3293930862fef760e52cc4a338d39481f9ac184e73c572563",
       "path": "Miri/Memory/AllocAddresses/AddressGenerator.lean"
     },
     {
       "module": "Miri.Memory.AllocAddresses.ReusePool",
-      "olean_sha256": "58d0cc63c53ada5c555dbb5acb63ebaaa15f5431d0763acbe458229c20c35984",
+      "olean_sha256": "3bffa8f3bff9becacde12faecddeab8a075345ba4eaaf7078bb5cc1fac290fad",
       "path": "Miri/Memory/AllocAddresses/ReusePool.lean"
     },
     {
       "module": "Miri.Memory.AllocAddresses.GlobalState",
-      "olean_sha256": "c1bc2375347ff8ef10801849f2070d3f8437965bbe7b9edad7684a3afc5d00bd",
+      "olean_sha256": "7eae9b51d5862142be6ef53a10e47bfbc24263ab8df41d900a4e281b9e9d1cd4",
       "path": "Miri/Memory/AllocAddresses/GlobalState.lean"
     },
     {
       "module": "Miri.Memory.AllocAddresses",
-      "olean_sha256": "b5ae35576013236922c7fc18c956d86941d25dcd42f400b6c72173a860e65ce5",
+      "olean_sha256": "ba2afb72a55ac693d3240b31414e88c8478ccddb7cae7c177e50abc92dbf155d",
       "path": "Miri/Memory/AllocAddresses.lean"
     },
     {
       "module": "Miri.Interpreter.PointerMachine",
-      "olean_sha256": "2f7fc3794a87c6689342f80a96fc6a3d332c775b331eb0c7896a75da084b6f11",
+      "olean_sha256": "98322778dc6c64d595b6e59fe6ce4456ac781c5e35c45984f4ac10fe8c0b300d",
       "path": "Miri/Interpreter/PointerMachine.lean"
     },
     {
       "module": "Miri.Interpreter.IntegerCast",
-      "olean_sha256": "16209dac06ad679322b5364880789e4b54dc438314c2f1f4312961590842cef2",
+      "olean_sha256": "77860bc88b39f366aac902077b2c0c0a007e4da4f9efefb7556fcc8fb3947523",
       "path": "Miri/Interpreter/IntegerCast.lean"
     },
     {
       "module": "Miri.Interpreter.Float",
-      "olean_sha256": "d9b0c19e58714c4ad0124b95acd70d715ad98533b02d43c27976d487fa84cffc",
+      "olean_sha256": "17b73db19e26fc1a4133ac028d16df25c363f5e92c4fcd1b2deef070b743f342",
       "path": "Miri/Interpreter/Float.lean"
     },
     {
       "module": "Miri.Interpreter.FloatOps",
-      "olean_sha256": "20253b2a1a54056a6f378cd79a3f3581413261fa2dae1fda33acf12f1ff0722c",
+      "olean_sha256": "6f3422678ff118274d03d022bf95519e0ba03144a3f8653d22cd7ed396ed0045",
       "path": "Miri/Interpreter/FloatOps.lean"
     },
     {
       "module": "Miri.Interpreter.Cast",
-      "olean_sha256": "0282650dbb5716a0db21761ea5c0649a8339cf0b32a33b243a1dbc8ec2381ff8",
+      "olean_sha256": "3db57818afd469370e90ffc5625a5c2d953f50eb17574d08a1229b25165b5f38",
       "path": "Miri/Interpreter/Cast.lean"
     },
     {
       "module": "Miri.Interpreter.FunctionPointers",
-      "olean_sha256": "334a7192624b1c33e5fe966b4e72154426ba24b2b7cfb2e59f6b710f97f477ee",
+      "olean_sha256": "437e8b779bf866775d6d376caf604dc87fc6bb6d14735acbdd89f73e9d19905f",
       "path": "Miri/Interpreter/FunctionPointers.lean"
     },
     {
       "module": "Miri.Concurrency.AtomicAccess",
-      "olean_sha256": "c8c107906fc6ed6ba8c7d5cacc8ae4728ac7204b4fda658a96bcaa0a35982def",
+      "olean_sha256": "b657fba05db541cac08799a64bf59ab03ad25f5470d2c26f7152f42cf24544f7",
       "path": "Miri/Concurrency/AtomicAccess.lean"
     },
     {
       "module": "Miri.DataStructures.RangeObjectMap",
-      "olean_sha256": "6403dbbe41e5d84a0a73c13b64f7285645cc5b2ae8e5b5678816711bbdb4cd0a",
+      "olean_sha256": "1ca9b0ba59e257917bd4277f64cf31edc1e90b43b1092766b6692e9f9b55babb",
       "path": "Miri/DataStructures/RangeObjectMap.lean"
     },
     {
       "module": "Miri.Concurrency.WeakMemory",
-      "olean_sha256": "61a1acb4d02884e79ccc7472f1a705d43cbc70b5396a690e00b15078e23c8d0b",
+      "olean_sha256": "236e73bfe92b7b0c1c0b172e27120a5b4a7eab8d92b7a4dfff40ffba0bf68aee",
       "path": "Miri/Concurrency/WeakMemory.lean"
     },
     {
       "module": "Miri.Concurrency.AtomicDispatch",
-      "olean_sha256": "2b0571a66d0a3daf218f115ecccae02a2defe8bac656b8673bde5cb6c5426723",
+      "olean_sha256": "7325f1312701737b2d9b0a3de45decdd4b585ab315a4c8bf9e673374f97866bc",
       "path": "Miri/Concurrency/AtomicDispatch.lean"
     },
     {
       "module": "Miri.OperationalSafety",
-      "olean_sha256": "6190b0baafc6b40b91fccbeb46051c4d4fc7449da2f1d2c6520e207e77ae6981",
+      "olean_sha256": "d7e099040dbad8fa52135e33897e6f490005979e046d918585ba86e58fd9f1c2",
       "path": "Miri/OperationalSafety.lean"
     },
     {
       "module": "Miri.Concurrency.AtomicScalarMemory",
-      "olean_sha256": "62bccac84bd34fb374e48ed771aca9200c575da9c02afd31c4b3928253d9829e",
+      "olean_sha256": "e03baa14c27fec2a973b330a02448a699ee57ee9fb9c923454118e26a53163ab",
       "path": "Miri/Concurrency/AtomicScalarMemory.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicAtomic",
-      "olean_sha256": "b8718f64b8ecc5ea03a5754a27cff9b55534eaaf17017c89f5427419efe205f6",
+      "olean_sha256": "4732405c2e5da6faa0790b5d28a85e28eb7c7b4b3facfc4388f85729bfeac965",
       "path": "Miri/Interpreter/IntrinsicAtomic.lean"
     },
     {
       "module": "Miri.Concurrency.SyncObject",
-      "olean_sha256": "b23ae2a1514ba567dddea3e497ea105a03c51adcd01b707b207eaf9d22477544",
+      "olean_sha256": "a4c437e22f7696bdd6b5e0a7a19a49f4e6f33764e585abd4943e1b0cf5be7ba1",
       "path": "Miri/Concurrency/SyncObject.lean"
     },
     {
       "module": "Miri.Interpreter.MemoryExtras",
-      "olean_sha256": "f5d5ad87f7a3513dc8864b5b995b55af01f5fb5073bb11fb6964475332c0028c",
+      "olean_sha256": "b5821b9819c3061ceefae8b5153450a9c93536c1d727e04501ce8623bc8cff4f",
       "path": "Miri/Interpreter/MemoryExtras.lean"
     },
     {
       "module": "Miri.Interpreter.ValidityMemory",
-      "olean_sha256": "0e642935bb2d4ddbd06bc8d3cda223fa7075eedbd7393ff422f54ba746a53e44",
+      "olean_sha256": "df75542cd83e6f25e603698ccfff57031a5b30c99f077a53d4465fcafecadc6b",
       "path": "Miri/Interpreter/ValidityMemory.lean"
     },
     {
       "module": "Miri.Interpreter.ValidityMachine",
-      "olean_sha256": "586a335eb82f76aef790f083c735139a9fe60353ccab7e6ba1891feaf8dd8254",
+      "olean_sha256": "7ec839cd63d0f12cda7b286d0c1a39a71e555312cf088b043ebd524fbcfac54f",
       "path": "Miri/Interpreter/ValidityMachine.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicFloat",
-      "olean_sha256": "d23d72248f9cc85b48fe4385ea993a5c575ad1b29d35cc73548abaf2bc578930",
+      "olean_sha256": "0d23de987810d2294404fbeac094b6d91c2685fe43bd9fc77901c200d8e3a023",
       "path": "Miri/Interpreter/IntrinsicFloat.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicTypeId",
-      "olean_sha256": "ffbb6231d5710d1e08edf7ffad55e57cf48668e59692588e8afc271c7812112a",
+      "olean_sha256": "57723bc368308ce41da5c8b260afcd1f96faee1a74971b1939e3ec5381766594",
       "path": "Miri/Interpreter/IntrinsicTypeId.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicVarArgs",
-      "olean_sha256": "7d3a70aa47c2409d760253fc6df67bbabdfb2a520194ca1e13dcde2f3584b694",
+      "olean_sha256": "8b1588f6596648ef52bd9011fd346305b01435a79ca4244f3e53edc91c0aea91",
       "path": "Miri/Interpreter/IntrinsicVarArgs.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicSimd",
-      "olean_sha256": "72e2818f562f79bab6ed69018554650c5fe34e31332d51a8ce685520733f3fe4",
+      "olean_sha256": "e90b9aa45d685dcf00b452cec8ae8e72ac20718bad50546d43b112798d3bb31f",
       "path": "Miri/Interpreter/IntrinsicSimd.lean"
     },
     {
       "module": "Miri.Interpreter.Math.Float",
-      "olean_sha256": "ff6d5959a74df6b25a9e7726433a52e2cd7701f25cd1134624de868623c3971a",
+      "olean_sha256": "4981664fa56d0316491112a2cb4d69af21aa281b2c3829f94ec0f95785387f55",
       "path": "Miri/Interpreter/Math/Float.lean"
     },
     {
       "module": "Miri.Interpreter.Math.Runtime",
-      "olean_sha256": "3fcc6d743ca48103ada17a4ed4cb305d9bdda354a1f9bbbe358c677da8a0b8f7",
+      "olean_sha256": "22d356e2e554a09a356791db3347310dd8cef77e1eb2c63e87ebd7b7cca9c08d",
       "path": "Miri/Interpreter/Math/Runtime.lean"
     },
     {
       "module": "Miri.Interpreter.Math.Fixed",
-      "olean_sha256": "fe20dfd98d37e4660b7374db019cb052424d5d18078b7f2a920480082e7f3215",
+      "olean_sha256": "dfaf120606053afddc80b11912afde7ed60fd25605db6d200316383761528dd9",
       "path": "Miri/Interpreter/Math/Fixed.lean"
     },
     {
       "module": "Miri.Interpreter.Math.Dispatch",
-      "olean_sha256": "708f516d76eb866b2a1532e70a19b255f6faf22a767dac735572e5aa20e3e769",
+      "olean_sha256": "b909509558f09fe867565705dcc6a1286d2f2f914cd6699d78b4e1a369f10ebf",
       "path": "Miri/Interpreter/Math/Dispatch.lean"
     },
     {
       "module": "Miri.Interpreter.Intrinsics",
-      "olean_sha256": "ae645ee8d2c8e3538e5ad7e9d9cab9455a98ea5809e95bc4c94d35feae74b6fd",
+      "olean_sha256": "3cc648d782af427a104f17447d017669e3406dcd72db4b9acb8ebd7d05c72515",
       "path": "Miri/Interpreter/Intrinsics.lean"
     },
     {
       "module": "Miri.Interpreter.PointerMachineBindings",
-      "olean_sha256": "f429c7fe4957f3fe9a32275ab2661f41931a6d030dd0ee0d8f309a667bec1eb1",
+      "olean_sha256": "0d2d786368bad0c6b46acce682660b4d552c86c30d034a09703f60375d7678f4",
       "path": "Miri/Interpreter/PointerMachineBindings.lean"
     },
     {
       "module": "Miri.Interpreter.AtomicMachine",
-      "olean_sha256": "3822f2767e2495677ebb923bcd38ecf4bed17306612e0f67b9ebd891e01be1c0",
+      "olean_sha256": "088037f5b0c92b5c9eb42eb746034fe8a35dbea79c02c3e734ff307464362cba",
       "path": "Miri/Interpreter/AtomicMachine.lean"
     },
     {
       "module": "Miri.Interpreter.AllocationMachine",
-      "olean_sha256": "f1e756dbd2963d2292935d6618659aed6e1734524c6ddebdb62b315df7760f41",
+      "olean_sha256": "c76a84c63b1330e90bad2ec99b77cb475b2c97e06ee3be8c5cc1b82cbd0c73fc",
       "path": "Miri/Interpreter/AllocationMachine.lean"
     },
     {
       "module": "Miri.Interpreter.MemoryCopyMachine",
-      "olean_sha256": "00b32d3e2801f989abf3910b4258a6f00d34734920e37704599d3dca2a24d2ce",
+      "olean_sha256": "72d6dcd6fd040f14aadbdf4e50d88e3d785a5cf277dadc8fe0ff179ec6395717",
       "path": "Miri/Interpreter/MemoryCopyMachine.lean"
     },
     {
       "module": "Miri.Interpreter.GlobalMemoryCopyMachine",
-      "olean_sha256": "ec3fd540fa6d1ecf5fddc855095dca06b0391ab99f2f176660580e0d3d39daa4",
+      "olean_sha256": "dc94e67b56e6dd85ce2b6391b41e86855d2387832a3b7b8434a16acca528318e",
       "path": "Miri/Interpreter/GlobalMemoryCopyMachine.lean"
     },
     {
       "module": "Miri.Interpreter.RawMemoryMachine",
-      "olean_sha256": "c1916a9ba678060892e6348aa1b807b17ac28e7745a2bacd59f3a1c33538b567",
+      "olean_sha256": "241be135d971e6d46ccd8bf74edd2ccba122c92be6dc9d92674e34ac66ecda75",
       "path": "Miri/Interpreter/RawMemoryMachine.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicMachine",
-      "olean_sha256": "59b9a9e34ca58d811acd367846d46e375b0cc7cf7c92dcb3c2fcfb7653709da5",
+      "olean_sha256": "686b7c64fce01d6bd060061765ef6a1481f0dd3e28c87df5320ef4de58ae1aa3",
       "path": "Miri/Interpreter/IntrinsicMachine.lean"
     },
     {
       "module": "Miri.Interpreter.PointerPlaceMachine",
-      "olean_sha256": "fce1549702038e59f2e4cbc0e3a8cc983f5b2dbdc47bedd181571e296b389a8b",
+      "olean_sha256": "fd88461e542143313098ea95b30011f6a6d4aac94b5cf953d43c5b2b4c5f0c97",
       "path": "Miri/Interpreter/PointerPlaceMachine.lean"
     },
     {
       "module": "Miri.Interpreter.FunctionCalls",
-      "olean_sha256": "63871b3ffdb0fc26ba26f2f703743af0546784fdf01203e256407ea5ee795ed3",
+      "olean_sha256": "37627aa5eba0cc38c1175909cb9ec2074b937bac88c7b750eb3b709afa16eaa5",
       "path": "Miri/Interpreter/FunctionCalls.lean"
     },
     {
       "module": "Miri.Interpreter.VirtualCalls",
-      "olean_sha256": "52c07d5c2a80aadc393def27b52c3b9554fb15165ab6a0ad0049a5d01566e0ed",
+      "olean_sha256": "1a62f03b111f685d826e075770ddd4f63d866d748ce57d02a0123cf26826708c",
       "path": "Miri/Interpreter/VirtualCalls.lean"
     },
     {
       "module": "Miri.Interpreter.RaceMode",
-      "olean_sha256": "77cbb6c7f217d3e65c1e2fb32060da493bd6e07d464b2c80c2a9a5a5340b31c6",
+      "olean_sha256": "d0d1b55c42f9d592b265bc83cf0755b930cc554a65c16d86991c496b0e755115",
       "path": "Miri/Interpreter/RaceMode.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicBackend",
-      "olean_sha256": "4f0887bcc819dde7b6c3fe2c36ce6292eaba69d76935f8797db6b15d43358807",
+      "olean_sha256": "d15935667fc9503cf4f60687f7e9923588a809e1ac233e84521722c9f1353a20",
       "path": "Miri/Interpreter/IntrinsicBackend.lean"
     },
     {
       "module": "Miri.Interpreter.CallDispatchMachine",
-      "olean_sha256": "35c848b304dda2eb1090be46da527e45ce5409f3fd7da6416f48327f0e0e96e0",
+      "olean_sha256": "9aff1786d01b0a35b462470334a90e93a03af81fd058c9d0929b24c013e342cd",
       "path": "Miri/Interpreter/CallDispatchMachine.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicCrypto",
-      "olean_sha256": "fd1bf1f5cd5059030c5cf093bf49ef875a3cfc1aaa7301ea2c8756ee506e0f11",
+      "olean_sha256": "e8e6d811849b5689d6213e7533f470e478ddbadfb789ee846b3343bab25421f0",
       "path": "Miri/Interpreter/IntrinsicCrypto.lean"
     },
     {
       "module": "Miri.Interpreter.IntrinsicArchitecture",
-      "olean_sha256": "93aa453ddef0cd40215d6b8a04b05a99a70c3fcf41cfe27f64e74b3217938811",
+      "olean_sha256": "b10a9fcc4b894148c0af88b29a55d1fbd0e306f40c00fe8e841be4368a6bf6a5",
       "path": "Miri/Interpreter/IntrinsicArchitecture.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionCallLeaves",
-      "olean_sha256": "0297c74a9b8502d8ee0938027c3321ece926ac8c65d8ccb452705c2da5275e80",
+      "olean_sha256": "d9a6fea03effa9f8cfac378d7d5cff4e970921d8dfd9f407170fa275e81a75da",
       "path": "Miri/Interpreter/ExecutionCallLeaves.lean"
     },
     {
       "module": "Miri.Interpreter.FrameMetadata",
-      "olean_sha256": "64fabcb60ebd1209d4e652333d70b850c0d6351710f19a25a05e6868c6b66bea",
+      "olean_sha256": "1f190b75646e836edd6bc4676bc4fe3224698a047d57828e28092193d15714fb",
       "path": "Miri/Interpreter/FrameMetadata.lean"
     },
     {
       "module": "Miri.Interpreter.RunLoop",
-      "olean_sha256": "55187e5442d02ca89a1cbb534977074b78b77c9276705eccc3e4bba8fffdb1fd",
+      "olean_sha256": "8a57d1ff0f85b88bc108329c586974e983f23ec006266f65f7cd861478426e64",
       "path": "Miri/Interpreter/RunLoop.lean"
     },
     {
       "module": "Miri.Concurrency.Scheduler",
-      "olean_sha256": "3e08a8cfe2c86267420316b6a79ec0be2e2d378a2e1ee83548cdc6a44936d33e",
+      "olean_sha256": "006a266b33f953fb6e1e3aced21e6f274a80170c944e9df09f88694ca61cd95f",
       "path": "Miri/Concurrency/Scheduler.lean"
     },
     {
       "module": "Miri.Interpreter.ThreadStacks",
-      "olean_sha256": "3677086f8595708751c08055e04bd00a57700321255a844555265821ad118985",
+      "olean_sha256": "0c8b8279136ff5720f171a0acc333064a24507c5453e51807d784cb4cc698cd2",
       "path": "Miri/Interpreter/ThreadStacks.lean"
     },
     {
       "module": "Miri.Interpreter.CallMachine",
-      "olean_sha256": "aac1752aa2027f598b94ee822321407ce8ea2a2f5a2a779b8b2853fd21732739",
+      "olean_sha256": "bac13f719ad65b1c8afc4287393301d1a6a1cd7b191fbe2769c5d43d9ff1f5cd",
       "path": "Miri/Interpreter/CallMachine.lean"
     },
     {
       "module": "Miri.Interpreter.OperandMachine",
-      "olean_sha256": "11797e43404174442d2ced9a56a6726b5f51814e2eaa053fa366ee70dbfc2e2c",
+      "olean_sha256": "aeab93d888381fbe047324a69e83a3efbb01bbeea85dd381a396d827d9a47835",
       "path": "Miri/Interpreter/OperandMachine.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionCalls",
-      "olean_sha256": "9b709b52a998e7a4d03d8bd11717403cbbdccad8b78dfbb875e9597ca6c153d9",
+      "olean_sha256": "22b0ea45eedce923b0a061b2a447b194b6aa0f3d504836da0838930ddb7a40d8",
       "path": "Miri/Interpreter/ExecutionCalls.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionControl",
-      "olean_sha256": "7f049518e6e50a4f11996a707883474a0677f7588b041592be764e570650b290",
+      "olean_sha256": "abafed71b8fadb06572b7e006d1c68f8c8ecc9db810e8a26e614523a6a39058c",
       "path": "Miri/Interpreter/ExecutionControl.lean"
     },
     {
       "module": "Miri.Interpreter.FunctionPointerConsumers",
-      "olean_sha256": "81092000aeac9e2d4ee55b908305cd583b975353450ce859bf766ed9395c501d",
+      "olean_sha256": "b327df62604f670086d32021f6bf8be0e325eb17bbd6351dbe83ee0e8fde15a7",
       "path": "Miri/Interpreter/FunctionPointerConsumers.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionCast",
-      "olean_sha256": "2ee2cee547882add9a65214f254f12919b861348cd44f7d49550ab0f70ccbca4",
+      "olean_sha256": "53fbca68d32c0c12961c2a98fa739de8499637c763b6595dad4157630f0af516",
       "path": "Miri/Interpreter/ExecutionCast.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionScalar",
-      "olean_sha256": "5f210b8dc3e14963fcc38dbb5bb2f5d37ff3fd9713293aeff19b36a1a981c2ab",
+      "olean_sha256": "aee299d24128d68403ceeec81a5f03d47d93a615a79d5ca6456e95c859f29951",
       "path": "Miri/Interpreter/ExecutionScalar.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionLeaves",
-      "olean_sha256": "58620e301263274fad37e18dd021d1920cfe4e0a1c2251d07697dee6f82f2dbb",
+      "olean_sha256": "3e4a242aff10359c351fe32b38f85c2440c020d33da0a40b410993685fb0cf2d",
       "path": "Miri/Interpreter/ExecutionLeaves.lean"
     },
     {
       "module": "Miri.Interpreter.Aggregate",
-      "olean_sha256": "dbb31d4af0f99dae5621894f9fa3fbbbbd7b49d2ea5f8918f4938ccefc2480b6",
+      "olean_sha256": "7eb9d59ec062a26800d2e3a7ca73890526b4b74aa1a9ef529d42743b755dc5d2",
       "path": "Miri/Interpreter/Aggregate.lean"
     },
     {
       "module": "Miri.Memory.MiriMemoryKind",
-      "olean_sha256": "97d3e8b8dfca99d80e913683ea18b308ee473c234e271ce04cc1f5f59103929e",
+      "olean_sha256": "2da14efee3f363156a23aa4eb2f3d3615b949c1aa79d23866e2133cb039b1c22",
       "path": "Miri/Memory/MiriMemoryKind.lean"
     },
     {
       "module": "Miri.Interpreter.ThreadLocal",
-      "olean_sha256": "9df042e8817c707afd01ca623e12ce66cb44c581e2e63a64a2863e181b6eccd7",
+      "olean_sha256": "74a4f869c8b29d100e55c57bfd3d0fded0335b78ee32b48175f655a3f8c30ab9",
       "path": "Miri/Interpreter/ThreadLocal.lean"
     },
     {
       "module": "Miri.Concurrency.Lifecycle",
-      "olean_sha256": "cc45ece4e8e12eab777e0969ed2d6400b3725c18364cdf05ff0683b35d0491c3",
+      "olean_sha256": "b39e24c8477708cb08f3d5b3181814d9fe88ca73414bc30f53141fc145204603",
       "path": "Miri/Concurrency/Lifecycle.lean"
     },
     {
       "module": "Miri.Interpreter.ThreadExit",
-      "olean_sha256": "fc399aeeaa0ed640964a8d0894ef5b50c92919e8a81984b0388d5dbb2c4d8080",
+      "olean_sha256": "903586a5439676ffdaac047537d1e476bc306ce05254e29ad1e395637081216e",
       "path": "Miri/Interpreter/ThreadExit.lean"
     },
     {
       "module": "Miri.Interpreter.ThreadTls",
-      "olean_sha256": "4e1b3c8c2b19692b708d1f317b69d3f1f4871ccf55437a376580df0be8430976",
+      "olean_sha256": "0657252f93eeb76c6245cce9cc75644f3abbcc9d45fe8ca45940830a6353d79b",
       "path": "Miri/Interpreter/ThreadTls.lean"
     },
     {
       "module": "Miri.Interpreter.TlsDestructors",
-      "olean_sha256": "46438002d2c834d5bf9335c45d4e8769595231f9798297e56786066617258a57",
+      "olean_sha256": "279c3a3033dbaff1ea0b6c983101f21e1ed4e9d2f60ef167af6e345ea213a1d2",
       "path": "Miri/Interpreter/TlsDestructors.lean"
     },
     {
       "module": "Miri.Interpreter.ProgramExit",
-      "olean_sha256": "787cbe1c3d1b83d3a7706978ac7882f0ed1f202a637c6f184c448005b285dae5",
+      "olean_sha256": "cdce6e7ab80d1a7f6506d2c51d85168e9f66a7a734b8c6b67fdad08f76348cef",
       "path": "Miri/Interpreter/ProgramExit.lean"
     },
     {
       "module": "Miri.Interpreter.GlobalConstructors",
-      "olean_sha256": "9f5e1a39901fa7f9aaf4cce0a741b596b669ed4bfefe29756d1307cc4cf286ff",
+      "olean_sha256": "743132c1328682976a546685b0ce85ba90516cc19e1b3d45d5a3ec31e1878eef",
       "path": "Miri/Interpreter/GlobalConstructors.lean"
     },
     {
       "module": "Miri.Interpreter.MainThread",
-      "olean_sha256": "57a8bc4f5c9e4b963efa3b1fbc397c3edca2027333ae9475e09bac34ed7a70fb",
+      "olean_sha256": "3c554e76f663c2d5b5264a97dd37fb630c2528a5784d7198e1cc079af74803cf",
       "path": "Miri/Interpreter/MainThread.lean"
     },
     {
       "module": "Miri.Interpreter.Panic",
-      "olean_sha256": "ba907bd1a9335f36b2c6ccc2dbcdcb8c711d9da0ae5f9c8d81a702a7792ea91c",
+      "olean_sha256": "9495c3e0bf811bd18c2ee80883564eff6e30a11319300682ba33402fe7acb1ef",
       "path": "Miri/Interpreter/Panic.lean"
     },
     {
       "module": "Miri.Interpreter.Clock",
-      "olean_sha256": "034be97a3464e2e59a609421b9a14489e39755b2f12c69ad2e42f51743365802",
+      "olean_sha256": "e8c9d36907fedfb66240cdf01fba183489fbccf366f2b4d5d15934092ade7534",
       "path": "Miri/Interpreter/Clock.lean"
     },
     {
       "module": "Miri.Interpreter.ProvenanceGC",
-      "olean_sha256": "8e60da29fdc1ed8a7e8d82d2951234e99da04e360be21283c89d24a7cd553907",
+      "olean_sha256": "943acc3517d91c2fe134e6a0d18e86442a4091069f33bd29d6b7f6eb5ccb7f4f",
       "path": "Miri/Interpreter/ProvenanceGC.lean"
     },
     {
       "module": "Miri.Interpreter.TerminatorMachine",
-      "olean_sha256": "0f4fc203562c52958eaed30505591b9a018259acbd54888eff0d1417152a5c10",
+      "olean_sha256": "a0c14dca761799755b2e25ad7c2425b0ad15c074d1ca3e3c475d0247408aaffc",
       "path": "Miri/Interpreter/TerminatorMachine.lean"
     },
     {
       "module": "Miri.Interpreter.ExecutionMachine",
-      "olean_sha256": "5499f2ef4be826e9c62ceac26e50cabf62b5467ffe3ab50d292798923a309403",
+      "olean_sha256": "65d8c045b436f39b1b2cc0bcad62657c9d550f354b3c9981118bf1f3fbec1e7c",
       "path": "Miri/Interpreter/ExecutionMachine.lean"
     }
   ],

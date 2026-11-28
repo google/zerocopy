@@ -35,7 +35,7 @@ pub const LOCKED_MIRI_COMMIT: &str = "c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a";
 /// any change to `UPSTREAM_PIN.json` requires a corresponding TCB diff inside
 /// `trusted/audit/`.
 pub const LOCKED_UPSTREAM_PIN_SHA256: &str =
-    "931b5bc9baaf4932e1384401ddc0d54840b9708b42a42654b121e29d47ee4bcb";
+    "25d3fc84545a82a2951919c2d555c88a106a8f007719285f29898209029d6922";
 
 /// Lists the exact set of `vendor/lean-miri` files that must each carry one
 /// consumer-side patch record in `UPSTREAM_PIN.json`.

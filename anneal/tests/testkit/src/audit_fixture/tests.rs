@@ -17,6 +17,7 @@ fn stages_locks_and_writes_hashed_inputs() {
         "trusted/lean/lean-toolchain",
         "trusted/lean/foundation-lock.json",
         "trusted/audit/TrustedBoundary.lean",
+        "trusted/audit/SpecPreflight.lean",
         "trusted/audit/library-lock.json",
     ] {
         let p = checkout.path().join(rel);
@@ -58,6 +59,7 @@ fn write_rel_and_write_input_lean_reject_escape_and_non_normal_paths() {
         "trusted/lean/lean-toolchain",
         "trusted/lean/foundation-lock.json",
         "trusted/audit/TrustedBoundary.lean",
+        "trusted/audit/SpecPreflight.lean",
     ] {
         let p = checkout.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -97,6 +99,7 @@ fn fixture_succeeds_under_symlinked_temp_parent() {
         "trusted/lean/lean-toolchain",
         "trusted/lean/foundation-lock.json",
         "trusted/audit/TrustedBoundary.lean",
+        "trusted/audit/SpecPreflight.lean",
     ] {
         let p = checkout.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
