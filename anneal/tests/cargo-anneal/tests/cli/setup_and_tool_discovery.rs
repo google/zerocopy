@@ -384,7 +384,24 @@ fn overwrite_artifacts_refuses_destinations_holding_discovered_tools() {
     fs::write(destination.join("result.json"), b"{}").unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_cargo-anneal-test-bin"));
     let relocated = destination.join("lean-lib").join(binary.file_name().unwrap());
-    if fs::hard_link(binary, &relocated).is_err() {
+    if cfg!(unix) {
+        // As in
+        // `capture_discovery_prefers_explicit_then_installed_then_sibling`,
+        // copy in a short-lived child process. If this test binary copied the
+        // file itself, a sibling test thread could `fork()` while the
+        // destination's write descriptor is open; the forked child keeps that
+        // descriptor until its own `execve()`, and executing the copy before
+        // then fails with `ETXTBSY`.
+        let stage = Command::new("/bin/sh")
+            .arg("-ceu")
+            .arg("ln \"$1\" \"$2\" 2>/dev/null || cp \"$1\" \"$2\"")
+            .arg("sh")
+            .arg(binary)
+            .arg(&relocated)
+            .output()
+            .unwrap();
+        assert_result(&stage, 0, "", "");
+    } else if fs::hard_link(binary, &relocated).is_err() {
         fs::copy(binary, &relocated).unwrap();
     }
     let output = Command::new(&relocated)
