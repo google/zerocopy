@@ -203,7 +203,7 @@ pub struct PreparedShards {
 fn scope_label(scope: &ir::Scope) -> &'static str {
     match scope {
         ir::Scope::SelectedUnit { .. } => "unit",
-        ir::Scope::Crate => "crate",
+        ir::Scope::Crate { .. } => "crate",
     }
 }
 
@@ -663,12 +663,59 @@ struct CoarsenedBucket {
     ast_nodes: usize,
 }
 
+/// Indices into `Program::bodies` that `body`'s terminators call:
+/// `Terminator::Call::callee` and `Terminator::CallNe::eq_callee`. These are
+/// the edges the Lean program follows, so sharding derives its call graph
+/// from them as well as from `Body::callees`.
+fn terminator_callee_indices(body: &ir::Body) -> BTreeSet<usize> {
+    body.blocks()
+        .iter()
+        .filter_map(|block| match &block.terminator {
+            ir::Terminator::Call { callee, .. } => Some(*callee),
+            ir::Terminator::CallNe { eq_callee, .. } => Some(*eq_callee),
+            _ => None,
+        })
+        .collect()
+}
+
 fn verify_shard_dag_invariants(
     shards: &[CaptureShardEntry],
     sccs: &[SccComponent],
     identity_to_shard: &BTreeMap<String, usize>,
     total_bodies: usize,
+    bodies: &[ir::Body],
 ) -> Result<(), String> {
+    // Every terminator call edge must stay inside its shard or point to an
+    // earlier shard recorded in `callee_shards`; a later shard would mean a
+    // split cycle or a broken callee-first order.
+    for shard in shards {
+        let [first, last] = shard.global_def_id_range;
+        for body in bodies.get(first..=last).ok_or_else(|| {
+            format!("shard range {:?} exceeds {} bodies", shard.global_def_id_range, bodies.len())
+        })? {
+            for callee in terminator_callee_indices(body) {
+                let callee_id = bodies
+                    .get(callee)
+                    .ok_or_else(|| format!("{} calls out-of-range body {callee}", body.identity()))?
+                    .identity();
+                let callee_shard = identity_to_shard
+                    .get(callee_id)
+                    .copied()
+                    .ok_or_else(|| format!("missing shard assignment for {callee_id}"))?;
+                if callee_shard > shard.shard_idx
+                    || (callee_shard < shard.shard_idx
+                        && !shard.callee_shards.contains(&callee_shard))
+                {
+                    return Err(format!(
+                        "call edge {} -> {callee_id} (Shard_{callee_shard:03}) is not \
+                         callee-first from {}",
+                        body.identity(),
+                        shard.capture_module
+                    ));
+                }
+            }
+        }
+    }
     for comp in sccs {
         if comp.members.len() > 1 {
             let owners: BTreeSet<usize> = comp
@@ -780,8 +827,19 @@ pub fn maybe_shard_manifest(
         if old_idx_by_id.insert(id.clone(), idx).is_some() {
             return Err(format!("duplicate body identity {id}"));
         }
-        edges.insert(id.clone(), body.callees().clone());
         identities.push(id);
+    }
+    for (idx, body) in manifest.program.bodies().iter().enumerate() {
+        let mut out = body.callees().clone();
+        for callee in terminator_callee_indices(body) {
+            let callee_body = manifest
+                .program
+                .bodies()
+                .get(callee)
+                .ok_or_else(|| format!("{} calls out-of-range body {callee}", body.identity()))?;
+            out.insert(callee_body.identity().to_owned());
+        }
+        edges.insert(identities[idx].clone(), out);
     }
 
     let (sccs, _) = compute_tarjan_sccs(&identities, &edges)?;
@@ -867,7 +925,11 @@ pub fn maybe_shard_manifest(
         let capture_sha256 = identity::sha256_bytes(shard_lean.as_bytes());
         let mut callee_shards_set = BTreeSet::new();
         for body in slice {
-            for callee_id in body.callees() {
+            let terminator_callees = terminator_callee_indices(body)
+                .into_iter()
+                .filter_map(|callee| manifest.program.bodies().get(callee))
+                .map(ir::Body::identity);
+            for callee_id in body.callees().iter().map(String::as_str).chain(terminator_callees) {
                 if let Some(&cs) = identity_to_shard.get(callee_id)
                     && cs != s_idx
                 {
@@ -894,7 +956,13 @@ pub fn maybe_shard_manifest(
         cursor += count;
     }
 
-    verify_shard_dag_invariants(&shard_entries, &sccs, &identity_to_shard, total_bodies)?;
+    verify_shard_dag_invariants(
+        &shard_entries,
+        &sccs,
+        &identity_to_shard,
+        total_bodies,
+        manifest.program.bodies(),
+    )?;
 
     let root_lean = lean::render_sharded_root(
         manifest.program.scope(),
@@ -1040,7 +1108,11 @@ mod tests {
             census: Vec::new(),
             selected,
             unsupported: Vec::new(),
-            program: ir::Program::try_new(Scope::Crate, bodies).unwrap(),
+            program: ir::Program::try_new(
+                Scope::Crate { excluded_traits: BTreeSet::new() },
+                bodies,
+            )
+            .unwrap(),
         }
     }
 
@@ -1302,7 +1374,7 @@ mod tests {
         let mut checked = dummy_manifest(checked_bodies.clone());
         checked.configuration.overflow_checks = true;
         checked.program = ir::Program::try_new_with_options(
-            Scope::Crate,
+            Scope::Crate { excluded_traits: BTreeSet::new() },
             true,
             ir::PanicStrategy::Abort,
             true,
@@ -1386,5 +1458,135 @@ mod tests {
             Terminator::Call { callee, .. } => assert_eq!(*callee, new_callee_idx),
             other => panic!("expected Call terminator, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sharding_remaps_call_ne_eq_callee_indices_after_body_reorder() {
+        // Same shape as above, but through `Terminator::CallNe`: `caller` at
+        // index 0 negates `z_eq` (index 2). If `reorder_bodies` left
+        // `eq_callee` unmapped, `x != y` would dispatch to whichever body the
+        // permutation moved into the old slot.
+        // The provided `ne` compares two `&Self` of a crate-local struct.
+        let u8_ty = Ty::Int(ir::IntTy { width: ir::IntWidth::I8, signed: false });
+        let s_ty = Ty::Struct(ir::StructTy::try_new(9, 1, 0, vec![0], vec![u8_ty]).unwrap());
+        let s_ref = Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(s_ty) };
+        let caller = Body::try_new_with_callees(
+            2,
+            false,
+            vec![Ty::Bool, s_ref.clone(), s_ref.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallNe {
+                        eq_callee: 2,
+                        args: vec![ir::Operand::Copy { local: 1 }, ir::Operand::Copy { local: 2 }],
+                        dst: 0,
+                        target: Some(1),
+                        unwind: ir::UnwindAction::Continue,
+                    },
+                },
+                Block { statements: vec![], terminator: Terminator::Ret },
+            ],
+            "rust-path-v1::a_caller".into(),
+            BTreeSet::from(["rust-path-v1::z_eq".to_owned()]),
+        )
+        .unwrap();
+        let pad = synth_body("rust-path-v1::m_pad", 1, &[]);
+        let eq = Body::try_new(
+            2,
+            false,
+            vec![Ty::Bool, s_ref.clone(), s_ref],
+            vec![Block { statements: vec![], terminator: Terminator::Ret }],
+            "rust-path-v1::z_eq".into(),
+        )
+        .unwrap();
+        let mut m = dummy_manifest(vec![caller, pad, eq]);
+        let cfg = ShardConfig {
+            shard_min_bodies: 2,
+            shard_max_bodies: 1,
+            shard_max_ast_nodes: 100_000,
+        };
+        let _ = maybe_shard_manifest(&mut m, cfg).unwrap().unwrap();
+        let bodies = m.program.bodies();
+        let new_eq_idx = bodies.iter().position(|b| b.identity() == "rust-path-v1::z_eq").unwrap();
+        let new_caller_idx =
+            bodies.iter().position(|b| b.identity() == "rust-path-v1::a_caller").unwrap();
+        assert_ne!(new_eq_idx, 2, "test must exercise an actual move of the eq callee");
+        match &bodies[new_caller_idx].blocks()[0].terminator {
+            Terminator::CallNe { eq_callee, .. } => assert_eq!(*eq_callee, new_eq_idx),
+            other => panic!("expected CallNe terminator, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sharding_follows_call_ne_edges_missing_from_callees() {
+        // Neither edge is in `Body::callees`: `a_ne` (index 0) negates `z_eq`
+        // through `CallNe`, and `z_eq` (index 2) calls `a_ne` back through
+        // `Call`. The terminators alone must keep the cycle in one shard.
+        let u8_ty = Ty::Int(ir::IntTy { width: ir::IntWidth::I8, signed: false });
+        let s_ty = Ty::Struct(ir::StructTy::try_new(9, 1, 0, vec![0], vec![u8_ty]).unwrap());
+        let s_ref = Ty::Ref { mutability: ir::Mutability::Shared, pointee: Box::new(s_ty) };
+        let args = vec![ir::Operand::Copy { local: 1 }, ir::Operand::Copy { local: 2 }];
+        let ret = Block { statements: vec![], terminator: Terminator::Ret };
+        let ne = Body::try_new(
+            2,
+            false,
+            vec![Ty::Bool, s_ref.clone(), s_ref.clone()],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::CallNe {
+                        eq_callee: 2,
+                        args: args.clone(),
+                        dst: 0,
+                        target: Some(1),
+                        unwind: ir::UnwindAction::Continue,
+                    },
+                },
+                ret.clone(),
+            ],
+            "rust-path-v1::a_ne".into(),
+        )
+        .unwrap();
+        let pad = synth_body("rust-path-v1::m_pad", 1, &[]);
+        let eq = Body::try_new(
+            2,
+            false,
+            vec![Ty::Bool, s_ref.clone(), s_ref],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::Call {
+                        callee: 0,
+                        args,
+                        dst: 0,
+                        target: Some(1),
+                        unwind: ir::UnwindAction::Continue,
+                    },
+                },
+                ret,
+            ],
+            "rust-path-v1::z_eq".into(),
+        )
+        .unwrap();
+        let mut m = dummy_manifest(vec![ne, pad, eq]);
+        let cfg = ShardConfig {
+            shard_min_bodies: 2,
+            shard_max_bodies: 2,
+            shard_max_ast_nodes: 100_000,
+        };
+        let prepared = maybe_shard_manifest(&mut m, cfg).unwrap().unwrap();
+        let shard_of = |id: &str| {
+            prepared
+                .manifest
+                .shards
+                .iter()
+                .find(|s| s.identities.iter().any(|i| i == id))
+                .unwrap()
+        };
+        let ne_shard = shard_of("rust-path-v1::a_ne");
+        assert_eq!(ne_shard.shard_idx, shard_of("rust-path-v1::z_eq").shard_idx);
+        assert!(ne_shard.has_cycle);
+        assert_eq!(prepared.manifest.cyclic_sccs, 1);
     }
 }
