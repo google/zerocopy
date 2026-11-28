@@ -32,19 +32,18 @@ that is *always on*.[^2]
 
 Every programmer has a theory of why they *think* their program is correct; that
 theory is the reason they wrote it in the first place! Anneal aims to build on
-developers' existing intuitions about the Rust type system; unsatisfied proof
-obligations are surfaced using language and presentation that resemble Rust
-compiler errors to explain why a program fails to uphold a property Anneal has
-been asked to prove. In this way, Anneal's interface is like an extension of the
-Rust type system for statements like "behavior is well-defined", and "satisfies
-developer-defined requirements".
+developers' existing Rust intuitions: rather than replacing or modifying
+`rustc`, Anneal verifies programs alongside standard compilation, surfacing
+unsatisfied proof obligations in clear, Rust-oriented diagnostics that explain
+why a program fails to uphold a stated property.
 
 ### Given the right tools, Rust programmers can write `unsafe` programs with confidence
 
-This claim is a corollary of the above two hypotheses. If Anneal emits compiler
-errors for programs that may exhibit UB, and those errors explain how to fix the
-problem, then Rust developers should be just as confident and productive using
-Anneal to write `unsafe` Rust as they are using `rustc` to write safe Rust.
+This claim is a corollary of the above two hypotheses. If Anneal rejects
+programs that may exhibit UB with clear, actionable diagnostics explaining how
+to fix the problem, then Rust developers should be just as confident and
+productive using Anneal to verify `unsafe` Rust as they are using `rustc` to
+write safe Rust.
 
 # Anneal's promise to its users
 
@@ -62,8 +61,9 @@ no specifications of your own. *Stated specifications* are any additional
 developer-defined properties you ask Anneal to prove about your code.
 
 This commitment means that if you write code that Anneal cannot reason about,
-*it will not compile*. Anneal will never “fail open.” It also means that if
-Anneal emits no errors, then either:
+*verification fails closed* (returning a non-zero exit status rather than
+silently skipping constructs it cannot model). Anneal will never “fail open.” It
+also means that if Anneal emits no errors, then either:
 
 1. There is a bug or invalid assumption in the TCB (Anneal, Lean, etc.), or
 2. The program is sound (UB-free) and behaves as its stated specifications

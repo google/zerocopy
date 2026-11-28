@@ -37,11 +37,14 @@ Never silently relax a spec to fit suspicious code.
 
 ## Step 2: Trap-free total-logic defaults
 
-Write specs in pure Lean term logic importing `prelude` plus only pinned
-`Init.*` modules (`trusted/lean/foundation-lock.json` and
-`trusted/audit/library-lock.json`, e.g., `Init.Data.BitVec.Basic`). Monolithic
-`import Init` (`~473 MiB` RSS vs `~152 MiB` targeted) is rejected fail-closed in
-pinned `cargo anneal verify` unless `--allow-unpinned-lean` is passed.
+Write specs in pure Lean term logic importing `prelude` plus only `Init.*`
+modules admitted by `cargo anneal`'s embedded foundation and library lockfiles
+(e.g., `Init.Data.BitVec.Basic`; recorded at
+`anneal/trusted/lean/foundation-lock.json` and
+`anneal/trusted/audit/library-lock.json` in a `google/zerocopy` source
+checkout). Monolithic `import Init` (`~473 MiB` RSS vs `~152 MiB` targeted) is
+rejected fail-closed in pinned `cargo anneal verify` unless
+`--allow-unpinned-lean` is passed.
 
 - **Total correctness default:** Require termination (`¬ Diverges` /
   `Behavior`, ensuring `wpProg` / `execProg` fuel covers execution to return or
