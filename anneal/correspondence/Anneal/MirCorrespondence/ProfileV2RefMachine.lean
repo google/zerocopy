@@ -304,45 +304,52 @@ noncomputable def refLocalLayoutForTyV2 (types : List MirTy) (ty : MirTy) :
 noncomputable def refNatFitsU64V2 (n : Nat) : Bool :=
   Nat.beq (UInt64.ofNat n).toNat n
 
+/-- Whether byte size or offset `n : Nat` fits below 64-bit `isize::MAX + 1`
+(`n < 2^63`), matching Rust's sized-value and allocation byte ceiling. Defined
+via `abbrev` so `dsimp` reduces concrete sizes directly. -/
+noncomputable abbrev refNatFitsIsizeV2 (n : Nat) : Bool :=
+  Nat.blt n (Nat.pow 2 63)
+
 mutual
   /-- Whether every tuple field layout, aligned field offset, running end
-  offset, and final aligned size fits losslessly in 64 bits (`< 2^64`). -/
+  offset, and final aligned size fits below 64-bit `isize::MAX + 1`
+  (`< 2^63`). -/
   noncomputable def refTupleLayoutFitsU64V2 (curOff maxPow2 : Nat) :
       List MirTy → Bool
-    | [] => refNatFitsU64V2 (refAlignUpNat curOff maxPow2)
+    | [] => refNatFitsIsizeV2 (refAlignUpNat curOff maxPow2)
     | ty :: rest =>
       refTyLayoutFitsU64V2 ty &&
         let ld := refLayoutDataForTyV2 ty
         let fPow2 := ld.align.abi.pow2
         let aligned := refAlignUpNat curOff fPow2
         let nextOff := aligned + ld.size.bytes.toNat
-        refNatFitsU64V2 aligned && refNatFitsU64V2 nextOff &&
+        refNatFitsIsizeV2 aligned && refNatFitsIsizeV2 nextOff &&
           refTupleLayoutFitsU64V2 nextOff (Nat.max maxPow2 fPow2) rest
 
   /-- Whether `ty` (recursing through pointees, slice elements, arrays, and
-  tuples) has an exact 64-bit layout (`< 2^64`) without `UInt64.ofNat`
-  wrap-around of array counts, array byte sizes, or tuple offsets. -/
+  tuples) has an exact 64-bit count (`< 2^64`) and sized byte layout strictly
+  below `isize::MAX + 1` (`< 2^63`) without `UInt64.ofNat` wrap-around. -/
   noncomputable def refTyLayoutFitsU64V2 : MirTy → Bool
     | .slice elem | .rawPtr _ elem | .ref _ elem =>
       refTyLayoutFitsU64V2 elem
     | .array elem len =>
       let elemLd := refLayoutDataForTyV2 elem
       refTyLayoutFitsU64V2 elem && refNatFitsU64V2 len &&
-        refNatFitsU64V2 (len * elemLd.size.bytes.toNat)
+        refNatFitsIsizeV2 (len * elemLd.size.bytes.toNat)
     | .tuple [.int _ _, .bool] => true
     | .tuple fs => refTupleLayoutFitsU64V2 0 0 fs
     | _ => true
 end
 
-/-- Whether `ty`'s own ABI value layout fits losslessly in 64 bits
-(thin/wide pointers and references always occupy `8` or `16` bytes regardless
-of pointee size). -/
+/-- Whether `ty`'s own ABI value layout fits below 64-bit `isize::MAX + 1`
+(`< 2^63`, with array counts `< 2^64`; thin/wide pointers and references always
+occupy `8` or `16` bytes regardless of pointee size). -/
 noncomputable def refOwnLayoutFitsU64V2 : MirTy → Bool
   | .slice elem => refTyLayoutFitsU64V2 elem
   | .array elem len =>
     let elemLd := refLayoutDataForTyV2 elem
     refTyLayoutFitsU64V2 elem && refNatFitsU64V2 len &&
-      refNatFitsU64V2 (len * elemLd.size.bytes.toNat)
+      refNatFitsIsizeV2 (len * elemLd.size.bytes.toNat)
   | .tuple [.int _ _, .bool] => true
   | .tuple fs => refTupleLayoutFitsU64V2 0 0 fs
   | _ => true

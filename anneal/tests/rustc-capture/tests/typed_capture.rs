@@ -7237,3 +7237,122 @@ fn profile_v2_refuses_local_alloc_vec_look_alike_in_crate_named_alloc() {
     assert!(failure.to_string().contains("unsupported type: alloc::vec::Vec<u8>"), "{failure}");
     fixture.assert_no_capture_artifacts();
 }
+
+#[test]
+fn profile_v2_refuses_oversized_array_and_admits_target_max_and_zst_boundaries() {
+    for (name, bad_src) in [
+        (
+            "huge_array_ptr_2pow63",
+            "pub fn huge_array_ptr(_p: *const [u8; 9223372036854775808]) -> usize { 0 }\n",
+        ),
+        (
+            "nested_huge_array_ptr_2pow63",
+            "pub fn huge_array_ptr(_p: *const [[u8; 4294967296]; 2147483648]) -> usize { 0 }\n",
+        ),
+        (
+            "x86_64_obj_size_bound_2pow61",
+            "pub fn huge_array_ptr(_p: *const [u8; 2305843009213693952]) -> usize { 0 }\n",
+        ),
+    ] {
+        let bad_fixture = Capture::new(bad_src.as_bytes());
+        let bad_out = bad_fixture
+            .command()
+            .args(["--select=huge_array_ptr", "--panic=abort"])
+            .output()
+            .unwrap();
+        assert_eq!(bad_out.status.code(), Some(1), "{name}: {bad_out:?}");
+        let failure = status(&bad_out);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure
+                .to_string()
+                .contains("universal layout audit: layout_of failed"),
+            "{name}: {failure}"
+        );
+        bad_fixture.assert_no_capture_artifacts();
+    }
+
+    // Boundary check: `[u8; 2^61 - 1]` (exact `rustc` 64-bit
+    // `obj_size_bound() - 1` bit-size ceiling, `< isizeMaxBytes`) and ZST
+    // `[(); 2^63]` (`0` bytes) capture and Lean-typecheck cleanly.
+    let ok_src = b"\
+        pub fn max_target_array_ptr(_p: *const [u8; 2305843009213693951]) -> usize { 0 }\n\
+        pub fn huge_zst_array_ptr(_p: *const [(); 9223372036854775808]) -> usize { 0 }\n";
+    let ok_fixture = Capture::new(ok_src);
+    let ok_out = ok_fixture
+        .command()
+        .args(["--scope=crate", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(ok_out.status.success(), "{ok_out:?}");
+    let manifest = ok_fixture.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2);
+    assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 2);
+    compile_captured_lean_if_trusted_sources_present(&ok_fixture.output.join("Captured.lean"));
+}
+
+#[test]
+fn zerocopy_first_customer_items_capture_and_pass_universal_layout_audit() {
+    let zc_src =
+        std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../zerocopy/src"))
+            .expect("locate unmodified zerocopy/src");
+    let temp = tempfile::tempdir().expect("create zerocopy capture output dir");
+    let out_dir = temp.path().join("output");
+
+    let source_files = [
+        "byte_slice.rs",
+        "byteorder.rs",
+        "deprecated.rs",
+        "error.rs",
+        "impls.rs",
+        "layout.rs",
+        "lib.rs",
+        "macros.rs",
+        "pointer/inner.rs",
+        "pointer/invariant.rs",
+        "pointer/mod.rs",
+        "pointer/ptr.rs",
+        "pointer/transmute.rs",
+        "ref.rs",
+        "split_at.rs",
+        "util/macro_util.rs",
+        "util/macros.rs",
+        "util/mod.rs",
+        "wrappers.rs",
+    ];
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"));
+    cmd.current_dir(temp.path())
+        .arg("capture")
+        .arg("--crate-root")
+        .arg(zc_src.join("lib.rs"))
+        .arg("--crate-name=zerocopy")
+        .arg("--edition=2021")
+        .arg("--target=x86_64-unknown-linux-gnu")
+        .arg("--cfg=no_zerocopy_allocator_api_1_100_0")
+        .arg("--env=CARGO_PKG_VERSION=0.8.64")
+        .arg("--out-dir")
+        .arg(&out_dir)
+        .arg("--sysroot")
+        .arg(sysroot())
+        .arg("--select=<usize as PointerMetadata>::from_elem_count")
+        .arg("--select=<usize as PointerMetadata>::to_elem_count")
+        .arg("--select=layout::add_scaled_metadata");
+    for rel in source_files {
+        cmd.arg("--source-file").arg(zc_src.join(rel));
+    }
+
+    let out = cmd.output().expect("execute capture on unmodified zerocopy/src");
+    assert!(
+        out.status.success(),
+        "unmodified zerocopy/src capture failed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(out_dir.join("capture.json")).expect("read zerocopy capture.json"),
+    )
+    .expect("parse zerocopy capture.json");
+    assert_eq!(manifest["program"]["bodies"].as_array().unwrap().len(), 3);
+    compile_captured_lean_if_trusted_sources_present(&out_dir.join("Captured.lean"));
+}

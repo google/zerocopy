@@ -1639,22 +1639,23 @@ private theorem refTupleLayoutFitsU64V2_cons (curOff maxPow2 : Nat)
         let fPow2 := ld.align.abi.pow2
         let aligned := refAlignUpNat curOff fPow2
         let nextOff := aligned + ld.size.bytes.toNat
-        refNatFitsU64V2 aligned && refNatFitsU64V2 nextOff &&
+        refNatFitsIsizeV2 aligned && refNatFitsIsizeV2 nextOff &&
           refTupleLayoutFitsU64V2 nextOff (Nat.max maxPow2 fPow2) rest) := rfl
 
-/-- Regression witness: oversized Profile v2 layouts whose byte size, element
-count, or tuple field offsets exceed `UInt64` (`&[u64; 2^61]`, `[(); 2^64]`,
-and `([u8; 2^63], [u8; 2^63])`) fail closed via `refTyLayoutFitsU64V2`,
+/-- Regression witness: oversized Profile v2 layouts whose byte size or tuple
+offsets reach `isizeMaxBytes` (`2^63`) or whose element count exceeds `UInt64`
+(`&[u64; 2^61]`, `[u8; 2^63]`, `[(); 2^64]`, and `([u8; 2^62], [u8; 2^62])`)
+fail closed via `layoutOfTyV2`, `refTyLayoutFitsU64V2`,
 `refCheckedLayoutDataForTyV2`, `refValidateRefInMiriV2`, and `initRefStateV2`
-with `.unsupported` before `Miri.ABI.LayoutData` construction, never silently
-wrapping `UInt64.ofNat` to `0` (`initStateV2` still rejects `&[u64; 2^61]`
-against an empty allocation as `.undefined`). -/
+with `.unsupported` before `Miri.ABI.LayoutData` construction (`initStateV2`
+rejects `&[u64; 2^61]` on entry because `layoutOfTyV2` returns `none`). -/
 theorem profileV2_oversized_layout_rejected :
     let u64ArrTy := MirTy.array (.int .i64 false) (Nat.pow 2 61)
     let refArrTy := MirTy.ref .shared u64ArrTy
+    let halfArrTy := MirTy.array (.int .i8 false) (Nat.pow 2 63)
     let zstArrTy := MirTy.array .unit (Nat.pow 2 64)
-    let bigHalf := MirTy.array (.int .i8 false) (Nat.pow 2 63)
-    let bigTupTy := MirTy.tuple [bigHalf, bigHalf]
+    let qtrArrTy := MirTy.array (.int .i8 false) (Nat.pow 2 62)
+    let bigTupTy := MirTy.tuple [qtrArrTy, qtrArrTy]
     let progArrRef := mkV2Prog {
       identity := "v2_oversized_u64_arr_ref"
       argumentCount := 1
@@ -1694,6 +1695,9 @@ theorem profileV2_oversized_layout_rejected :
     (refTyLayoutFitsU64V2 refArrTy = false) ∧
     (refCheckedLayoutDataForTyV2 u64ArrTy = none) ∧
     (refCheckedLayoutDataForTyV2 refArrTy = none) ∧
+    (layoutOfTyV2 halfArrTy = none) ∧
+    (refTyLayoutFitsU64V2 halfArrTy = false) ∧
+    (refCheckedLayoutDataForTyV2 halfArrTy = none) ∧
     (refValidateRefInMiriV2 (Miri.Memory.MemoryState.empty : RefMiriMem)
       .shared u64ArrTy (.ptr ⟨some 2, 0, .isize⟩) = .error .unsupported) ∧
     (initStateV2 progArrRef qArr = .error .undefined) ∧
@@ -1706,31 +1710,32 @@ theorem profileV2_oversized_layout_rejected :
     (refCheckedLayoutDataForTyV2 bigTupTy = none) ∧
     (initRefStateV2 (encodeProg progBigTup) { args := [], callerMem := ⟨[]⟩ } 1 =
       .error .unsupported) := by
-  intro u64ArrTy refArrTy zstArrTy bigHalf bigTupTy
+  intro u64ArrTy refArrTy halfArrTy zstArrTy qtrArrTy bigTupTy
     progArrRef progZstArr progBigTup cmEmpty qArr
-  have h_half_fit : refTyLayoutFitsU64V2 bigHalf = true := rfl
-  have h_half_ld :
-      (refLayoutDataForTyV2 bigHalf).size.bytes.toNat = Nat.pow 2 63 := rfl
-  have h_half_al : (refLayoutDataForTyV2 bigHalf).align.abi.pow2 = 0 := rfl
+  have h_qtr_fit : refTyLayoutFitsU64V2 qtrArrTy = true := rfl
+  have h_qtr_ld :
+      (refLayoutDataForTyV2 qtrArrTy).size.bytes.toNat = Nat.pow 2 62 := rfl
+  have h_qtr_al : (refLayoutDataForTyV2 qtrArrTy).align.abi.pow2 = 0 := rfl
   have h_tup_fit : refTyLayoutFitsU64V2 bigTupTy = false := by
     dsimp only [bigTupTy]
     rw [refTyLayoutFitsU64V2_tuple_array_head, refTupleLayoutFitsU64V2_cons]
     dsimp only
-    rw [h_half_fit, h_half_al, h_half_ld]
+    rw [h_qtr_fit, h_qtr_al, h_qtr_ld]
     rw [show refAlignUpNat 0 0 = 0 from rfl, show Nat.max 0 0 = 0 from rfl,
-      show 0 + Nat.pow 2 63 = Nat.pow 2 63 from rfl,
-      show refNatFitsU64V2 0 = true from rfl,
-      show refNatFitsU64V2 (Nat.pow 2 63) = true from rfl]
+      show 0 + Nat.pow 2 62 = Nat.pow 2 62 from rfl,
+      show refNatFitsIsizeV2 0 = true from rfl,
+      show refNatFitsIsizeV2 (Nat.pow 2 62) = true from rfl]
     simp only [Bool.true_and]
     rw [refTupleLayoutFitsU64V2_cons]
     dsimp only
-    rw [h_half_fit, h_half_al, h_half_ld]
-    rw [show refAlignUpNat (Nat.pow 2 63) 0 = Nat.pow 2 63 from rfl,
-      show Nat.pow 2 63 + Nat.pow 2 63 = Nat.pow 2 64 from rfl,
-      show refNatFitsU64V2 (Nat.pow 2 63) = true from rfl,
-      show refNatFitsU64V2 (Nat.pow 2 64) = false from rfl]
+    rw [h_qtr_fit, h_qtr_al, h_qtr_ld]
+    rw [show refAlignUpNat (Nat.pow 2 62) 0 = Nat.pow 2 62 from rfl,
+      show Nat.pow 2 62 + Nat.pow 2 62 = Nat.pow 2 63 from rfl,
+      show refNatFitsIsizeV2 (Nat.pow 2 62) = true from rfl,
+      show refNatFitsIsizeV2 (Nat.pow 2 63) = false from rfl]
     simp only [Bool.and_false, Bool.false_and]
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_, h_tup_fit, ?_, ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl, ?_,
+    h_tup_fit, ?_, ?_⟩
   · let rp := encodeProg progArrRef
     let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
     have h_fit : refTyLayoutFitsU64V2 refArrTy = false := rfl
@@ -1800,8 +1805,8 @@ private theorem mulWithOverflow_usize_stride_step
       ⟨scL, ⟨Miri.ABI.Size.ofBytes 8, .usize⟩⟩ = .ok l)
     (h_ds : Miri.Interpreter.IntegerOps.decode
       ⟨scStride, ⟨Miri.ABI.Size.ofBytes 8, .usize⟩⟩ =
-      .ok (9223372036854775808 : Int))
-    (h_mul : l * (9223372036854775808 : Int) = Int.ofNat outNat)
+      .ok (4611686018427387904 : Int))
+    (h_mul : l * (4611686018427387904 : Int) = Int.ofNat outNat)
     (h_noovf : (decide (Int.ofNat outNat < 0) ||
       decide (Int.ofNat outNat ≥ Int.ofNat (Nat.pow 2 128))) = false)
     (h_bv : bvOfInt 128 (Int.ofNat outNat) = BitVec.ofNat 128 outNat)
@@ -1832,12 +1837,12 @@ private theorem mulWithOverflow_usize_stride_step
   simp only [Bool.false_eq_true, ite_false]
   change bind
     ((Miri.Memory.ScalarInt.truncateFromUInt
-        (BitVec.ofInt 128 (l * (9223372036854775808 : Int)))
+        (BitVec.ofInt 128 (l * (4611686018427387904 : Int)))
         (Miri.ABI.Size.ofBytes 8)).mapError
       Miri.Interpreter.IntegerOpError.scalar)
     (fun (value, lossy) =>
-      if ((decide (l * (9223372036854775808 : Int) < 0) ||
-            decide (l * (9223372036854775808 : Int) ≥
+      if ((decide (l * (4611686018427387904 : Int) < 0) ||
+            decide (l * (4611686018427387904 : Int) ≥
               HPow.hPow (2 : Int) 128)) ||
           lossy) && Miri.MIR.BinOp.MulWithOverflow.isUnchecked then
         throw (Miri.Interpreter.IntegerOpError.undefinedBehavior
@@ -1845,8 +1850,8 @@ private theorem mulWithOverflow_usize_stride_step
       else
         pure (if Miri.MIR.BinOp.MulWithOverflow.isOverflowing then
           Miri.Interpreter.IntegerResult.withOverflow value
-            ((decide (l * (9223372036854775808 : Int) < 0) ||
-              decide (l * (9223372036854775808 : Int) ≥
+            ((decide (l * (4611686018427387904 : Int) < 0) ||
+              decide (l * (4611686018427387904 : Int) ≥
                 HPow.hPow (2 : Int) 128)) ||
               lossy)
         else Miri.Interpreter.IntegerResult.scalar value)) =
@@ -2009,9 +2014,11 @@ private theorem executionScalar_integerBinary_mul_usize
    in `refValidateRefInMiriV2` and `initRefStateV2` (matching `initStateV2`),
    while `[!; 0]` remains inhabited.
 2. `refExecPtrAddV2` encodes element stride via `Scalar.fromUInt`, accepting
-   zero-count `ptrAdd` on `[u8; 2^63]` cleanly (`NeedsReturn`, matching
-   `evalStepV2`) and rejecting count `1` as `PointerArithOverflow` (`.ub`,
-   matching `evalStepV2` `.undefined`). -/
+   zero-count `ptrAdd` on `[u8; 2^62]` cleanly (`NeedsReturn`, matching
+   `evalStepV2`), rejecting count `2` (`2 * 2^62 = 2^63`) as
+   `PointerArithOverflow` (`.ub`, matching `evalStepV2` `.undefined`), and
+   failing closed as `.unsupported` on oversized `[u8; 2^63]` (matching
+   `evalStepV2` `.unsupported`). -/
 theorem profileV2_uninhabited_and_large_ptrAdd_spec :
     let neverArr1 := MirTy.array .never 1
     let neverArr0 := MirTy.array .never 0
@@ -2035,13 +2042,22 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
       mkRefMiriState (mkRefMiriFrameV2 [] 0 dummyBody 0 0 []
         ⟨retMemPlaceV2, refLocalLayoutForTyV2 [] .unit⟩)
         emptyMem refInitControl ⟨[]⟩
+    let qtrArrTy := MirTy.array (.int .i8 false) (Nat.pow 2 62)
+    let rawQtrTy := MirTy.rawPtr .shared qtrArrTy
     let halfArrTy := MirTy.array (.int .i8 false) (Nat.pow 2 63)
     let rawHalfTy := MirTy.rawPtr .shared halfArrTy
     let usizeTy := MirTy.int .isize false
-    let ptrTypes : List MirTy := [rawHalfTy, usizeTy, halfArrTy]
-    let rawHalfLay := refLocalLayoutForTyV2 ptrTypes rawHalfTy
+    let ptrTypes : List MirTy := [rawQtrTy, usizeTy, qtrArrTy]
+    let rawQtrLay := refLocalLayoutForTyV2 ptrTypes rawQtrTy
     let usizeLay := refLocalLayoutForTyV2 ptrTypes usizeTy
     let ptrAbi : Miri.ABI.FnAbi TyId := ⟨
+      Array.mk [⟨rawQtrLay, .Direct Miri.ABI.ArgAttributes.new⟩,
+        ⟨usizeLay, .Direct Miri.ABI.ArgAttributes.new⟩],
+      ⟨rawQtrLay, .Direct Miri.ABI.ArgAttributes.new⟩,
+      false, 2, .Rust, false⟩
+    let halfTypes : List MirTy := [rawHalfTy, usizeTy, halfArrTy]
+    let rawHalfLay := refLocalLayoutForTyV2 halfTypes rawHalfTy
+    let halfAbi : Miri.ABI.FnAbi TyId := ⟨
       Array.mk [⟨rawHalfLay, .Direct Miri.ABI.ArgAttributes.new⟩,
         ⟨usizeLay, .Direct Miri.ABI.ArgAttributes.new⟩],
       ⟨rawHalfLay, .Direct Miri.ABI.ArgAttributes.new⟩,
@@ -2051,23 +2067,42 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
     let ptrImm0 : Miri.Interpreter.Immediate Miri.Memory.Provenance :=
       .scalar (.fromPointer refRuntimeLayoutV2.base ptr0)
     let opPtr0 : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
+      ⟨.immediate ptrImm0, rawQtrLay⟩
+    let opHalfPtr0 : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
       ⟨.immediate ptrImm0, rawHalfLay⟩
     let opZero : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
       ⟨.immediate (.scalar (.fromScalarInt
         (Miri.Memory.ScalarInt.ofUInt64 0))), usizeLay⟩
-    let opOne : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
+    let opTwo : Miri.Interpreter.OpTy Miri.Memory.Provenance :=
       ⟨.immediate (.scalar (.fromScalarInt
-        (Miri.Memory.ScalarInt.ofUInt64 1))), usizeLay⟩
+        (Miri.Memory.ScalarInt.ofUInt64 2))), usizeLay⟩
     let pFrame0 := mkRefMiriFrameV2 ptrTypes 0 dummyBody 0 0
-      [⟨.live (.immediate .uninit), some rawHalfLay⟩]
-      ⟨retMemPlaceV2, rawHalfLay⟩
+      [⟨.live (.immediate .uninit), some rawQtrLay⟩]
+      ⟨retMemPlaceV2, rawQtrLay⟩
     let pFrame0' := { pFrame0 with
-      locals := Array.mk [⟨.live (.immediate ptrImm0), some rawHalfLay⟩] }
+      locals := Array.mk [⟨.live (.immediate ptrImm0), some rawQtrLay⟩] }
     let pSt0 : RefMiriState :=
       mkRefMiriState pFrame0 emptyMem refInitControl ⟨[]⟩
     let pSt0' : RefMiriState := { pSt0 with stack := ⟨Array.mk [pFrame0']⟩ }
     let pDest : Miri.Interpreter.RuntimePlace Miri.Memory.Provenance :=
+      ⟨.local 0 0 none pFrame0.localsIdentity, rawQtrLay⟩
+    let pHalfDest : Miri.Interpreter.RuntimePlace Miri.Memory.Provenance :=
       ⟨.local 0 0 none pFrame0.localsIdentity, rawHalfLay⟩
+    let mkQtrProg (cnt : Nat) : Program := mkV2Prog {
+      identity := "v2_qtr_arr_ptr_add"
+      argumentCount := 1
+      locals := [rawQtrTy, rawQtrTy]
+      basicBlocks := [{
+        statements := []
+        terminator := .coreCall (.ptrAdd .shared qtrArrTy)
+          [.copy ⟨1, []⟩,
+           .constant ⟨usizeTy, .scalar (BitVec.ofNat 128 cnt)⟩]
+          ⟨0, []⟩ (some 1) .unreachable
+      }, {
+        statements := []
+        terminator := .return_
+      }]
+    }
     let mkHalfProg (cnt : Nat) : Program := mkV2Prog {
       identity := "v2_half_arr_ptr_add"
       argumentCount := 1
@@ -2105,34 +2140,40 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
     (initStateV2 progNeverRef qDangling = .error .undefined) ∧
     (initRefStateV2 (encodeProg progNeverRef) qDangling 1 = .error .undefined) ∧
     (refFnAbiOfCoreCallV2 ptrTypes
-      ⟨.Item (refCoreCallDefId ptrTypes (.ptrAdd .shared halfArrTy)),
+      ⟨.Item (refCoreCallDefId ptrTypes (.ptrAdd .shared qtrArrTy)),
         Array.empty⟩ = .ok ptrAbi) ∧
-    (WellFormedV2 (mkHalfProg 0) qHalf) ∧
-    (BehaviorV2 (mkHalfProg 0) qHalf
+    (WellFormedV2 (mkQtrProg 0) qHalf) ∧
+    (BehaviorV2 (mkQtrProg 0) qHalf
       (.returned ⟨.ptr ⟨some 2, 0, .isize⟩, qHalf.callerMem⟩)) ∧
-    (ReachesResultV2 (mkHalfProg 1) qHalf (.fault .undefined)) ∧
+    (ReachesResultV2 (mkQtrProg 2) qHalf (.fault .undefined)) ∧
     (refExecPtrAddV2 ptrTypes ptrAbi (Array.mk [opPtr0, opZero]) pDest pSt0 =
       .ok .NeedsReturn pSt0') ∧
-    (refExecPtrAddV2 ptrTypes ptrAbi (Array.mk [opPtr0, opOne]) pDest pSt0 =
-      .error (.undefinedBehavior "PointerArithOverflow") pSt0) := by
+    (refExecPtrAddV2 ptrTypes ptrAbi (Array.mk [opPtr0, opTwo]) pDest pSt0 =
+      .error (.undefinedBehavior "PointerArithOverflow") pSt0) ∧
+    (ReachesResultV2 (mkHalfProg 0) qHalf (.fault .unsupported)) ∧
+    (refExecPtrAddV2 halfTypes halfAbi (Array.mk [opHalfPtr0, opZero])
+      pHalfDest pSt0 =
+      .error (.unsupported "ptrAdd unsupported pointee") pSt0) := by
   intro neverArr1 neverArr0 neverTup progNeverRef qDangling emptyMem dummyBody
-    stDummy halfArrTy rawHalfTy usizeTy ptrTypes rawHalfLay usizeLay ptrAbi
-    ptr0 ptrImm0 opPtr0 opZero opOne pFrame0 pFrame0' pSt0 pSt0' pDest
-    mkHalfProg qHalf
-  have h_half_fit : refTyLayoutFitsU64V2 halfArrTy = true := rfl
-  have h_half_sz :
-      (refLayoutDataForTyV2 halfArrTy).size.bytes.toNat = Nat.pow 2 63 := rfl
+    stDummy qtrArrTy rawQtrTy halfArrTy rawHalfTy usizeTy ptrTypes rawQtrLay
+    usizeLay ptrAbi halfTypes rawHalfLay halfAbi ptr0 ptrImm0 opPtr0
+    opHalfPtr0 opZero opTwo pFrame0 pFrame0' pSt0 pSt0' pDest pHalfDest
+    mkQtrProg mkHalfProg qHalf
+  have h_qtr_fit : refTyLayoutFitsU64V2 qtrArrTy = true := rfl
+  have h_qtr_sz :
+      (refLayoutDataForTyV2 qtrArrTy).size.bytes.toNat = Nat.pow 2 62 := rfl
   have h_usize_sz : usizeLay.layout.size = Miri.ABI.Size.ofBytes 8 := rfl
   let scZero := Miri.Memory.ScalarInt.ofUInt64 0
-  let scOne := Miri.Memory.ScalarInt.ofUInt64 1
-  let scStride := Miri.Memory.ScalarInt.ofUInt64 (UInt64.ofNat (Nat.pow 2 63))
+  let scTwo := Miri.Memory.ScalarInt.ofUInt64 2
+  let scStride := Miri.Memory.ScalarInt.ofUInt64 (UInt64.ofNat (Nat.pow 2 62))
+  let scHalf := Miri.Memory.ScalarInt.ofUInt64 (UInt64.ofNat (Nat.pow 2 63))
   have h_p63 : HPow.hPow (2 : Int) 63 = Int.ofNat (Nat.pow 2 63) :=
     (congrArg (fun b : Int => HPow.hPow b 63)
       (show (2 : Int) = ((2 : Nat) : Int) from rfl)).trans
       (Int.natCast_pow 2 63).symm
   have h_stride :
       Miri.Memory.Scalar.fromUInt (Prov := Miri.Memory.Provenance)
-          (BitVec.ofNat 128 (Nat.pow 2 63)) (Miri.ABI.Size.ofBytes 8) =
+          (BitVec.ofNat 128 (Nat.pow 2 62)) (Miri.ABI.Size.ofBytes 8) =
         .ok (.fromScalarInt scStride) := rfl
   have h_mul0 :
       Miri.Interpreter.IntegerOps.binary .MulWithOverflow
@@ -2141,12 +2182,12 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
       .ok (.withOverflow scZero false) :=
     mulWithOverflow_usize_stride_step scZero scStride scZero 0 0 rfl rfl rfl
       (by decide) rfl rfl
-  have h_mul1 :
+  have h_mul2 :
       Miri.Interpreter.IntegerOps.binary .MulWithOverflow
-        ⟨scOne, ⟨Miri.ABI.Size.ofBytes 8, .usize⟩⟩
+        ⟨scTwo, ⟨Miri.ABI.Size.ofBytes 8, .usize⟩⟩
         ⟨scStride, ⟨Miri.ABI.Size.ofBytes 8, .usize⟩⟩ =
-      .ok (.withOverflow scStride false) :=
-    mulWithOverflow_usize_stride_step scOne scStride scStride 1
+      .ok (.withOverflow scHalf false) :=
+    mulWithOverflow_usize_stride_step scTwo scStride scHalf 2
       9223372036854775808 rfl rfl rfl (by decide) rfl rfl
   have h_toIsize0 :
       (Miri.Memory.Scalar.fromScalarInt
@@ -2155,12 +2196,12 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
   let off1 : Int64 := Int64.ofInt (Neg.neg (9223372036854775808 : Int))
   have h_tb1 :
       (Miri.Memory.Scalar.fromScalarInt
-          (Prov := Miri.Memory.Provenance) scStride).toBits
+          (Prov := Miri.Memory.Provenance) scHalf).toBits
         refPointerArithmetic.pointerSize =
         .ok (BitVec.ofNat 128 9223372036854775808) := rfl
   have h_toIsize1 :
       (Miri.Memory.Scalar.fromScalarInt
-          (Prov := Miri.Memory.Provenance) scStride).toTargetIsize
+          (Prov := Miri.Memory.Provenance) scHalf).toTargetIsize
         refPointerArithmetic.pointerSize = .ok off1 := by
     dsimp only [Miri.Memory.Scalar.toTargetIsize, Miri.Memory.Scalar.toInt,
       bind, Bind.bind, Except.bind, pure, Pure.pure, Except.pure]
@@ -2178,8 +2219,8 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
             Int.ofNat (Nat.pow 2 63))) = false from by decide]
     rfl
   have h_neg1 : off1.toInt < 0 := by decide
-  have h_half0 :=
-    Anneal.MirWp.spec_and_behaviorV2_of_exec_eq (p := mkHalfProg 0)
+  have h_qtr0 :=
+    Anneal.MirWp.spec_and_behaviorV2_of_exec_eq (p := mkQtrProg 0)
       (q := qHalf) (fuel := 3)
       (out := .returned ⟨.ptr ⟨some 2, 0, .isize⟩, qHalf.callerMem⟩) rfl
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
@@ -2187,7 +2228,7 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
       (.error .undefined) rfl rfl rfl rfl rfl,
     refValidateRefInMiriV2_neverArr_dangling emptyMem 0 false
       (.ok ()) rfl rfl rfl rfl rfl,
-    rfl, ?_, rfl, h_half0.1, h_half0.2.1, ?_, ?_, ?_⟩
+    rfl, ?_, rfl, h_qtr0.1, h_qtr0.2.1, ?_, ?_, ?_, ?_, rfl⟩
   · let rp := encodeProg progNeverRef
     let rbody := @GetElem.getElem _ Nat _ _ _ rp.bodies 0 (by decide)
     let unitLay := refLocalLayoutForTyV2 rp.types .unit
@@ -2242,7 +2283,7 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
         ([MirTy.ref .shared neverArr1] : List MirTy) from rfl]
     dsimp only [emptyMem, qDangling] at h_refs
     simp only [h_refs, Bool.false_and, Bool.not_false, ite_true]
-  · exact (fault_and_exclusive_of_execFaultV2 (p := mkHalfProg 1) (q := qHalf)
+  · exact (fault_and_exclusive_of_execFaultV2 (p := mkQtrProg 2) (q := qHalf)
       (fuel := 1) (expected := .undefined) rfl).1
   · let rpDummy : RefProg := {
       bodies := [], entryDefId := 0, types := ptrTypes,
@@ -2252,27 +2293,27 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
     }
     have h_val : Miri.Interpreter.ValidityVisitor.validatePlace
         (refValHooksV2 ptrTypes) 0 16 pDest true true pSt0' = .ok () pSt0' :=
-      rawPtr_validate_v2 ptrTypes pSt0' 0 halfArrTy .shared ptr0 pFrame0'
+      rawPtr_validate_v2 ptrTypes pSt0' 0 qtrArrTy .shared ptr0 pFrame0'
         rfl rfl rfl rfl rfl
     have h_wr : Miri.Interpreter.writePlaceImmediate
         (refPlaceProjectionHooksV2 ptrTypes).place 0 ptrImm0 pDest pSt0 =
         .ok () pSt0' := by
       have h_w := writeLocalImmediate_direct_v2 rpDummy pSt0 pFrame0 0 .uninit
-        ptrImm0 rawHalfLay pFrame0' rfl rfl rfl rfl rfl h_val
+        ptrImm0 rawQtrLay pFrame0' rfl rfl rfl rfl rfl h_val
       change (Miri.Interpreter.ExecutionMachine.rvalueHooks
         (refExecutionConfigV2 rpDummy) refLimitsV2).writeImmediate
         0 ptrImm0 pDest pSt0 = .ok () pSt0'
       exact h_w
-    have h_uns : (refIsUnsizedTyV2 halfArrTy ||
-        !refIsSupportedPointeeTyV2 halfArrTy ||
-        !refTyLayoutFitsU64V2 halfArrTy) = false := by
-      simp only [h_half_fit, Bool.not_true]
+    have h_uns : (refIsUnsizedTyV2 qtrArrTy ||
+        !refIsSupportedPointeeTyV2 qtrArrTy ||
+        !refTyLayoutFitsU64V2 qtrArrTy) = false := by
+      simp only [h_qtr_fit, Bool.not_true]
       rfl
     rw [refExecPtrAddV2_eval_step ptrTypes ptrAbi opPtr0 opZero pDest pSt0
-      .shared halfArrTy ⟨ptrImm0, rawHalfLay⟩
+      .shared qtrArrTy ⟨ptrImm0, rawQtrLay⟩
       ⟨.scalar (.fromScalarInt scZero), usizeLay⟩ rfl rfl rfl h_uns rfl rfl]
     dsimp only
-    rw [h_half_sz, h_usize_sz, h_stride,
+    rw [h_qtr_sz, h_usize_sz, h_stride,
       show ptrImm0.toScalar = .ok (.fromPointer refRuntimeLayoutV2.base ptr0)
         from rfl]
     dsimp only
@@ -2287,7 +2328,7 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
           refLocalLayoutForTyV2 ptrTypes (.tuple [usizeTy, .bool])⟩ pSt0 :=
       executionScalar_integerBinary_mul_usize ptrTypes usizeLay.layout
         (refLocalLayoutForTyV2 ptrTypes (.tuple [usizeTy, .bool]))
-        scZero scStride scZero pSt0 0 (BitVec.ofNat 128 9223372036854775808)
+        scZero scStride scZero pSt0 0 (BitVec.ofNat 128 4611686018427387904)
         rfl rfl rfl rfl h_mul0
     rw [h_ib0]
     dsimp only
@@ -2317,42 +2358,44 @@ theorem profileV2_uninhabited_and_large_ptrAdd_spec :
         EStateM.Result.ok Miri.Interpreter.ForeignItems.EmulateItemResult.NeedsReturn st4 :
           RefMiriRes Miri.Interpreter.ForeignItems.EmulateItemResult))
       h_wr
-  · have h_uns : (refIsUnsizedTyV2 halfArrTy ||
-        !refIsSupportedPointeeTyV2 halfArrTy ||
-        !refTyLayoutFitsU64V2 halfArrTy) = false := by
-      simp only [h_half_fit, Bool.not_true]
+  · have h_uns : (refIsUnsizedTyV2 qtrArrTy ||
+        !refIsSupportedPointeeTyV2 qtrArrTy ||
+        !refTyLayoutFitsU64V2 qtrArrTy) = false := by
+      simp only [h_qtr_fit, Bool.not_true]
       rfl
-    rw [refExecPtrAddV2_eval_step ptrTypes ptrAbi opPtr0 opOne pDest pSt0
-      .shared halfArrTy ⟨ptrImm0, rawHalfLay⟩
-      ⟨.scalar (.fromScalarInt scOne), usizeLay⟩ rfl rfl rfl h_uns rfl rfl]
+    rw [refExecPtrAddV2_eval_step ptrTypes ptrAbi opPtr0 opTwo pDest pSt0
+      .shared qtrArrTy ⟨ptrImm0, rawQtrLay⟩
+      ⟨.scalar (.fromScalarInt scTwo), usizeLay⟩ rfl rfl rfl h_uns rfl rfl]
     dsimp only
-    rw [h_half_sz, h_usize_sz, h_stride,
+    rw [h_qtr_sz, h_usize_sz, h_stride,
       show ptrImm0.toScalar = .ok (.fromPointer refRuntimeLayoutV2.base ptr0)
         from rfl]
     dsimp only
     rw [show (Miri.Memory.Scalar.fromPointer refRuntimeLayoutV2.base ptr0).toPointer
         refRuntimeLayoutV2.base = .ok ptr0.withOptionalProvenance from rfl]
     dsimp only
-    have h_ib1 : Miri.Interpreter.ExecutionScalar.integerBinary
+    have h_ib2 : Miri.Interpreter.ExecutionScalar.integerBinary
         (refScalarLeavesV2 ptrTypes) 0 .MulWithOverflow
-        ⟨.scalar (.fromScalarInt scOne), usizeLay⟩
+        ⟨.scalar (.fromScalarInt scTwo), usizeLay⟩
         ⟨.scalar (.fromScalarInt scStride), usizeLay⟩ pSt0 =
-        .ok ⟨.scalarPair (.fromScalarInt scStride) (.fromBool false),
+        .ok ⟨.scalarPair (.fromScalarInt scHalf) (.fromBool false),
           refLocalLayoutForTyV2 ptrTypes (.tuple [usizeTy, .bool])⟩ pSt0 :=
       executionScalar_integerBinary_mul_usize ptrTypes usizeLay.layout
         (refLocalLayoutForTyV2 ptrTypes (.tuple [usizeTy, .bool]))
-        scOne scStride scStride pSt0 1 (BitVec.ofNat 128 9223372036854775808)
-        rfl rfl rfl rfl h_mul1
-    rw [h_ib1]
+        scTwo scStride scHalf pSt0 2 (BitVec.ofNat 128 4611686018427387904)
+        rfl rfl rfl rfl h_mul2
+    rw [h_ib2]
     dsimp only
-    rw [show (Miri.Interpreter.Immediate.scalarPair (.fromScalarInt scStride)
+    rw [show (Miri.Interpreter.Immediate.scalarPair (.fromScalarInt scHalf)
         (.fromBool false)).toScalarPair =
-        .ok (.fromScalarInt scStride, .fromBool false) from rfl]
+        .ok (.fromScalarInt scHalf, .fromBool false) from rfl]
     dsimp only
     rw [show (Miri.Memory.Scalar.fromBool false).toBool = .ok false from rfl,
       h_toIsize1]
     dsimp only
     exact ite_eq_left h_neg1
+  · exact (fault_and_exclusive_of_execFaultV2 (p := mkHalfProg 0) (q := qHalf)
+      (fuel := 1) (expected := .unsupported) rfl).1
 
 /-- Bridge lifting an entry-reference check failure on `mem0` back to
 caller-only memory inside `refInitCallerMemoryV2`. -/

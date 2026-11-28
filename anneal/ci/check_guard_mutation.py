@@ -855,7 +855,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
     ),
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # Trusted/MirSemantics/Layout.lean (8 alignment & admission guards)
+    # Trusted/MirSemantics/Layout.lean (9 alignment, size & admission guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="layout_unadmitted_enum_none",
@@ -970,6 +970,26 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="LayoutRefutations",
         theorem_name="refute_layout_overflow_pair_align",
+        sanity_module="LayoutSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="layout_v2_array_isize_max",
+        target_file="trusted/lean/Trusted/MirSemantics/Layout.lean",
+        target_module="Trusted/MirSemantics/Layout",
+        description="layoutOfArrayV2 rejects arrays whose byte size reaches 2^63",
+        anchor=(
+            "      let sz := len * elemLay.size\n"
+            "      if !Nat.blt sz isizeMaxBytes then\n"
+            "        none"
+        ),
+        replacement=(
+            "      let sz := len * elemLay.size\n"
+            "      if false then\n"
+            "        none"
+        ),
+        fixture_module="LayoutRefutations",
+        theorem_name="refute_layout_v2_array_isize_max",
         sanity_module="LayoutSanity",
         needs_wf_helper=False,
     ),
@@ -8173,6 +8193,58 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         ),
         negative_source="pub fn selected(_p: &(u8, bool)) -> u64 { 0 }\n",
         expected_baseline_diagnostic="outside the Profile v2 type fragment",
+    ),
+    ExtractGuard(
+        guard_id="extract_reject_huge_array_layout",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="capture",
+        description=(
+            "extract::ty enforces universal tcx.layout_of audit rejecting [u8; 2^63]"
+        ),
+        anchor=(
+            "pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {\n"
+            "    let lowered = ty_inner(tcx, t)?;\n"
+            "    verify_ty_layout_universal(tcx, t, &lowered)?;\n"
+            "    Ok(lowered)\n"
+            "}"
+        ),
+        replacement=(
+            "pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {\n"
+            "    let lowered = ty_inner(tcx, t)?;\n"
+            "    let _ = (tcx, t, &lowered);\n"
+            "    Ok(lowered)\n"
+            "}"
+        ),
+        negative_source=(
+            "pub fn selected(_p: *const [u8; 9223372036854775808]) -> usize { 0 }\n"
+        ),
+        expected_baseline_diagnostic="universal layout audit: layout_of failed",
+    ),
+    ExtractGuard(
+        guard_id="extract_ir_v2_layout_reject_isize_overflow",
+        target_file="trusted/rustc-capture/src/ir.rs",
+        mode="unit",
+        description="ir::Ty::v2_layout rejects arrays exceeding 64-bit isize::MAX",
+        anchor=(
+            "            Self::Array { elem, len } => {\n"
+            "                let (elem_size, align_log2) = elem.v2_layout()?;\n"
+            "                let size = len.checked_mul(elem_size)?;\n"
+            "                if size > isize::MAX as usize || (size as u64) >= ISIZE_MAX_BYTES_64 {\n"
+            "                    return None;\n"
+            "                }\n"
+            "                Some((size, align_log2))\n"
+            "            }"
+        ),
+        replacement=(
+            "            Self::Array { elem, len } => {\n"
+            "                let (elem_size, align_log2) = elem.v2_layout()?;\n"
+            "                let size = len.checked_mul(elem_size)?;\n"
+            "                Some((size, align_log2))\n"
+            "            }"
+        ),
+        unit_test_name=(
+            "ir::tests::v2_layout_covers_all_variants_and_rejects_non_zst_as_zero"
+        ),
     ),
     ExtractGuard(
         guard_id="extract_reject_enum_with_payload",

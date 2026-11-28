@@ -1006,17 +1006,22 @@ private theorem layoutOfArrayV2_mod_dataView :
     | none => rw [h_el] at h_lay; cases h_lay
     | some elemLay =>
       rw [h_el] at h_lay
-      injection h_lay with h_eq; subst h_eq
-      have h_ih := layoutOfArrayV2_mod_dataView hel elemLay h_el
-      dsimp only [refLayoutDataForTyV2, refBaseLayoutDataV2]
-      refine ⟨?_, h_ih.2⟩
-      change Nat.mod (len * (refLayoutDataForTyV2 elem).size.bytes.toNat)
-        (Nat.pow 2 64) = Nat.mod (len * elemLay.size) (Nat.pow 2 64)
-      rw [h_ih.1]
-      change HMod.hMod (len * HMod.hMod elemLay.size (Nat.pow 2 64))
-          (Nat.pow 2 64) =
-        HMod.hMod (len * elemLay.size) (Nat.pow 2 64)
-      rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
+      dsimp only at h_lay
+      cases h_sz : Nat.blt (len * elemLay.size) isizeMaxBytes with
+      | false => rw [h_sz] at h_lay; cases h_lay
+      | true =>
+        rw [h_sz] at h_lay
+        injection h_lay with h_eq; subst h_eq
+        have h_ih := layoutOfArrayV2_mod_dataView hel elemLay h_el
+        dsimp only [refLayoutDataForTyV2, refBaseLayoutDataV2]
+        refine ⟨?_, h_ih.2⟩
+        change Nat.mod (len * (refLayoutDataForTyV2 elem).size.bytes.toNat)
+          (Nat.pow 2 64) = Nat.mod (len * elemLay.size) (Nat.pow 2 64)
+        rw [h_ih.1]
+        change HMod.hMod (len * HMod.hMod elemLay.size (Nat.pow 2 64))
+            (Nat.pow 2 64) =
+          HMod.hMod (len * elemLay.size) (Nat.pow 2 64)
+        rw [Nat.mul_mod, Nat.mod_mod, ← Nat.mul_mod]
 
 /-- Modulo-`2^64` byte-size and exact natural-alignment agreement between
 `layoutOfArrayV2` and `refLayoutDataForTyV2` on every type in the corresponded
@@ -1816,58 +1821,15 @@ private theorem layoutOfArrayV2_eq_layoutOfTyV2_dataView :
   | _, .bool | _, .int _ _ | _, .char | _, .ordering
   | _, .unit | _, .never => rfl
 
-private theorem layoutOfTyV2_isSome_dataView :
-    ∀ {pt : MirTy}, CorrespondedDataTyV2View pt →
-      isSupportedV2DataTy pt = true → ∃ lay, layoutOfTyV2 pt = some lay
-  | _, .bool, _ => ⟨⟨1, 0⟩, rfl⟩
-  | _, .int w _, _ => ⟨intLayout w, rfl⟩
-  | _, .char, _ => ⟨⟨4, 2⟩, rfl⟩
-  | _, .ordering, _ => ⟨⟨1, 0⟩, rfl⟩
-  | _, .unit, _ => ⟨⟨0, 0⟩, rfl⟩
-  | _, .never, _ => ⟨⟨0, 0⟩, rfl⟩
-  | _, .enum ety, h => by
-    have h_adm : enumAdmitted ety = true := h
-    unfold layoutOfTyV2
-    dsimp only [layoutOfTy]
-    rw [h_adm]
-    cases ety.tagRepr with
-    | zeroSized => exact ⟨⟨0, 0⟩, rfl⟩
-    | scalar tagW _ => exact ⟨intLayout tagW, rfl⟩
-  | _, .array elem len hel, h => by
-    dsimp only [isSupportedV2DataTy] at h
-    let ⟨elemLay, h_el⟩ := layoutOfTyV2_isSome_dataView hel h
-    rw [← layoutOfArrayV2_eq_layoutOfTyV2_dataView hel] at h_el
-    unfold layoutOfTyV2
-    dsimp only [layoutOfTy]
-    rw [h_el]
-    exact ⟨⟨len * elemLay.size, elemLay.alignLog2⟩, rfl⟩
-
-/-- Every corresponded Profile v2 fixed-size data type
-(`inCorrespondedDataTyV2 pt = true` and `isSupportedV2DataTy pt = true`) has a
-layout in `layoutOfTyV2`. -/
-theorem layoutOfTyV2_isSome_of_correspondedDataTy
-    {pt : MirTy}
-    (h_c : inCorrespondedDataTyV2 pt = true)
-    (h : isSupportedV2DataTy pt = true) :
-    ∃ lay, layoutOfTyV2 pt = some lay :=
-  layoutOfTyV2_isSome_dataView (inCorrespondedDataTyV2_view pt h_c) h
-
-/-- Every corresponded Profile v2 sized pointee type admitted by
-`isSupportedV2DataTy pt` has a layout in `layoutOfTyV2`. -/
-theorem layoutOfTyV2_isSome_of_correspondedPointee {pt : MirTy}
-    (h_c : inCorrespondedDataTyV2 pt = true)
-    (h : isSupportedV2DataTy pt = true) :
-    ∃ lay, layoutOfTyV2 pt = some lay :=
-  layoutOfTyV2_isSome_of_correspondedDataTy h_c h
-
 mutual
-  /-- Whether every fixed-size array (directly or under `.ref`) in `ty` has
-  byte size `< 2^64`, matching 64-bit `Miri.ABI.Size`. -/
+  /-- Whether every fixed-size array (directly or under `.ref`) in `ty` is
+  admitted by `layoutOfTyV2` (`< isizeMaxBytes`) and has byte size `< 2^64`,
+  matching 64-bit `Miri.ABI.Size`. -/
   noncomputable def tyLayoutsFitU64V2 : MirTy → Bool
     | .array elem len =>
       match layoutOfTyV2 (.array elem len) with
       | some lay => Nat.blt lay.size (Nat.pow 2 64)
-      | none => true
+      | none => false
     | .ref _ pt | .rawPtr _ pt => tyLayoutsFitU64V2 pt
     | .tuple fs => tyListLayoutsFitU64V2 fs
     | _ => true
@@ -1877,6 +1839,52 @@ mutual
     | [] => true
     | t :: ts => tyLayoutsFitU64V2 t && tyListLayoutsFitU64V2 ts
 end
+
+private theorem layoutOfTyV2_isSome_dataView :
+    ∀ {pt : MirTy}, CorrespondedDataTyV2View pt →
+      isSupportedV2DataTy pt = true →
+      tyLayoutsFitU64V2 pt = true →
+      ∃ lay, layoutOfTyV2 pt = some lay
+  | _, .bool, _, _ => ⟨⟨1, 0⟩, rfl⟩
+  | _, .int w _, _, _ => ⟨intLayout w, rfl⟩
+  | _, .char, _, _ => ⟨⟨4, 2⟩, rfl⟩
+  | _, .ordering, _, _ => ⟨⟨1, 0⟩, rfl⟩
+  | _, .unit, _, _ => ⟨⟨0, 0⟩, rfl⟩
+  | _, .never, _, _ => ⟨⟨0, 0⟩, rfl⟩
+  | _, .enum ety, h, _ => by
+    have h_adm : enumAdmitted ety = true := h
+    unfold layoutOfTyV2
+    dsimp only [layoutOfTy]
+    rw [h_adm]
+    cases ety.tagRepr with
+    | zeroSized => exact ⟨⟨0, 0⟩, rfl⟩
+    | scalar tagW _ => exact ⟨intLayout tagW, rfl⟩
+  | _, .array elem len _, _, h_fit => by
+    dsimp only [tyLayoutsFitU64V2] at h_fit
+    cases h_lay : layoutOfTyV2 (.array elem len) with
+    | none => rw [h_lay] at h_fit; cases h_fit
+    | some lay => exact ⟨lay, rfl⟩
+
+/-- Every corresponded Profile v2 fixed-size data type
+(`inCorrespondedDataTyV2 pt = true`, `isSupportedV2DataTy pt = true`, and
+`tyLayoutsFitU64V2 pt = true`) has a layout in `layoutOfTyV2`. -/
+theorem layoutOfTyV2_isSome_of_correspondedDataTy
+    {pt : MirTy}
+    (h_c : inCorrespondedDataTyV2 pt = true)
+    (h : isSupportedV2DataTy pt = true)
+    (h_fit : tyLayoutsFitU64V2 pt = true) :
+    ∃ lay, layoutOfTyV2 pt = some lay :=
+  layoutOfTyV2_isSome_dataView (inCorrespondedDataTyV2_view pt h_c) h h_fit
+
+/-- Every corresponded Profile v2 sized pointee type admitted by
+`isSupportedV2DataTy pt` and `tyLayoutsFitU64V2 pt` has a layout in
+`layoutOfTyV2`. -/
+theorem layoutOfTyV2_isSome_of_correspondedPointee {pt : MirTy}
+    (h_c : inCorrespondedDataTyV2 pt = true)
+    (h : isSupportedV2DataTy pt = true)
+    (h_fit : tyLayoutsFitU64V2 pt = true) :
+    ∃ lay, layoutOfTyV2 pt = some lay :=
+  layoutOfTyV2_isSome_of_correspondedDataTy h_c h h_fit
 
 private theorem refAccessSpansArray_nil_congr_view (elem : MirTy)
     (h_elem : ∀ {v : Val}, CorrespondedValV2View v →
@@ -1979,7 +1987,7 @@ private theorem refAccessSpans_ref_dataView
     refAccessSpansV2 (.ref reqMut pt) v = refAccessSpans (.ref reqMut pt) v := by
   cases hv with
   | ptr pv =>
-    let ⟨lay, h_lay⟩ := layoutOfTyV2_isSome_dataView hd h_d
+    let ⟨lay, h_lay⟩ := layoutOfTyV2_isSome_dataView hd h_d h_f
     have h_pt_fit := layoutOfTyV2_lt_u64_of_dataView hd lay h_d h_f h_lay
     have h_la : layoutOfArrayV2 pt = some lay := by
       rw [layoutOfArrayV2_eq_layoutOfTyV2_dataView hd]; exact h_lay
@@ -2100,8 +2108,9 @@ end
 
 /-- Corresponded-fragment agreement between `refAccessSpans` and
 `refAccessSpansV2` on every `inCorrespondedTyV2` × `inCorrespondedValV2`
-local type (`isSupportedV2LocalTy ty = true`) whose array sizes fit in 64 bits
-(`tyLayoutsFitU64V2 ty = true`). -/
+local type (`isSupportedV2LocalTy ty = true`) whose fixed-size arrays are
+admitted by `layoutOfTyV2` (`< isizeMaxBytes`, hence `< 2^64`, witnessed by
+`tyLayoutsFitU64V2 ty = true`). -/
 theorem refAccessSpans_eq_refAccessSpansV2_of_corresponded
     (ty : MirTy) (v : Val)
     (h_c : inCorrespondedTyV2 ty = true)

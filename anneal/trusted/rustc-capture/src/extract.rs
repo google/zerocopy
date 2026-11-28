@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use rustc_abi::{
-    BackendRepr, Endian, ExternAbi, FieldIdx, HasDataLayout, Integer, Primitive, Scalar, Size,
-    TagEncoding, VariantIdx, Variants,
+    BackendRepr, Endian, ExternAbi, FieldIdx, FieldsShape, HasDataLayout, Integer, Primitive,
+    Scalar, Size, TagEncoding, VariantIdx, Variants, WrappingRange,
 };
 use rustc_ast::Mutability;
 use rustc_hir::attrs::{InlineAttr, OptimizeAttr};
@@ -263,6 +263,409 @@ fn verify_addressable_option_layout<'tcx>(
     Ok(())
 }
 
+/// Cross-check sizedness, byte size, ABI alignment, backend representation,
+/// tag/niche encodings, array strides, and modeled field offsets (on overflow
+/// pairs and wide pointers) computed by `rustc`'s `tcx.layout_of(...)`
+/// (`TypingEnv::fully_monomorphized()`) against `Trusted.MirSemantics.Layout`
+/// (`ir::Ty::v2_layout`) and `Trusted.MirSemantics.Bytes` across every lowered
+/// `MirTy` variant.
+///
+/// Fails closed on any disagreement, including `i128`/`u128` 16-byte vs. 8-byte
+/// alignment, array byte size reaching `2^63` (`> isize::MAX`), overflow-pair
+/// field reordering, wide-pointer `(ptr, meta)` layout, `Range*`/`Vec`/`Box`
+/// size or alignment drift, and both addressable and non-addressable
+/// `Option<T>` niche or direct tag encodings.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L2130-L2141
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/layout.rs#L653-L685
+fn verify_ty_layout_universal<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    lowered: &ir::Ty,
+) -> Result<()> {
+    const ISIZE_MAX_BYTES_64: u64 = 1u64 << 63;
+
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("universal layout audit: layout_of failed for {t:?}: {err}"))?;
+    let dl = tcx.data_layout();
+
+    // Unsized pointees (`[T]`, `str`) have no fixed byte size; confirm `rustc`
+    // agrees they are unsized and check slice element alignment.
+    if !lowered.is_sized() {
+        if !layout.is_unsized() {
+            return Err(format!(
+                "universal layout audit: unsized IR type {lowered:?} has sized rustc layout {t:?}"
+            ));
+        }
+        if let ir::Ty::Slice { elem } = lowered
+            && let Some((_, expected_align_log2)) = elem.v2_layout()
+        {
+            let expected_align = 1u64
+                .checked_shl(expected_align_log2)
+                .ok_or_else(|| format!("universal layout audit: align shift overflow for {t:?}"))?;
+            if layout.align.abi.bytes() != expected_align {
+                return Err(format!(
+                    "universal layout audit: slice align {} != expected {expected_align} for {t:?}",
+                    layout.align.abi.bytes()
+                ));
+            }
+        }
+        return Ok(());
+    }
+
+    if layout.is_unsized() {
+        return Err(format!(
+            "universal layout audit: sized IR type {lowered:?} has unsized rustc layout {t:?}"
+        ));
+    }
+    if layout.size.bytes() >= ISIZE_MAX_BYTES_64 {
+        return Err(format!(
+            "universal layout audit: sized type {t:?} byte size {} exceeds 64-bit isize::MAX",
+            layout.size.bytes()
+        ));
+    }
+
+    // Whenever `Trusted.MirSemantics.Layout` assigns a modeled `(size, align)`,
+    // enforce exact byte-for-byte agreement against `rustc`'s `TyAndLayout`.
+    if let Some((expected_size, expected_align_log2)) = lowered.v2_layout() {
+        let expected_align = 1u64
+            .checked_shl(expected_align_log2)
+            .ok_or_else(|| format!("universal layout audit: align shift overflow for {t:?}"))?;
+        if layout.size.bytes() != expected_size as u64 || layout.align.abi.bytes() != expected_align
+        {
+            return Err(format!(
+                "universal layout audit: {lowered:?} rustc layout (size={}, align={}) \
+                 disagrees with Trusted.MirSemantics.Layout \
+                 (size={expected_size}, align={expected_align}) for {t:?}",
+                layout.size.bytes(),
+                layout.align.abi.bytes(),
+            ));
+        }
+    }
+
+    // Verify per-variant ABI representation, field offsets, and niche/tag
+    // invariants.
+    match lowered {
+        ir::Ty::Bool => {
+            let BackendRepr::Scalar(s) = layout.backend_repr else {
+                return Err(format!(
+                    "universal layout audit: bool not Scalar ({:?})",
+                    layout.backend_repr
+                ));
+            };
+            if s.primitive() != Primitive::Int(Integer::I8, false)
+                || s.valid_range(dl) != (WrappingRange { start: 0, end: 1 })
+            {
+                return Err(format!(
+                    "universal layout audit: bool scalar repr mismatch: {s:?}"
+                ));
+            }
+        }
+        ir::Ty::Char => {
+            let BackendRepr::Scalar(s) = layout.backend_repr else {
+                return Err(format!(
+                    "universal layout audit: char not Scalar ({:?})",
+                    layout.backend_repr
+                ));
+            };
+            if s.primitive() != Primitive::Int(Integer::I32, false)
+                || s.valid_range(dl) != (WrappingRange { start: 0, end: 0x10_FFFF })
+            {
+                return Err(format!(
+                    "universal layout audit: char scalar repr mismatch: {s:?}"
+                ));
+            }
+        }
+        ir::Ty::Int(ity) => {
+            let expected_int = match ity.width {
+                IntWidth::I8 => Integer::I8,
+                IntWidth::I16 => Integer::I16,
+                IntWidth::I32 => Integer::I32,
+                IntWidth::I64 | IntWidth::Isize => Integer::I64,
+                IntWidth::I128 => Integer::I128,
+            };
+            let BackendRepr::Scalar(s) = layout.backend_repr else {
+                return Err(format!(
+                    "universal layout audit: int {t:?} not Scalar ({:?})",
+                    layout.backend_repr
+                ));
+            };
+            if s.primitive() != Primitive::Int(expected_int, ity.signed) || !s.is_always_valid(dl) {
+                return Err(format!(
+                    "universal layout audit: int {t:?} scalar repr {:?} != \
+                     ({expected_int:?}, signed={})",
+                    s, ity.signed
+                ));
+            }
+        }
+        ir::Ty::Ordering => match &layout.variants {
+            Variants::Multiple {
+                tag,
+                tag_encoding: TagEncoding::Direct,
+                tag_field,
+                ..
+            } if tag_field.as_usize() == 0
+                && tag.primitive() == Primitive::Int(Integer::I8, true) => {}
+            other => {
+                return Err(format!(
+                    "universal layout audit: Ordering variants mismatch: {other:?}"
+                ));
+            }
+        },
+        ir::Ty::Unit => {
+            if !layout.is_zst() || layout.is_uninhabited() {
+                return Err(format!(
+                    "universal layout audit: Unit must be inhabited ZST: {t:?}"
+                ));
+            }
+        }
+        ir::Ty::Never => {
+            if !layout.is_uninhabited() {
+                return Err(format!(
+                    "universal layout audit: Never must be uninhabited: {t:?}"
+                ));
+            }
+        }
+        ir::Ty::OverflowPair(ity) => {
+            let w_bytes = match ity.width {
+                IntWidth::I8 => 1u64,
+                IntWidth::I16 => 2,
+                IntWidth::I32 => 4,
+                IntWidth::I64 | IntWidth::Isize => 8,
+                IntWidth::I128 => 16,
+            };
+            if layout.fields.count() != 2
+                || layout.fields.offset(0).bytes() != 0
+                || layout.fields.offset(1).bytes() != w_bytes
+            {
+                return Err(format!(
+                    "universal layout audit: OverflowPair {t:?} field offsets \
+                     ({}, {}) != (0, {w_bytes})",
+                    layout.fields.offset(0).bytes(),
+                    layout.fields.offset(1).bytes(),
+                ));
+            }
+        }
+        ir::Ty::Tuple { fields } => {
+            if layout.fields.count() != fields.len() {
+                return Err(format!(
+                    "universal layout audit: Tuple {t:?} field count {} != {}",
+                    layout.fields.count(),
+                    fields.len()
+                ));
+            }
+            for idx in 0..fields.len() {
+                let off = layout.fields.offset(idx).bytes();
+                if off > layout.size.bytes() {
+                    return Err(format!(
+                        "universal layout audit: Tuple {t:?} field {idx} offset {off} > size {}",
+                        layout.size.bytes()
+                    ));
+                }
+            }
+        }
+        ir::Ty::Array { elem, len } => {
+            let Some((elem_size, _)) = elem.v2_layout() else {
+                // Element types without `v2_layout` (such as non-addressable
+                // local tuples) still require `FieldsShape::Array` with
+                // matching count.
+                if !matches!(
+                    layout.fields,
+                    FieldsShape::Array { count, .. } if count == *len as u64
+                ) {
+                    return Err(format!(
+                        "universal layout audit: Array {t:?} fields {:?} disagree with len {len}",
+                        layout.fields
+                    ));
+                }
+                return Ok(());
+            };
+            let expected_bytes = (*len as u64).checked_mul(elem_size as u64).ok_or_else(|| {
+                format!("universal layout audit: Array {t:?} byte size overflows u64")
+            })?;
+            if expected_bytes >= ISIZE_MAX_BYTES_64 || layout.size.bytes() != expected_bytes {
+                return Err(format!(
+                    "universal layout audit: Array {t:?} size {} != modeled {expected_bytes}",
+                    layout.size.bytes()
+                ));
+            }
+            match &layout.fields {
+                FieldsShape::Array { stride, count }
+                    if stride.bytes() == elem_size as u64 && *count == *len as u64 => {}
+                other => {
+                    return Err(format!(
+                        "universal layout audit: Array {t:?} fields {other:?} != \
+                         (stride={elem_size}, count={len})"
+                    ));
+                }
+            }
+        }
+        ir::Ty::Ref { pointee, .. } | ir::Ty::RawPtr { pointee, .. } => {
+            let is_ref = matches!(lowered, ir::Ty::Ref { .. });
+            if !pointee.is_sized() {
+                let BackendRepr::ScalarPair(a, b) = layout.backend_repr else {
+                    return Err(format!(
+                        "universal layout audit: wide pointer {t:?} not ScalarPair ({:?})",
+                        layout.backend_repr
+                    ));
+                };
+                if !matches!(a.primitive(), Primitive::Pointer(_))
+                    || b.primitive() != Primitive::Int(Integer::I64, false)
+                    || layout.fields.offset(0).bytes() != 0
+                    || layout.fields.offset(1).bytes() != 8
+                {
+                    return Err(format!(
+                        "universal layout audit: wide pointer {t:?} pair layout mismatch: \
+                         ({a:?}, {b:?})"
+                    ));
+                }
+                if is_ref && a.valid_range(dl).start != 1 {
+                    return Err(format!(
+                        "universal layout audit: wide reference {t:?} lacks non-null niche: {:?}",
+                        a.valid_range(dl)
+                    ));
+                }
+            } else {
+                let BackendRepr::Scalar(s) = layout.backend_repr else {
+                    return Err(format!(
+                        "universal layout audit: thin pointer {t:?} not Scalar ({:?})",
+                        layout.backend_repr
+                    ));
+                };
+                if !matches!(s.primitive(), Primitive::Pointer(_)) {
+                    return Err(format!(
+                        "universal layout audit: thin pointer {t:?} primitive mismatch: {s:?}"
+                    ));
+                }
+                if is_ref && s.valid_range(dl).start != 1 {
+                    return Err(format!(
+                        "universal layout audit: thin reference {t:?} lacks non-null niche: {:?}",
+                        s.valid_range(dl)
+                    ));
+                }
+            }
+        }
+        ir::Ty::Box { pointee } => {
+            if !pointee.is_sized() {
+                let BackendRepr::ScalarPair(a, b) = layout.backend_repr else {
+                    return Err(format!(
+                        "universal layout audit: wide Box {t:?} not ScalarPair ({:?})",
+                        layout.backend_repr
+                    ));
+                };
+                if !matches!(a.primitive(), Primitive::Pointer(_))
+                    || b.primitive() != Primitive::Int(Integer::I64, false)
+                    || a.valid_range(dl).start != 1
+                {
+                    return Err(format!(
+                        "universal layout audit: wide Box {t:?} repr mismatch: ({a:?}, {b:?})"
+                    ));
+                }
+            } else {
+                let BackendRepr::Scalar(s) = layout.backend_repr else {
+                    return Err(format!(
+                        "universal layout audit: thin Box {t:?} not Scalar ({:?})",
+                        layout.backend_repr
+                    ));
+                };
+                if !matches!(s.primitive(), Primitive::Pointer(_)) || s.valid_range(dl).start != 1 {
+                    return Err(format!(
+                        "universal layout audit: thin Box {t:?} repr mismatch: {s:?}"
+                    ));
+                }
+            }
+        }
+        ir::Ty::Vec { .. } => {
+            // `Vec<T>` layout `(24, 8)` is verified by `v2_layout()` above.
+            if layout.fields.count() == 0 {
+                return Err(format!(
+                    "universal layout audit: Vec {t:?} unexpectedly fieldless"
+                ));
+            }
+        }
+        ir::Ty::RangeTo { .. } | ir::Ty::RangeFrom { .. } => {
+            if layout.fields.count() != 1 || layout.fields.offset(0).bytes() != 0 {
+                return Err(format!(
+                    "universal layout audit: single-field range {t:?} field mismatch"
+                ));
+            }
+        }
+        ir::Ty::Range { .. } => {
+            if layout.size.bytes() != 16
+                || layout.align.abi.bytes() != 8
+                || layout.fields.count() != 2
+            {
+                return Err(format!(
+                    "universal layout audit: Range<usize> layout \
+                     (size={}, align={}, fields={}) mismatch",
+                    layout.size.bytes(),
+                    layout.align.abi.bytes(),
+                    layout.fields.count()
+                ));
+            }
+        }
+        ir::Ty::Option { elem } => {
+            // Addressable `Option`s (`bool`, `()`, ints) are checked
+            // byte-for-byte by `verify_addressable_option_layout`; also audit
+            // non-addressable `Option<&T>`, `Option<&[T]>`, and `Option<*T>`.
+            if !(elem.is_sized_no_ref() && elem.is_option_payload_supported_v2()) {
+                match &**elem {
+                    ir::Ty::Ref { pointee, .. } => {
+                        let expected_size = if pointee.is_sized() { 8 } else { 16 };
+                        if layout.size.bytes() != expected_size
+                            || layout.align.abi.bytes() != 8
+                            || !matches!(
+                                layout.variants,
+                                Variants::Multiple {
+                                    tag_encoding: TagEncoding::Niche { .. },
+                                    ..
+                                }
+                            )
+                        {
+                            return Err(format!(
+                                "universal layout audit: Option<&T> niche layout mismatch \
+                                 (size={}, align={}, variants={:?}) for {t:?}",
+                                layout.size.bytes(),
+                                layout.align.abi.bytes(),
+                                layout.variants
+                            ));
+                        }
+                    }
+                    ir::Ty::RawPtr { pointee, .. } => {
+                        let expected_size = if pointee.is_sized() { 16 } else { 24 };
+                        if layout.size.bytes() != expected_size
+                            || layout.align.abi.bytes() != 8
+                            || !matches!(
+                                layout.variants,
+                                Variants::Multiple {
+                                    tag_encoding: TagEncoding::Direct,
+                                    ..
+                                }
+                            )
+                        {
+                            return Err(format!(
+                                "universal layout audit: Option<*T> direct layout mismatch \
+                                 (size={}, align={}, variants={:?}) for {t:?}",
+                                layout.size.bytes(),
+                                layout.align.abi.bytes(),
+                                layout.variants
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ir::Ty::Enum(_) => {
+            // Exact `(size, align)` is verified above and `enum_tag_repr`
+            // verifies `Variants`.
+        }
+        ir::Ty::Slice { .. } | ir::Ty::Str => unreachable!("handled by !is_sized() branch"),
+    }
+
+    Ok(())
+}
+
 /// The type grammar is `TyKind` at the pinned compiler revision:
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_type_ir/src/ty_kind.rs
 ///
@@ -274,6 +677,12 @@ fn verify_addressable_option_layout<'tcx>(
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/util.rs#L35-L39
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/syntax.rs#L1433-L1443
 pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
+    let lowered = ty_inner(tcx, t)?;
+    verify_ty_layout_universal(tcx, t, &lowered)?;
+    Ok(lowered)
+}
+
+fn ty_inner<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     // Every admitted value must fit the owned scalar representation. Rejecting
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does

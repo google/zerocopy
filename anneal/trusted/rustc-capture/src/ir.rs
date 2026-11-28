@@ -468,7 +468,13 @@ impl Ty {
 
     /// Layout `(size_bytes, align_log2)` matching
     /// `Trusted.MirSemantics.layoutOfTyV2`.
+    ///
+    /// Both `Array` and addressable `Option` enforce 64-bit `isize::MAX`
+    /// (`< 2^63` bytes, matching `Trusted.MirSemantics.isizeMaxBytes` and
+    /// the Rust Reference's `size_of_val` upper bound).
+    /// https://github.com/rust-lang/reference/blob/ad35aca481751a06afeb23820a672b0f3b11a476/src/behavior-considered-undefined.md#L149-L152
     pub fn v2_layout(&self) -> Option<(usize, u32)> {
+        const ISIZE_MAX_BYTES_64: u64 = 1u64 << 63;
         match self {
             Self::Bool | Self::Ordering => Some((1, 0)),
             Self::Int(ity) => Some(match ity.width {
@@ -491,6 +497,9 @@ impl Ty {
             Self::Array { elem, len } => {
                 let (elem_size, align_log2) = elem.v2_layout()?;
                 let size = len.checked_mul(elem_size)?;
+                if size > isize::MAX as usize || (size as u64) >= ISIZE_MAX_BYTES_64 {
+                    return None;
+                }
                 Some((size, align_log2))
             }
             Self::Ref { pointee, .. } | Self::RawPtr { pointee, .. } => {
@@ -524,7 +533,11 @@ impl Ty {
                     inner => {
                         let (size, align_log2) = inner.v2_layout()?;
                         let tag_bytes = 1usize.checked_shl(align_log2)?;
-                        Some((tag_bytes.checked_add(size)?, align_log2))
+                        let total = tag_bytes.checked_add(size)?;
+                        if total > isize::MAX as usize || (total as u64) >= ISIZE_MAX_BYTES_64 {
+                            return None;
+                        }
+                        Some((total, align_log2))
                     }
                 }
             }
@@ -7164,6 +7177,41 @@ mod tests {
             }
             .v2_layout(),
             Some((12, 2))
+        );
+        assert_eq!(
+            Ty::Array {
+                elem: Box::new(u8_ty.clone()),
+                len: isize::MAX as usize
+            }
+            .v2_layout(),
+            Some((isize::MAX as usize, 0))
+        );
+        assert_eq!(
+            Ty::Array {
+                elem: Box::new(u8_ty.clone()),
+                len: (isize::MAX as usize) + 1
+            }
+            .v2_layout(),
+            None
+        );
+        assert_eq!(
+            Ty::Array {
+                elem: Box::new(Ty::Array {
+                    elem: Box::new(u8_ty.clone()),
+                    len: 2,
+                }),
+                len: 1usize << 62,
+            }
+            .v2_layout(),
+            None
+        );
+        assert_eq!(
+            Ty::Array {
+                elem: Box::new(Ty::Unit),
+                len: (isize::MAX as usize) + 1
+            }
+            .v2_layout(),
+            Some((0, 0))
         );
         assert_eq!(
             Ty::Ref {

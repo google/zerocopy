@@ -305,13 +305,10 @@ noncomputable def writeUninit (m : MemoryState) (place : MemPlace)
 
 /-! ## Profile v2 Caller Memory and Pointer/Slice Checks -/
 
-/-- Upper bound `isize::MAX + 1` on a 64-bit target (`2^63` bytes). -/
-noncomputable def isizeMaxBytes : Nat :=
-  Nat.pow 2 63
-
 /-- Validate that all allocations in `cm` carry non-zero, pairwise-distinct
-`allocId`s, fit within 64-bit `isize::MAX`, and stay within Rust's maximum
-alignment (`2^29`).
+`allocId`s, fit within 64-bit `isize::MAX` (`isizeMaxBytes` in
+`Trusted.MirSemantics.Layout`), and stay within Rust's maximum alignment
+(`2^29`).
 
 The size bound is the Reference's allocation limit
 (`src/behavior-considered-undefined.md:149-152`, `rust-lang/reference`
