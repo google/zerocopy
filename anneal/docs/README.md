@@ -106,6 +106,7 @@ incrementally.
 | [Gate 2 review guide](codex-review.md) | Current | Automated review gates and standalone diagnostic evaluator. |
 | [Linear arithmetic certifier](farkas-cert-gen.md) | Current | Synthesizes `Anneal.LinearArith` Farkas and Chvatal-Gomory certificates. |
 | [Anneal Lean 4 LSP helper](anneal-lsp.md) | Current | Warm Lean 4 LSP CLI and stdio MCP server with zero-`.lake` unit discovery. |
+| [Out-of-tree modules and `ExtGateKit`](extensibility-quickstart.md) | Current | Out-of-tree `--spec-file` / `--proof-file` module mappings (`verify rustc` and `--request`) and Pass-1 `Anneal.Hybrid.ExtGateKit` builders. |
 
 ### Target architecture and interop docs
 
