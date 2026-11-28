@@ -89,7 +89,8 @@ Reach first for bundled `Anneal.*` certificate and lemma libraries listed in
   `Anneal.MirWp.Reflection`, `Anneal.MirWp.Scalars`, `Anneal.MirWp.V2Memory`,
   `Anneal.Wp`, `Anneal.Scalar`, `Anneal.MirTotal.Ops`,
   `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`, `Anneal.MirSymExec.Bits`,
-  `Anneal.MirSymExecCall`, `Anneal.Framework`, `Anneal.Framework.StepWp`
+  `Anneal.MirSymExecCall`, `Anneal.Framework`, `Anneal.Framework.Link`,
+  `Anneal.Framework.StepWp`
 - Loop invariants, byte/chunk layouts, forcing, `whnf`/rewrite firewalls, path
   trees, and SCC sharding: `Anneal.LoopInv`, `Anneal.LeBytes`,
   `Anneal.ListChunks`, `Anneal.SpineForce`, `Anneal.Firewall`, `Anneal.PTree`,
