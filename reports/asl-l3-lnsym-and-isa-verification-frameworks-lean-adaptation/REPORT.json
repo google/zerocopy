@@ -13,7 +13,7 @@
       "name": "anneal",
       "identity": {
         "kind": "git-repo",
-        "locator": "https://github.com/joshlf/anneal-private",
+        "locator": "https://github.com/joshlf/anneal",
         "revision": "42f4571d761b46c7142815f38b69c3781b3555e3"
       }
     },

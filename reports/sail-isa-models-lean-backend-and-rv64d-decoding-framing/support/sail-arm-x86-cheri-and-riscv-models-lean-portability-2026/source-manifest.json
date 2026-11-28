@@ -10,34 +10,34 @@
   ],
   "sources": [
     {
-      "repository": "joshlf/anneal-private",
+      "repository": "joshlf/anneal",
       "revision": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/StepResult.lean",
       "git_blob": "9825e59b0de79d41329e9401ae4b5562707e4609",
       "sha256": "54481add3dbf4ffa95d4f7533ae6e390201eb3db3d24a6beb0757f9f68115b77",
       "lines": 175,
       "symbols": "StepResult (.next, .done, .trap, .stuck), PrefixOutcome",
-      "url": "https://github.com/joshlf/anneal-private/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/StepResult.lean"
+      "url": "https://github.com/joshlf/anneal/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/StepResult.lean"
     },
     {
-      "repository": "joshlf/anneal-private",
+      "repository": "joshlf/anneal",
       "revision": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/Refinement.lean",
       "git_blob": "23b043e73a60f0d1dfc1bdbeafbdb99e20e59db4",
       "sha256": "e9fb5351eac8e07d58c4738605e13214b01b6d06d5bed17c621206111c8d0753",
       "lines": 438,
       "symbols": "Preorder, Partial, SmallStepMachine, ReachesPrefix, BehaviorOf",
-      "url": "https://github.com/joshlf/anneal-private/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/Refinement.lean"
+      "url": "https://github.com/joshlf/anneal/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/Refinement.lean"
     },
     {
-      "repository": "joshlf/anneal-private",
+      "repository": "joshlf/anneal",
       "revision": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/Memory.lean",
       "git_blob": "19e4398037a85001733f66dc20f8aba963a65bf5",
       "sha256": "c79c80ef26b81f830289d407b0e49d4a8f65bb1ad233ab4110226ef60929cdc2",
       "lines": 214,
       "symbols": "Pointer, AllocInfo, Memory, Memory.loadByte, Memory.storeByte",
-      "url": "https://github.com/joshlf/anneal-private/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/Memory.lean"
+      "url": "https://github.com/joshlf/anneal/blob/42f4571d761b46c7142815f38b69c3781b3555e3/trusted/lean/Trusted/Memory.lean"
     },
     {
       "repository": "rems-project/sail",

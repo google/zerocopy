@@ -169,10 +169,10 @@
       }
     },
     {
-      "name": "joshlf/anneal-private",
+      "name": "joshlf/anneal",
       "identity": {
         "kind": "repository",
-        "url": "https://github.com/joshlf/anneal-private",
+        "url": "https://github.com/joshlf/anneal",
         "revision": "42f4571d761b46c7142815f38b69c3781b3555e3",
         "symbols": "Trusted.Behavior, Trusted.WellFormed, Trusted.StepResult, Trusted.ReachesPrefix, Trusted.BehaviorOf, Trusted.MemState.visibleAtomicMsgs, Trusted.applyAtomicLoad, Trusted.Audit.audit, Trusted.Audit.verifyCrateAudit"
       }

@@ -146,7 +146,7 @@ The findings and mechanized proofs in this report apply to:
   `Lean.Kernel.Environment.replay` invoked with `-DElab.async=false
   -Ddebug.skipKernelTC=false`.
 - **Anneal's Ground-Up Verification Kernel (`Trusted/Refinement.lean` and
-  `Trusted/StepResult.lean` in `joshlf/anneal-private#241`) and Boundary Auditor
+  `Trusted/StepResult.lean`) and Boundary Auditor
   (`trusted/audit/TrustedBoundary.lean`):** specifically the division of
   responsibilities between in-kernel `Prop` invariants (`StrictUnitTheorem`,
   `Obligation`, `VerifiedSpineWithCanaries`, `RefutedProductiveOn`) and
@@ -406,7 +406,7 @@ def beqMirBody (a b : MirBody) : Bool :=
 
 ##### 1.2 Architectural Consequence for Anneal: What Moves Into `Trusted/Refinement.lean` vs. What Must Stay in `TrustedBoundary.lean`
 
-A central engineering question during Pass 2 of `joshlf/anneal-private#241` was:
+A central engineering question for Anneal's verification boundary was:
 *How much of `trusted/audit/TrustedBoundary.lean` can be pushed inside Lean's
 type theory (`Trusted/Refinement.lean`) so that plain `lake build` enforces it
 without an external auditor?*

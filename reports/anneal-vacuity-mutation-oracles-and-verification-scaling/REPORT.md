@@ -4,7 +4,7 @@
 
 ### Part I — Polarity Vacuity Detection, Specification Mutation Adequacy, and Autoformalization Alignment
 
-Anneal's core correctness promise (`joshlf/anneal-private#241`) states that if a
+Anneal's core correctness promise states that if a
 technical but non-formal-verification-expert software engineer inspects a
 theorem statement about a vibe-coded program or verification tool and agrees
 that it captures the intended specification, the verified artifact will behave

@@ -7,7 +7,7 @@
   1. Anneal's exact Layer 1A (`Trusted/Refinement.lean`), Layer 1B
      (`Trusted/StepResult.lean`), and Layer 2 (`Trusted/Memory.lean`,
      `Trusted/MirAst.lean`, `Trusted/MirSemantics.lean`) foundations from
-     `joshlf/anneal-private` (`42f4571d761b46c7142815f38b69c3781b3555e3`),
+     `joshlf/anneal` (`42f4571d761b46c7142815f38b69c3781b3555e3`),
      along with `theory/Anneal/Refinement.lean` and `theory/Anneal/StepResult.lean`.
   2. The minimal `@[candidate inline_asm]` trusted boundary extension (`BridgeTransition` /
      `evalInlineAsm`) in `Trusted/MirAst.lean` and `Trusted/MirSemantics.lean`, modeling:

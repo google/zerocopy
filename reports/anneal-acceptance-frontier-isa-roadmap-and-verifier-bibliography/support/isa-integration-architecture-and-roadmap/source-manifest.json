@@ -36,73 +36,73 @@
   ],
   "anneal_skeleton_files": [
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted.lean",
       "sha256": "3ebd63c7c070f76057200c19e9bd30de2204c617cf87a3d3e0e6156df0b5d0eb"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/Refinement.lean",
       "sha256": "73204193f01d85ffc5b5858d535f4538a4f5ef54658fc0c6203b3087caff2154"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/StepResult.lean",
       "sha256": "c9b9201a3cbaa406c797881e108b60b920dc33a4dce08c4cc389512394160837"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/Memory.lean",
       "sha256": "1027fa27421560ff1a834d1bd60f23bb8761b666cb68c8a712ed633bc36a8e7a"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/MirAst.lean",
       "sha256": "44087560378e54b5a7cb82beeb79c798232f5d00de500ac747a3bd768fc9fe20"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/lean/Trusted/MirSemantics.lean",
       "sha256": "78e59693908e974533b7ca32dc6f14c7e5cf6a33dc4b2d74c5b70d73b784d47a"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "trusted/audit/TrustedBoundary.lean",
       "sha256": "34a4728d32f1acf6c99f257b720ab5c0af219abc5d73a07bc699cc7f6001a9c7"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "theory/Anneal.lean",
       "sha256": "594780f0e3bf56670fbca809dfa28a2b9dca1883c2fe1036c91aa856b6397b28"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "theory/Anneal/Refinement.lean",
       "sha256": "cc8c5c614e6d5370f73931f4b9aa286fa8ecd73eb52ebfadd503fa71eb73454b"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "theory/Anneal/StepResult.lean",
       "sha256": "c607bf7b1108cdf26a03587805ab6e72708c855642e30ccdae04de2f6ba7dfbe"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "theory/Anneal/MirLemmas.lean",
       "sha256": "9a44f438b9cc0645b3e65791a4de1fbdb99d604bfb114f82cb57809b5232e725"
     },
     {
-      "repo": "joshlf/anneal-private",
+      "repo": "joshlf/anneal",
       "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "path": "theory/Anneal/FunctionalTranslation.lean",
       "sha256": "852a2e9452a803c79982e71284cf9e04a491aea2770e91844eba5c064440baa6"

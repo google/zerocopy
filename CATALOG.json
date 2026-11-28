@@ -20335,7 +20335,7 @@
         {
           "identity": {
             "kind": "git-repo",
-            "locator": "https://github.com/joshlf/anneal-private",
+            "locator": "https://github.com/joshlf/anneal",
             "revision": "42f4571d761b46c7142815f38b69c3781b3555e3"
           },
           "name": "anneal"
@@ -80426,12 +80426,12 @@
             "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
             "kind": "git",
             "ref": "skeleton",
-            "repo": "joshlf/anneal-private",
+            "repo": "joshlf/anneal",
             "role": "comparison",
             "summary": "Anneal's trusted verification boundary (trusted/lean/Trusted/Refinement.lean, StepResult.lean, MirSemantics.lean) and TCB auditor (trusted/audit/TrustedBoundary.lean, trusted/lean/foundation-lock.json).",
-            "url": "https://github.com/joshlf/anneal-private"
+            "url": "https://github.com/joshlf/anneal"
           },
-          "name": "joshlf/anneal-private"
+          "name": "joshlf/anneal"
         },
         {
           "identity": {
@@ -116169,9 +116169,9 @@
             "kind": "repository",
             "revision": "42f4571d761b46c7142815f38b69c3781b3555e3",
             "symbols": "Trusted.Behavior, Trusted.WellFormed, Trusted.StepResult, Trusted.ReachesPrefix, Trusted.BehaviorOf, Trusted.MemState.visibleAtomicMsgs, Trusted.applyAtomicLoad, Trusted.Audit.audit, Trusted.Audit.verifyCrateAudit",
-            "url": "https://github.com/joshlf/anneal-private"
+            "url": "https://github.com/joshlf/anneal"
           },
-          "name": "joshlf/anneal-private"
+          "name": "joshlf/anneal"
         },
         {
           "identity": {

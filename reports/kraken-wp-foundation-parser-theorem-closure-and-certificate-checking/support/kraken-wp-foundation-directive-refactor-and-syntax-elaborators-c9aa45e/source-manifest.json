@@ -393,7 +393,7 @@
       ]
     },
     "anneal_skeleton": {
-      "url": "https://github.com/joshlf/anneal-private.git",
+      "url": "https://github.com/joshlf/anneal.git",
       "head_commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
       "head_tree": "219dfb9655e7b1a2754d3590cdbbec224ac790a0",
       "files_at_head": [

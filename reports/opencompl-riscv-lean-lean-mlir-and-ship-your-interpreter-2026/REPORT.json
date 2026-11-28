@@ -81,13 +81,13 @@
       }
     },
     {
-      "name": "joshlf/anneal-private",
+      "name": "joshlf/anneal",
       "identity": {
         "kind": "git",
-        "repo": "joshlf/anneal-private",
+        "repo": "joshlf/anneal",
         "commit": "42f4571d761b46c7142815f38b69c3781b3555e3",
         "ref": "skeleton",
-        "url": "https://github.com/joshlf/anneal-private",
+        "url": "https://github.com/joshlf/anneal",
         "role": "comparison",
         "summary": "Anneal's trusted verification boundary (trusted/lean/Trusted/Refinement.lean, StepResult.lean, MirSemantics.lean) and TCB auditor (trusted/audit/TrustedBoundary.lean, trusted/lean/foundation-lock.json)."
       }
