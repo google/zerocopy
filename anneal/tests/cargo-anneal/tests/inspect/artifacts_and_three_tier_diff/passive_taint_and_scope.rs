@@ -73,6 +73,28 @@ pub(super) fn checks_passive_taint_and_scope(tmp: &tempfile::TempDir) -> (Value,
         Some(2)
     );
 
+    // Clean `tainted_crate_verified` without `sorryAx`/`sorry_declarations`
+    // (`unsandboxed_elaboration`) fails bare `inspect` (`exit 1`) strictly on
+    // taint while passing under `--passive` (`exit 0`).
+    let (mut unsandboxed, ..) = sample_receipt_bundle(&tmp.path().join("art_unsandboxed"));
+    unsandboxed["status"] = json!("tainted_crate_verified");
+    unsandboxed["taint_reasons"] = json!(["unsandboxed_elaboration"]);
+    unsandboxed["elaboration_sandbox"] = json!("none");
+    unsandboxed["deferred"] = json!(["hostile Lean elaborator effects"]);
+    let unsandboxed_path = tmp.path().join("unsandboxed_tainted.json");
+    fs::write(&unsandboxed_path, serde_json::to_vec(&unsandboxed).unwrap()).unwrap();
+    let unsandboxed_bare = run_inspect(&[unsandboxed_path.to_str().unwrap()], None);
+    assert_eq!(unsandboxed_bare.status.code(), Some(1));
+    let unsandboxed_out = String::from_utf8_lossy(&unsandboxed_bare.stdout);
+    assert!(
+        unsandboxed_out.contains("receipt is tainted (unsandboxed_elaboration)"),
+        "{unsandboxed_out}"
+    );
+    assert_eq!(
+        run_inspect(&[unsandboxed_path.to_str().unwrap(), "--passive"], None).status.code(),
+        Some(0)
+    );
+
     // Untainted `selected_unit_verified` exits `0` by default and `1` with
     // `--require-crate-scope`.
     let (mut scoped, ..) = sample_receipt_bundle(&tmp.path().join("art_scoped"));
