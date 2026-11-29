@@ -176,3 +176,98 @@ where
 
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invalid_msg<T: fmt::Debug>(res: Result<T, MiriProbeError>) -> String {
+        match res {
+            Err(MiriProbeError::InvalidConfig(msg)) => msg,
+            other => panic!("expected InvalidConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_overrides_and_empty_cargo_return_none() {
+        let env = |k: &str| (k == "ANNEAL_ITREE_MIRI_CARGO").then(|| OsString::from(""));
+        let res = resolve_explicit_miri_override(None, None, None, "miri", &env, "");
+        assert!(matches!(res, Ok(None)), "{res:?}");
+    }
+
+    #[test]
+    fn missing_overrides_and_missing_sibling_miri_fail_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = |_: &str| None;
+        let miss = Some(dir.path().join("missing-miri").into());
+        assert!(
+            invalid_msg(resolve_explicit_miri_override(miss, None, None, "miri", &empty, ""))
+                .contains("canonicalize ANNEAL_ITREE_MIRI_BIN")
+        );
+
+        let no_cargo = |k: &str| {
+            (k == "ANNEAL_ITREE_MIRI_CARGO").then(|| dir.path().join("missing-cargo").into())
+        };
+        let r = resolve_explicit_miri_override(None, None, None, "miri", &no_cargo, "");
+        assert!(invalid_msg(r).contains("canonicalize ANNEAL_ITREE_MIRI_CARGO"));
+
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        fs::write(bin_dir.join("cargo"), b"").expect("write cargo");
+        let path_cargo = |k: &str| match k {
+            "ANNEAL_ITREE_MIRI_CARGO" => Some(OsString::from("cargo")),
+            "PATH" => Some(bin_dir.as_os_str().to_os_string()),
+            _ => None,
+        };
+        let r = resolve_explicit_miri_override(None, None, None, "miri", &path_cargo, "");
+        assert!(invalid_msg(r).contains("has no sibling `bin/miri`"));
+
+        let tc = Some("no-such-anneal-toolchain-probe".to_string());
+        let r = resolve_explicit_miri_override(None, tc, None, "miri", &empty, "");
+        assert!(!invalid_msg(r).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn override_bin_and_cargo_resolve_coordinates_and_reject_skew() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (sr_a, sr_b) = (dir.path().join("sr_a"), dir.path().join("sr_b"));
+        fs::create_dir_all(sr_a.join("bin")).expect("mkdir sr_a/bin");
+        fs::create_dir_all(&sr_b).expect("mkdir sr_b");
+        let (canon_a, canon_b) =
+            (fs::canonicalize(&sr_a).unwrap(), fs::canonicalize(&sr_b).unwrap());
+        let (miri_a, cargo_a) = (canon_a.join("bin/miri"), canon_a.join("bin/cargo"));
+        fs::write(&miri_a, format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", canon_a.display()))
+            .expect("write miri");
+        fs::write(&cargo_a, "#!/bin/sh\nexit 0\n").expect("write cargo");
+        fs::set_permissions(&miri_a, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&cargo_a, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let empty = |_: &str| None;
+        let ok_bin = resolve_explicit_miri_override(
+            Some(miri_a.as_os_str().into()),
+            Some("ignored-tc".into()),
+            Some(&canon_a),
+            "miri",
+            &empty,
+            "",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            ok_bin,
+            ("explicit-miri-bin".into(), canon_a.clone(), miri_a.clone(), Some(cargo_a.clone()))
+        );
+        let r = |b, sr: &Path, e: &dyn Fn(&str) -> Option<OsString>| {
+            resolve_explicit_miri_override(b, None, Some(sr), "miri", &e, "")
+        };
+        let skew_bin = r(Some(miri_a.as_os_str().into()), &canon_b, &empty);
+        assert!(invalid_msg(skew_bin).contains("explicit ANNEAL_ITREE_MIRI_BIN"));
+
+        let cenv = |k: &str| (k == "ANNEAL_ITREE_MIRI_CARGO").then(|| cargo_a.as_os_str().into());
+        let ok_cargo = r(None, &canon_a, &cenv).unwrap().unwrap();
+        assert!(invalid_msg(r(None, &canon_b, &cenv)).contains("explicit ANNEAL_ITREE_MIRI_CARGO"));
+        assert_eq!(ok_cargo, ("explicit-miri-cargo".into(), canon_a, miri_a, Some(cargo_a)));
+    }
+}
