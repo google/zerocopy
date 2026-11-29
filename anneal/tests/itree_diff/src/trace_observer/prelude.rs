@@ -299,6 +299,41 @@ mod anneal_rt {
         GLOBAL_SCHED.with(|g| g.borrow_mut().push_back(action));
     }
 
+    pub fn reset_schedules() {
+        PER_CALLEE_SCHED.with(|m| m.borrow_mut().clear());
+        GLOBAL_SCHED.with(|g| g.borrow_mut().clear());
+    }
+
+    pub fn reset_trace_observer() {
+        EVENTS.with(|e| e.borrow_mut().clear());
+        LOCALS_OK.with(|c| c.set(true));
+        ALLOCS_OK.with(|c| c.set(true));
+        PADDING_OK.with(|c| c.set(true));
+        FRAME_VIOLATIONS.with(|v| v.borrow_mut().clear());
+        BOUNDARY_SLOTS.with(|b| b.borrow_mut().clear());
+        CALLER_FRAME_BASELINE.with(|b| b.borrow_mut().clear());
+        CALLER_FRAME_PTR.with(|p| p.set(core::ptr::null()));
+        WATCHED_ALLOC_BASELINE.with(|b| b.borrow_mut().clear());
+        WATCHED_ALLOC_PTR.with(|p| p.set(core::ptr::null()));
+        WATCHED_ALLOC_LEN.with(|l| l.set(0));
+    }
+
+    pub fn current_boundary_slots_json() -> String {
+        let slots = BOUNDARY_SLOTS.with(|b| {
+            b.borrow().iter().map(|s| format_opt_bytes(s)).collect::<Vec<_>>().join(",")
+        });
+        format!("[{slots}]")
+    }
+
+    pub fn current_events_json() -> String {
+        let events = EVENTS.with(|e| e.borrow().join(","));
+        format!("[{events}]")
+    }
+
+    pub fn current_caller_frame_preserved() -> bool {
+        LOCALS_OK.with(Cell::get) && ALLOCS_OK.with(Cell::get) && PADDING_OK.with(Cell::get)
+    }
+
     pub fn pop_action(callee: &str) -> Option<RtEnvAction> {
         let specific = PER_CALLEE_SCHED.with(|m| {
             m.borrow_mut().get_mut(callee).and_then(VecDeque::pop_front)

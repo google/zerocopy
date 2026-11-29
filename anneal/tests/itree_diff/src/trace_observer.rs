@@ -38,7 +38,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 mod capture;
