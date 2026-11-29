@@ -97,3 +97,90 @@ pub(in crate::miri_runner) fn run_version_cmd(
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn write_stub(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn err_has<T: fmt::Debug>(res: Result<T, String>, needle: &str) {
+        let e = res.unwrap_err();
+        assert!(e.contains(needle), "missing `{needle}` in `{e}`");
+    }
+
+    fn tc_guard() -> &'static str {
+        if env::var_os("RUSTUP_TOOLCHAIN").is_some() {
+            "[ -n \"${RUSTUP_TOOLCHAIN:-}\" ] || exit 3\n"
+        } else {
+            ""
+        }
+    }
+
+    #[test]
+    fn query_miri_sysroot_forwards_sibling_lib_and_rejects_bad_inputs_and_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = |p: &Path| query_miri_sysroot_with_timeout(p, 5);
+        err_has(q(&dir.path().join("missing-miri")), "missing `miri` executable at");
+        err_has(q(dir.path()), "missing `miri` executable at");
+
+        let sysroot = dir.path().join("sysroot");
+        let lib_dir = sysroot.join("lib");
+        fs::create_dir_all(&lib_dir).unwrap();
+        let miri = sysroot.join("bin").join("miri");
+        write_stub(
+            &miri,
+            &format!(
+                "[ \"$*\" = \"--print sysroot\" ] || exit 2\n{}\
+                 case \":${{{DYLIB_PATH_ENV_VAR}:-}}:\" in *\":{lib}:\"*) printf '  %s  \\n' \"{sr}\" ;; *) exit 4 ;; esac",
+                tc_guard(),
+                lib = lib_dir.display(),
+                sr = sysroot.display(),
+            ),
+        );
+        assert_eq!(q(&miri).unwrap(), fs::canonicalize(&sysroot).unwrap());
+
+        write_stub(&miri, "printf '  \\t\\n'");
+        err_has(q(&miri), "returned empty stdout");
+
+        write_stub(&miri, "printf '  %s  \\n' '/nonexistent_sysroot_probe_xyz'");
+        err_has(q(&miri), "canonicalize sysroot");
+
+        write_stub(&miri, "printf '  probe err \\n' >&2; exit 7");
+        let fail = q(&miri).unwrap_err();
+        assert!(fail.contains("failed (") && fail.ends_with(": probe err"), "unexpected: {fail}");
+    }
+
+    #[test]
+    fn run_version_cmd_checks_file_forwards_dylib_and_surfaces_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("sentinel-dylib");
+        let s = sentinel.as_os_str();
+        err_has(run_version_cmd(&dir.path().join("missing"), &["-V"], s), "missing executable");
+        err_has(run_version_cmd(dir.path(), &["-V"], s), "missing executable");
+
+        let bin = dir.path().join("ver-stub");
+        write_stub(
+            &bin,
+            &format!(
+                "[ \"$*\" = \"--version -v\" ] || exit 2\n{}\
+                 case \":${{{DYLIB_PATH_ENV_VAR}:-}}:\" in *\":{d}:\"*) printf 'miri 0.1-stub\\n' ;; *) exit 4 ;; esac",
+                tc_guard(),
+                d = sentinel.display(),
+            ),
+        );
+        assert_eq!(run_version_cmd(&bin, &["--version", "-v"], s).unwrap(), "miri 0.1-stub\n");
+
+        write_stub(&bin, "printf '  bad flag  \\n' >&2; exit 5");
+        let err = run_version_cmd(&bin, &["--bad"], s).unwrap_err();
+        assert!(err.ends_with("failed: bad flag"), "unexpected: {err}");
+    }
+}
