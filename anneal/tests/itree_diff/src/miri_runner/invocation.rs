@@ -236,3 +236,87 @@ pub(super) fn run_supervised(
 ) -> Result<ProcessOutcome, String> {
     run_supervised_with_prefix("anneal-itree-miri-sup-", inv, Some(work_dir), timeout_secs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miri_run_invocation_sets_flags_dylib_path_and_temp_fallback() {
+        let fb = Path::new("/tmp/miri-fb");
+        let inv = build_miri_run_invocation_with_env(
+            Path::new("/bin/miri"),
+            "x86_64-unknown-linux-gnu",
+            "/a=/b",
+            Path::new("/sr/miri"),
+            Path::new("/tmp/h.rs"),
+            OsStr::new("/lib/rust"),
+            OsStr::new("/usr/bin"),
+            Some(fb),
+            |_| None,
+        );
+        assert_eq!(inv.executable, Path::new("/bin/miri"));
+        let expected = concat!(
+            "--edition=2024 --error-format=json --target x86_64-unknown-linux-gnu ",
+            "--remap-path-prefix /a=/b --remap-path-scope=diagnostics --sysroot /sr/miri ",
+            "-C opt-level=0 -C debug-assertions=no -C overflow-checks=no ",
+            "-Zmiri-tree-borrows -Zmiri-backtrace=1 /tmp/h.rs"
+        );
+        assert_eq!(inv.arguments, expected.split(' ').map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(inv.environment.get(OsStr::new(DYLIB_PATH_ENV_VAR)), Some(&"/lib/rust".into()));
+        assert_eq!(inv.environment.get(OsStr::new("PATH")), Some(&"/usr/bin".into()));
+        for k in ["TMPDIR", "TEMP", "TMP"] {
+            assert_eq!(inv.environment.get(OsStr::new(k)), Some(&fb.as_os_str().to_os_string()));
+        }
+    }
+
+    #[test]
+    fn miri_setup_invocation_sets_env_and_pins_rustup_proxies() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let tc_sr = tmp.path().join("rustup_home/toolchains/tc-pin");
+        let custom_sr = tmp.path().join("custom-sysroot");
+        fs::create_dir_all(&tc_sr).expect("mkdir tc_sr");
+        let [rustup_bin, cargo_bin, cm_bin] = ["rustup", "cargo", "cargo-miri"].map(|n| {
+            let f = tmp.path().join(n);
+            fs::write(&f, b"").expect("write");
+            f
+        });
+        let [p, h, ch, t, st] = ["p", "h", "ch", "t", "stg"].map(|n| tmp.path().join(n));
+        let get_win = |k: &str| match k {
+            "SystemRoot" => Some(OsString::from("C:\\Windows")),
+            "WINDIR" => Some(OsString::from("C:\\Win")),
+            _ => None,
+        };
+        let setup = |sr, c, cm, f: &dyn Fn(&str) -> Option<OsString>| {
+            let bp = OsStr::new("/bin");
+            build_miri_setup_invocation_with_env(sr, &p, c, &p, cm, "t", &st, &h, &ch, &t, bp, f)
+        };
+        let inv = setup(&tc_sr, &cargo_bin, &rustup_bin, &get_win).expect("rustup proxy ok");
+        let get = |k: &str| inv.environment.get(OsStr::new(k)).map(OsString::as_os_str);
+        for k in ["HOME", "USERPROFILE"] {
+            assert_eq!(get(k), Some(h.as_os_str()));
+        }
+        for k in ["TMPDIR", "TEMP", "TMP"] {
+            assert_eq!(get(k), Some(t.as_os_str()));
+        }
+        for k in ["RUSTC", "MIRI"] {
+            assert_eq!(get(k), Some(p.as_os_str()));
+        }
+        assert_eq!(get("CARGO"), Some(cargo_bin.as_os_str()));
+        assert_eq!(get("CARGO_HOME"), Some(ch.as_os_str()));
+        assert_eq!(get("MIRI_SYSROOT"), Some(st.as_os_str()));
+        assert_eq!(get("PATH"), Some(OsStr::new("/bin")));
+        assert_eq!(get("CARGO_NET_OFFLINE"), Some(OsStr::new("true")));
+        assert_eq!(get("SystemRoot"), Some(OsStr::new("C:\\Windows")));
+        assert_eq!(get("WINDIR"), Some(OsStr::new("C:\\Win")));
+        assert_eq!(get("RUSTUP_TOOLCHAIN"), Some(OsStr::new("tc-pin")));
+        assert!(inv.environment.contains_key(OsStr::new("RUSTUP_HOME")));
+        let dylib = get(DYLIB_PATH_ENV_VAR).expect("dylib");
+        assert_eq!(env::split_paths(dylib).next(), Some(tc_sr.join("lib")));
+
+        let err = setup(&custom_sr, &rustup_bin, &cm_bin, &get_win).unwrap_err();
+        assert!(err.contains("cannot pin rustup-backed `cargo-miri` setup"), "{err}");
+        let ok = setup(&custom_sr, &cargo_bin, &cm_bin, &|_| None).expect("non-rustup ok");
+        assert!(!ok.environment.contains_key(OsStr::new("RUSTUP_TOOLCHAIN")));
+    }
+}
