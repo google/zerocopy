@@ -127,3 +127,64 @@ fn cxx_lean_rendering_uses_the_new_constructors() {
 fn cxx_clobbering_destructor_runs_after_the_return_value_is_captured() {
     destructors_and_rejections::cxx_clobbering_destructor_runs_after_the_return_value_is_captured();
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use super::*;
+
+    fn panic_msg<F: FnOnce()>(f: F) -> String {
+        let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected helper to panic");
+        if let Some(s) = err.downcast_ref::<String>() {
+            s.clone()
+        } else if let Some(s) = err.downcast_ref::<&'static str>() {
+            (*s).to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn body_finds_matching_symbol_and_panics_with_name_when_missing() {
+        let program = lower_ok("cxx_howmany");
+        assert_eq!(body(&program, "_Z7HowManyImET_S0_S0_").identity, "_Z7HowManyImET_S0_S0_");
+        let msg = panic_msg(|| {
+            let _ = body(&program, "__missing_symbol__");
+        });
+        assert!(msg.contains("no body `__missing_symbol__`"), "unexpected panic: {msg}");
+    }
+
+    #[test]
+    fn lower_ok_succeeds_for_valid_bundle_and_formats_diagnostics_on_error() {
+        assert!(!lower_ok("cxx_howmany").bodies.is_empty());
+        let err_msg = panic_msg(|| {
+            let _ = lower_ok("cxx_neg_virtual");
+        });
+        assert!(err_msg.starts_with("cxx_neg_virtual: "), "unexpected panic: {err_msg}");
+        let missing_msg = panic_msg(|| {
+            let _ = lower_ok("__missing_fixture__");
+        });
+        assert!(
+            missing_msg.contains("missing fixture __missing_fixture__.json"),
+            "unexpected panic: {missing_msg}"
+        );
+    }
+
+    #[test]
+    fn assert_unsupported_construct_accepts_only_unsupported_construct() {
+        assert_unsupported_construct("cxx_neg_virtual");
+        let ok_msg = panic_msg(|| assert_unsupported_construct("cxx_howmany"));
+        assert!(
+            ok_msg.contains("cxx_howmany: expected UnsupportedConstruct, got Ok("),
+            "unexpected panic: {ok_msg}"
+        );
+        let policy_msg = panic_msg(|| assert_unsupported_construct("cxx_neg_exceptions"));
+        assert!(
+            policy_msg.contains(
+                "cxx_neg_exceptions: expected UnsupportedConstruct, got Err(UnsupportedLangPolicy"
+            ),
+            "unexpected panic: {policy_msg}"
+        );
+    }
+}
