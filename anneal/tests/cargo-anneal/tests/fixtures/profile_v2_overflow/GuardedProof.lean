@@ -27,7 +27,7 @@ theorem guarded_run (cm : CallerMemory) (m : MemoryState) (bits : BitVec 128)
       ⟨u8 (BitVec.ofNat 128 (bits.toNat + 1)), extractReturnMemoryV2 cm m []⟩))
     (hSat : ¬ bits.toNat < 255 → post (.returned
       ⟨u8 255#128, extractReturnMemoryV2 cm m []⟩)) :
-    Runs P post (st 0 0 [N, im (u8 bits), D, D, D, N] cm m) := by
+    RunsV2 P post (st 0 0 [N, im (u8 bits), D, D, D, N] cm m) := by
   have hC := checkVal_u8 hT
   let x := im (u8 bits)
   have h255 : decodeScalar ⟨.i8, false, 255#128⟩ = Int.ofNat 255 := rfl
@@ -35,19 +35,21 @@ theorem guarded_run (cm : CallerMemory) (m : MemoryState) (bits : BitVec 128)
       .step (st 0 4 [N, x, im (.bool (decide (Int.ofNat bits.toNat <
         Int.ofNat 255))), N, D, N] cm m) := by
     rw [← h255, ← decode_u8 hT]
-    exact step_assign rfl rfl rfl rfl rfl (writePlaceDestV2_local rfl rfl rfl)
-  refine runs_step (s' := st 0 1 [N, x, N, D, D, N] cm m) rfl <|
-    runs_step (s' := st 0 2 [N, x, N, N, D, N] cm m) rfl <|
-    runs_step
-      (step_assign rfl rfl rfl rfl rfl (writePlaceDestV2_local hC rfl rfl)) <|
-    runs_step hLtStep ?_
+    exact evalStepV2_assign_local rfl rfl rfl rfl rfl
+      (writePlaceDestV2_immediate_ok rfl rfl rfl)
+  refine runsV2_step (s' := st 0 1 [N, x, N, D, D, N] cm m) rfl <|
+    runsV2_step (s' := st 0 2 [N, x, N, N, D, N] cm m) rfl <|
+    runsV2_step
+      (evalStepV2_assign_local rfl rfl rfl rfl rfl
+        (writePlaceDestV2_immediate_ok hC rfl rfl)) <|
+    runsV2_step hLtStep ?_
   cases hc : decide (Int.ofNat bits.toNat < Int.ofNat 255) with
   | true =>
     have hLt : bits.toNat < 255 := Int.ofNat_lt.mp (of_decide_eq_true hc)
     have hLt' : bits.toNat + 1 < 256 := Nat.succ_lt_succ hLt
     let r := BitVec.ofNat 128 (bits.toNat + 1)
     have hCr : checkValV2 (u8 r) (.int .i8 false) = true :=
-      checkVal_u8 (truncate_u8_ofNat hLt')
+      checkVal_u8 (truncateBits_ofNat_of_lt .i8 hLt')
     have hCt : checkValV2 (.tuple [u8 r, .bool false])
         (.tuple [.int .i8 false, .bool]) = true := by
       change (checkValV2 (u8 r) (.int .i8 false) && (true && true)) = true
@@ -56,39 +58,40 @@ theorem guarded_run (cm : CallerMemory) (m : MemoryState) (bits : BitVec 128)
     have hAdd : evalStepV2 P (st 1 3 [N, x, N, D, x, N] cm m) =
         .step (st 1 4 [N, x, N, D, x, im (.tuple [u8 r, .bool false])]
           cm m) := by
-      refine step_assign rfl rfl rfl rfl ?_
-        (writePlaceDestV2_local (locals := [N, x, N, D, x, N]) hCt rfl rfl)
+      refine evalStepV2_assign_local rfl rfl rfl rfl ?_
+        (writePlaceDestV2_immediate_ok (locals := [N, x, N, D, x, N]) hCt rfl rfl)
       change (match evalBinOp .addWithOverflow (u8 bits) (u8 1#128) with
         | .error k => Except.error k
         | .ok res => Except.ok (res, [N, x, N, D, x, N], m)) = _
       rw [addWithOverflow_u8 hT hLt']
-    refine runs_step (s' := st 1 0 [N, x, N, N, D, N] cm m) rfl <|
-      runs_step (s' := st 1 1 [N, x, N, D, D, N] cm m) rfl <|
-      runs_step (s' := st 1 2 [N, x, N, D, N, N] cm m) rfl <|
-      runs_step
-        (step_assign rfl rfl rfl rfl rfl (writePlaceDestV2_local hC rfl rfl)) <|
-      runs_step hAdd <|
+    refine runsV2_step (s' := st 1 0 [N, x, N, N, D, N] cm m) rfl <|
+      runsV2_step (s' := st 1 1 [N, x, N, D, D, N] cm m) rfl <|
+      runsV2_step (s' := st 1 2 [N, x, N, D, N, N] cm m) rfl <|
+      runsV2_step
+        (evalStepV2_assign_local rfl rfl rfl rfl rfl
+          (writePlaceDestV2_immediate_ok hC rfl rfl)) <|
+      runsV2_step hAdd <|
       -- `assert(!move (_5.1))` leaves `_5.0` behind in a partial tuple.
-      runs_step (s' := st 2 0
+      runsV2_step (s' := st 2 0
         [N, x, N, D, x, .partialTuple [some (u8 r), none]] cm m) rfl <|
-      runs_step (s' := st 2 1 [im (u8 r), x, N, D, x, N] cm m)
-        (step_assign rfl rfl rfl rfl rfl
-          (writePlaceDestV2_local hCr rfl rfl)) <|
-      runs_step (s' := st 2 2 [im (u8 r), x, N, D, D, N] cm m) rfl <|
-      runs_step (s' := st 4 0 [im (u8 r), x, N, D, D, N] cm m) rfl <|
-      runs_step (s' := st 4 1 [im (u8 r), x, D, D, D, N] cm m) rfl <|
-      runs_done rfl (hInc hLt)
+      runsV2_step (s' := st 2 1 [im (u8 r), x, N, D, x, N] cm m)
+        (evalStepV2_assign_local rfl rfl rfl rfl rfl
+          (writePlaceDestV2_immediate_ok hCr rfl rfl)) <|
+      runsV2_step (s' := st 2 2 [im (u8 r), x, N, D, D, N] cm m) rfl <|
+      runsV2_step (s' := st 4 0 [im (u8 r), x, N, D, D, N] cm m) rfl <|
+      runsV2_step (s' := st 4 1 [im (u8 r), x, D, D, D, N] cm m) rfl <|
+      runsV2_done rfl (hInc hLt)
   | false =>
     have hNot : ¬ bits.toNat < 255 :=
       fun h => absurd (Int.ofNat_lt.mpr h) (of_decide_eq_false hc)
-    exact runs_step (s' := st 3 0 [N, x, N, N, D, N] cm m) rfl <|
-      runs_step (s' := st 3 1 [N, x, N, D, D, N] cm m) rfl <|
-      runs_step (s' := st 3 2 [im (u8 255#128), x, N, D, D, N] cm m)
-        (step_assign rfl rfl rfl rfl rfl
-          (writePlaceDestV2_local rfl rfl rfl)) <|
-      runs_step (s' := st 4 0 [im (u8 255#128), x, N, D, D, N] cm m) rfl <|
-      runs_step (s' := st 4 1 [im (u8 255#128), x, D, D, D, N] cm m) rfl <|
-      runs_done rfl (hSat hNot)
+    exact runsV2_step (s' := st 3 0 [N, x, N, N, D, N] cm m) rfl <|
+      runsV2_step (s' := st 3 1 [N, x, N, D, D, N] cm m) rfl <|
+      runsV2_step (s' := st 3 2 [im (u8 255#128), x, N, D, D, N] cm m)
+        (evalStepV2_assign_local rfl rfl rfl rfl rfl
+          (writePlaceDestV2_immediate_ok rfl rfl rfl)) <|
+      runsV2_step (s' := st 4 0 [im (u8 255#128), x, N, D, D, N] cm m) rfl <|
+      runsV2_step (s' := st 4 1 [im (u8 255#128), x, D, D, D, N] cm m) rfl <|
+      runsV2_done rfl (hSat hNot)
 
 theorem guarded_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_0 q) :
@@ -118,7 +121,7 @@ theorem guarded_correct (q : Query)
         change _ = TerminalOut.returned ⟨u8 (BitVec.ofNat 128
           (if bits.toNat < 255 then bits.toNat + 1 else 255)), _⟩
         rw [ite_prop_false h])
-    let ⟨_, hExec⟩ := execProgV2_of_runs hInit hRuns
+    let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit hRuns
     let ⟨hWf, hBeh, hNDiv, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
     exact ⟨hWf, hNDiv, out, hBeh, rfl⟩
 

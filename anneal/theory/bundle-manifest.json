@@ -150,8 +150,12 @@
       "sha256": "84889dffa40a857c8439a899d1e2b544dbc73cf9ec71fc4b71c19e7d65e02cc9"
     },
     {
+      "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
+      "sha256": "0acb49ebe9dd9a1fd59da3485c821a5e946da8e25213dcbf9d4a8691f59b062a"
+    },
+    {
       "path": "theory/Anneal/MirWp/V2StepShield.lean",
-      "sha256": "bef91544fc355491c94d066af77b19cfd939964f70128100fd8f526c6064a792"
+      "sha256": "50895039a2ed1bf506425c70f0f535d25566e8f774a98a9346575003bca46286"
     },
     {
       "path": "theory/Anneal/NatBitwise.lean",

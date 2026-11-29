@@ -12,77 +12,12 @@ import Init.Data.Nat.Lemmas
 import Init.Data.List.Lemmas
 import Spec
 import Expected
-import Anneal.MirWp.V2Memory
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
-
-/-! ## Profile v2 Return Memory -/
-
-theorem natNotElem_false_of_mem {x : Nat} {xs : List Nat}
-    (h : x ∈ xs) : natNotElem x xs = false := by
-  induction h with
-  | head _ =>
-    unfold natNotElem
-    rw [Nat.beq_refl]
-    rfl
-  | tail _ _ ih =>
-    unfold natNotElem
-    rw [ih, Bool.and_false]
-
-theorem mem_allocIdsOf {a : Allocation} {l : List Allocation}
-    (h : a ∈ l) : a.allocId ∈ allocIdsOf l := by
-  induction h with
-  | head _ => unfold allocIdsOf; exact .head _
-  | tail _ _ ih => unfold allocIdsOf; exact .tail _ ih
-
-/-- No allocation whose id the caller already owns is a callee allocation. -/
-theorem calleeLive_nil_of_sub {ids f : List AllocId} :
-    ∀ {l : List Allocation}, (∀ a, a ∈ l → a.allocId ∈ ids) →
-      calleeLiveAllocations ids f l = []
-  | [], _ => rfl
-  | a :: _, h => by
-    unfold calleeLiveAllocations
-    rw [natNotElem_false_of_mem (h a (.head _)), Bool.and_false,
-      Bool.false_and]
-    exact calleeLive_nil_of_sub (fun b hb => h b (.tail _ hb))
-
-/-- If the call created no allocation outside the caller's ids, the Profile v2
-return memory is exactly the updated caller memory. -/
-theorem extractReturnMemoryV2_eq {cm : CallerMemory} {mem : MemoryState}
-    (locals : List LocalSlot)
-    (h : ∀ a, a ∈ mem.allocations → a.allocId ∈ allocIdsOf cm.allocations) :
-    extractReturnMemoryV2 cm mem locals = extractCallerMemory cm mem := by
-  unfold extractReturnMemoryV2
-  rw [calleeLive_nil_of_sub h, List.append_nil]
-
-theorem extractReturnMemoryV2_entry (cm : CallerMemory)
-    (locals : List LocalSlot) :
-    extractReturnMemoryV2 cm (entryMemoryWithCaller cm) locals =
-      extractCallerMemory cm (entryMemoryWithCaller cm) :=
-  extractReturnMemoryV2_eq locals (fun _ ha => mem_allocIdsOf ha)
-
-theorem mem_replaceAllocation_ids {a' : Allocation} {ids : List AllocId} :
-    ∀ {l : List Allocation}, (∀ a, a ∈ l → a.allocId ∈ ids) →
-      ∀ a, a ∈ replaceAllocation a' l → a.allocId ∈ ids
-  | [], _, _, h => by cases h
-  | b :: _, hl, a, ha => by
-    unfold replaceAllocation at ha
-    cases hB : Nat.beq b.allocId a'.allocId with
-    | true =>
-      rw [hB, ite_eq_left rfl] at ha
-      cases ha with
-      | head _ =>
-        rw [← Nat.eq_of_beq_eq_true hB]
-        exact hl b (.head _)
-      | tail _ hr => exact hl a (.tail _ hr)
-    | false =>
-      rw [hB, ite_eq_right (fun h => Bool.noConfusion h)] at ha
-      cases ha with
-      | head _ => exact hl b (.head _)
-      | tail _ hr =>
-        exact mem_replaceAllocation_ids (fun c hc => hl c (.tail _ hc)) a hr
 
 /-- Profile v2 decodes memory little-endian, matching the 64-bit
 little-endian targets that capture admits. -/
@@ -243,49 +178,18 @@ private theorem loadU32_correct (q : Query)
                     entryMemoryForArgsV2 cm
                       ((Captured.body_0.locals.drop 1).take Captured.body_0.argumentCount)
                       [.ptr pv] = entryMemoryWithCaller cm := by
-                  have hAidLe : aid ≤ maxAllocId cm.allocations := by
-                    revert hFind
-                    induction cm.allocations with
-                    | nil => intro hF; cases hF
-                    | cons x xs ih =>
-                      intro hF
-                      unfold findAllocation at hF
-                      cases hBeq : Nat.beq x.allocId aid with
-                      | true =>
-                        have hEqId : x.allocId = aid := Nat.eq_of_beq_eq_true hBeq
-                        subst hEqId
-                        exact Nat.le_max_left _ _
-                      | false =>
-                        rw [hBeq] at hF
-                        exact Nat.le_trans (ih hF) (Nat.le_max_right _ _)
-                  have hLeBase :
-                      maxValPtrAllocIdList [.ptr pv] + 1 ≤
-                        (entryMemoryWithCaller cm).nextAllocId := by
-                    dsimp only [maxValPtrAllocIdList, maxValPtrAllocId]
-                    rw [hAid]
-                    dsimp only [Option.getD]
-                    have hMax0 : Nat.max aid 0 = aid := Nat.max_eq_left (Nat.zero_le aid)
-                    rw [hMax0]
-                    exact Nat.le_trans
-                      (Nat.succ_le_succ (Nat.le_trans hAidLe (Nat.le_max_left _ _)))
-                      (Nat.le_max_right _ _)
-                  change {
-                      nextAllocId := Nat.max (entryMemoryWithCaller cm).nextAllocId
-                        (maxValPtrAllocIdList [.ptr pv] + 1)
-                      allocations := (entryMemoryWithCaller cm).allocations
-                    } = entryMemoryWithCaller cm
-                  cases hBase : entryMemoryWithCaller cm with
-                  | mk nextId allocs =>
-                    rw [hBase] at hLeBase
-                    dsimp only at hLeBase ⊢
-                    have hMax : Nat.max nextId (maxValPtrAllocIdList [.ptr pv] + 1) = nextId :=
-                      Nat.max_eq_left hLeBase
-                    rw [hMax]
+                  apply entryMemoryForArgsV2_eq_entryMemoryWithCaller
+                  dsimp only [maxValPtrAllocIdList, maxValPtrAllocId]
+                  rw [hAid]
+                  dsimp only [Option.getD]
+                  have hMax0 : Nat.max aid 0 = aid := Nat.max_eq_left (Nat.zero_le aid)
+                  rw [hMax0]
+                  exact entryMemoryWithCaller_nextAllocId_ge_succ hFind
                 have hStep0 :
                     initStateV2 (entryProgForBody Captured.program 0) ⟨[.ptr pv], cm⟩ =
-                      .ok ⟨[⟨0, 0, 0, [.immediate none, .immediate (some (.ptr pv))],
-                        none, none, none⟩],
-                        cm, entryMemoryWithCaller cm⟩ := by
+                      .ok (stateV2
+                        (frameV2 0 0 0 [.immediate none, .immediate (some (.ptr pv))])
+                        cm (entryMemoryWithCaller cm)) := by
                   rw [← hEntryEq0]
                   exact initStateV2_ok_of (p := entryProgForBody Captured.program 0)
                     (q := ⟨[.ptr pv], cm⟩) (body := Captured.body_0)
@@ -312,61 +216,36 @@ private theorem loadU32_correct (q : Query)
                   dsimp only
                   rw [hLoad]
                 have hStep1 : evalStepV2 (entryProgForBody Captured.program 0)
-                    ⟨[⟨0, 0, 0, [.immediate none, .immediate (some (.ptr pv))],
-                      none, none, none⟩],
-                      cm, entryMemoryWithCaller cm⟩ =
-                    .step ⟨[⟨0, 0, 1,
-                      [.immediate (some (Val.scalar sv)), .immediate (some (.ptr pv))],
-                      none, none, none⟩],
-                      cm, entryMemoryWithCaller cm⟩ := by
-                  unfold evalStepV2
-                  change (match evalRvalueV2 Captured.body_0.locals
-                      [.immediate none, .immediate (some (.ptr pv))]
-                      (entryMemoryWithCaller cm) (.int .i32 false)
-                      (.use (.copy ⟨1, [.deref]⟩)) with
-                    | Except.error k => StepResult.fault k
-                    | Except.ok (val, l1, m1) =>
-                      match writePlaceDestV2 l1 m1
-                          (.local 0) (.int .i32 false) val with
-                      | Except.error k => StepResult.fault k
-                      | Except.ok (l2, m2) =>
-                        StepResult.step
-                          (State.mk [FrameState.mk 0 0 1 l2 none none none] cm m2)) = _
-                  have hRv : evalRvalueV2 Captured.body_0.locals
-                      [.immediate none, .immediate (some (.ptr pv))]
-                      (entryMemoryWithCaller cm) (.int .i32 false)
-                      (.use (.copy ⟨1, [.deref]⟩)) =
-                      .ok (.scalar sv, [.immediate none, .immediate (some (.ptr pv))],
-                        entryMemoryWithCaller cm) := by
-                    unfold evalRvalueV2 evalOperandToSlotV2
-                    dsimp only
-                    rw [hReadP]; rfl
-                  rw [hRv]
+                    (stateV2
+                      (frameV2 0 0 0 [.immediate none, .immediate (some (.ptr pv))])
+                      cm (entryMemoryWithCaller cm)) =
+                    .step (stateV2
+                      (frameV2 0 0 1
+                        [.immediate (some (Val.scalar sv)), .immediate (some (.ptr pv))])
+                      cm (entryMemoryWithCaller cm)) := by
+                  refine evalStepV2_assign_local rfl rfl rfl rfl ?_
+                    (writePlaceDestV2_immediate_ok
+                      (locals := [.immediate none, .immediate (some (.ptr pv))]) hVWf rfl rfl)
+                  unfold evalRvalueV2 evalOperandToSlotV2
                   dsimp only
-                  rw [writePlaceDestV2_immediate_ok hVWf rfl rfl]
+                  rw [hReadP]; rfl
                 have hStep2 : evalStepV2 (entryProgForBody Captured.program 0)
-                    ⟨[⟨0, 0, 1,
-                      [.immediate (some (Val.scalar sv)), .immediate (some (.ptr pv))],
-                      none, none, none⟩],
-                      cm, entryMemoryWithCaller cm⟩ =
+                    (stateV2
+                      (frameV2 0 0 1
+                        [.immediate (some (Val.scalar sv)), .immediate (some (.ptr pv))])
+                      cm (entryMemoryWithCaller cm)) =
                     .done (.returned ⟨.scalar sv, cm⟩) := by
                   change StepResult.done
                     (TerminalOut.returned
                       ⟨.scalar sv,
                         extractReturnMemoryV2 cm (entryMemoryWithCaller cm) _⟩) = _
-                  rw [extractReturnMemoryV2_entry,
-                    extractCallerMemory_entry cm hCallerValid]
-                have hExec : execProgV2 (entryProgForBody Captured.program 0) 4
-                    ⟨[.ptr pv], cm⟩
-                    (fun out => out = TerminalOut.returned ⟨.scalar sv, cm⟩) := by
-                  unfold execProgV2
-                  rw [hStep0]
-                  exact execOutcomeStateV2_step hStep1 (execOutcomeStateV2_done hStep2 rfl)
-                have hRes := spec_and_behaviorV2_of_exec_eq hExec
+                  rw [extractReturnMemoryV2_entry_eq _ hCallerValid]
+                have hRes := wellFormed_and_behaviorV2_of_runsV2 hStep0
+                  (runsV2_step hStep1 (runsV2_done hStep2 rfl))
                 refine ⟨hRes.1, ?_⟩
                 dsimp only
                 rw [hAid]
-                exact ⟨.scalar sv, hLoad, hRes.2.1⟩
+                exact ⟨.scalar sv, hLoad, hRes.2⟩
 
 private theorem storeU8_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_1 q)
@@ -441,90 +320,40 @@ private theorem storeU8_correct (q : Query)
                         entryMemoryForArgsV2 cm
                           ((Captured.body_1.locals.drop 1).take Captured.body_1.argumentCount)
                           [.ptr pv, .scalar sv] = entryMemoryWithCaller cm := by
-                      have hAidLe : aid ≤ maxAllocId cm.allocations := by
-                        revert hFind
-                        induction cm.allocations with
-                        | nil => intro hF; cases hF
-                        | cons x xs ih =>
-                          intro hF
-                          unfold findAllocation at hF
-                          cases hBeq : Nat.beq x.allocId aid with
-                          | true =>
-                            have hEqId : x.allocId = aid := Nat.eq_of_beq_eq_true hBeq
-                            subst hEqId
-                            exact Nat.le_max_left _ _
-                          | false =>
-                            rw [hBeq] at hF
-                            exact Nat.le_trans (ih hF) (Nat.le_max_right _ _)
-                      have hLeBase :
-                          maxValPtrAllocIdList [.ptr pv, .scalar sv] + 1 ≤
-                            (entryMemoryWithCaller cm).nextAllocId := by
-                        dsimp only [maxValPtrAllocIdList, maxValPtrAllocId]
-                        rw [hAid]
-                        dsimp only [Option.getD]
-                        have hMax0 : Nat.max aid (Nat.max 0 0) = aid :=
-                          Nat.max_eq_left (Nat.zero_le aid)
-                        rw [hMax0]
-                        exact Nat.le_trans
-                          (Nat.succ_le_succ (Nat.le_trans hAidLe (Nat.le_max_left _ _)))
-                          (Nat.le_max_right _ _)
-                      change {
-                          nextAllocId := Nat.max (entryMemoryWithCaller cm).nextAllocId
-                            (maxValPtrAllocIdList [.ptr pv, .scalar sv] + 1)
-                          allocations := (entryMemoryWithCaller cm).allocations
-                        } = entryMemoryWithCaller cm
-                      cases hBase : entryMemoryWithCaller cm with
-                      | mk nextId allocs =>
-                        rw [hBase] at hLeBase
-                        dsimp only at hLeBase ⊢
-                        have hMax :
-                            Nat.max nextId (maxValPtrAllocIdList [.ptr pv, .scalar sv] + 1) =
-                              nextId :=
-                          Nat.max_eq_left hLeBase
-                        rw [hMax]
+                      apply entryMemoryForArgsV2_eq_entryMemoryWithCaller
+                      dsimp only [maxValPtrAllocIdList, maxValPtrAllocId]
+                      rw [hAid]
+                      dsimp only [Option.getD]
+                      have hMax0 : Nat.max aid (Nat.max 0 0) = aid :=
+                        Nat.max_eq_left (Nat.zero_le aid)
+                      rw [hMax0]
+                      exact entryMemoryWithCaller_nextAllocId_ge_succ hFind
                     have hStep0 :
                         initStateV2 (entryProgForBody Captured.program 1)
                           ⟨[.ptr pv, .scalar sv], cm⟩ =
-                        .ok ⟨[⟨1, 0, 0, [
+                        .ok (stateV2 (frameV2 1 0 0 [
                             .immediate (some .unit),
                             .immediate (some (.ptr pv)),
                             .immediate (some (.scalar sv)),
                             .dead
-                          ], none, none, none⟩], cm, entryMemoryWithCaller cm⟩ := by
+                          ]) cm (entryMemoryWithCaller cm)) := by
                       rw [← hEntryEq1]
                       exact initStateV2_ok_of (p := entryProgForBody Captured.program 1)
                         (q := ⟨[.ptr pv, .scalar sv], cm⟩) (body := Captured.body_1)
                         rfl rfl hCallerValid rfl rfl rfl rfl rfl rfl rfl rfl
                         hArgsMatch hRefs hDisj
-                    have hStep1 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 0,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .dead], none, none, none⟩],
-                          cm, entryMemoryWithCaller cm⟩ =
-                        .step ⟨[⟨1, 0, 1,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .immediate none], none, none, none⟩],
-                          cm, entryMemoryWithCaller cm⟩ := rfl
                     have hStep2 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 1,
+                        (stateV2 (frameV2 1 0 1
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .immediate none], none, none, none⟩],
-                          cm, entryMemoryWithCaller cm⟩ =
-                        .step ⟨[⟨1, 0, 2,
+                           .immediate (some (.scalar sv)), .immediate none])
+                          cm (entryMemoryWithCaller cm)) =
+                        .step (stateV2 (frameV2 1 0 2
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
                            .immediate (some (.scalar sv)),
-                           .immediate (some (.scalar sv))], none, none, none⟩],
-                          cm, entryMemoryWithCaller cm⟩ := by
-                      unfold evalStepV2
-                      change (match writePlaceDestV2
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .immediate none]
-                          (entryMemoryWithCaller cm) (.local 3) (.int .i8 false) (.scalar sv) with
-                        | Except.error k => StepResult.fault k
-                        | Except.ok (l2, m2) =>
-                          StepResult.step
-                            (State.mk [FrameState.mk 1 0 2 l2 none none none] cm m2)) = _
-                      rw [writePlaceDestV2_immediate_ok hSvWf rfl rfl]
+                           .immediate (some (.scalar sv))])
+                          cm (entryMemoryWithCaller cm)) :=
+                      evalStepV2_assign_local rfl rfl rfl rfl rfl
+                        (writePlaceDestV2_immediate_ok hSvWf rfl rfl)
                     have hWp3 : writePlaceDestV2
                         [.immediate (some .unit), .immediate (some (.ptr pv)),
                          .immediate (some (.scalar sv)), .immediate none]
@@ -534,16 +363,17 @@ private theorem storeU8_correct (q : Query)
                           .immediate (some (.scalar sv)), .immediate none], mem') :=
                       writePlaceDestV2_deref_ok hSvWf hAid hFind hLive hMut hStore
                     have hStep3 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 2,
+                        (stateV2 (frameV2 1 0 2
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
                            .immediate (some (.scalar sv)),
-                           .immediate (some (.scalar sv))], none, none, none⟩],
-                          cm, entryMemoryWithCaller cm⟩ =
-                        .step ⟨[⟨1, 0, 3,
+                           .immediate (some (.scalar sv))])
+                          cm (entryMemoryWithCaller cm)) =
+                        .step (stateV2 (frameV2 1 0 3
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .immediate none], none, none, none⟩],
-                          cm, mem'⟩ := by
-                      unfold evalStepV2
+                           .immediate (some (.scalar sv)), .immediate none])
+                          cm mem') := by
+                      rw [evalStepV2_stmt rfl rfl rfl]
+                      unfold evalStatementV2
                       change (match writePlaceDestV2
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
                            .immediate (some (.scalar sv)), .immediate none]
@@ -551,53 +381,35 @@ private theorem storeU8_correct (q : Query)
                           (.int .i8 false) (.scalar sv) with
                         | Except.error k => StepResult.fault k
                         | Except.ok (l2, m2) =>
-                          StepResult.step
-                            (State.mk [FrameState.mk 1 0 3 l2 none none none] cm m2)) = _
+                          StepResult.step (stateV2 (frameV2 1 0 3 l2) cm m2)) = _
                       rw [hWp3]
-                    have hStep4 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 3,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .immediate none], none, none, none⟩],
-                          cm, mem'⟩ =
-                        .step ⟨[⟨1, 0, 4,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .dead], none, none, none⟩],
-                          cm, mem'⟩ := rfl
-                    have hStep5 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 4,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .dead], none, none, none⟩],
-                          cm, mem'⟩ =
-                        .step ⟨[⟨1, 0, 5,
-                          [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .dead], none, none, none⟩],
-                          cm, mem'⟩ := rfl
                     have hStep6 : evalStepV2 (entryProgForBody Captured.program 1)
-                        ⟨[⟨1, 0, 5,
+                        (stateV2 (frameV2 1 0 5
                           [.immediate (some .unit), .immediate (some (.ptr pv)),
-                           .immediate (some (.scalar sv)), .dead], none, none, none⟩],
-                          cm, mem'⟩ =
+                           .immediate (some (.scalar sv)), .dead])
+                          cm mem') =
                         .done (.returned ⟨.unit, extractCallerMemory cm mem'⟩) := by
                       change StepResult.done (TerminalOut.returned
                         ⟨.unit, extractReturnMemoryV2 cm mem' _⟩) = _
-                      rw [extractReturnMemoryV2_eq _ hIds]
-                    have hExec : execProgV2 (entryProgForBody Captured.program 1) 8
-                        ⟨[.ptr pv, .scalar sv], cm⟩
-                        (fun out =>
-                          out = TerminalOut.returned ⟨.unit, extractCallerMemory cm mem'⟩) := by
-                      unfold execProgV2
-                      rw [hStep0]
-                      exact execOutcomeStateV2_step hStep1
-                        (execOutcomeStateV2_step hStep2
-                          (execOutcomeStateV2_step hStep3
-                            (execOutcomeStateV2_step hStep4
-                              (execOutcomeStateV2_step hStep5
-                                (execOutcomeStateV2_done hStep6 rfl)))))
-                    have hRes := spec_and_behaviorV2_of_exec_eq hExec
+                      rw [extractReturnMemoryV2_of_sub _ hIds]
+                    have hRes := wellFormed_and_behaviorV2_of_runsV2 hStep0
+                      (runsV2_step (s' := stateV2 (frameV2 1 0 1
+                        [.immediate (some .unit), .immediate (some (.ptr pv)),
+                         .immediate (some (.scalar sv)), .immediate none])
+                        cm (entryMemoryWithCaller cm)) rfl <|
+                        runsV2_step hStep2 <|
+                        runsV2_step hStep3 <|
+                        runsV2_step (s' := stateV2 (frameV2 1 0 4
+                          [.immediate (some .unit), .immediate (some (.ptr pv)),
+                           .immediate (some (.scalar sv)), .dead]) cm mem') rfl <|
+                        runsV2_step (s' := stateV2 (frameV2 1 0 5
+                          [.immediate (some .unit), .immediate (some (.ptr pv)),
+                           .immediate (some (.scalar sv)), .dead]) cm mem') rfl <|
+                        runsV2_done hStep6 rfl)
                     refine ⟨hRes.1, ?_⟩
                     dsimp only
                     rw [hAid]
-                    exact ⟨mem', hStore, hRes.2.1⟩
+                    exact ⟨mem', hStore, hRes.2⟩
 
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
