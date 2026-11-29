@@ -3526,7 +3526,16 @@ impl Body {
                             }, Ty::Range { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
-                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                                || matches!(
+                                    &**pointee,
+                                    Ty::Array { elem: e, .. }
+                                        if **e == *elem
+                                            && pointee.is_supported_v2_pointee()
+                                            && pointee
+                                                .v2_layout()
+                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                ))
                             && *in_mut == *mutability
                             && dst_ty
                                 == Ty::Ref {
@@ -3543,7 +3552,16 @@ impl Body {
                             }, Ty::RangeFrom { elem: idx_ty }],
                         ) if **idx_ty == usize_ty
                             && elem.is_sized_no_ref()
-                            && matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                            && (matches!(&**pointee, Ty::Slice { elem: e } if **e == *elem)
+                                || matches!(
+                                    &**pointee,
+                                    Ty::Array { elem: e, .. }
+                                        if **e == *elem
+                                            && pointee.is_supported_v2_pointee()
+                                            && pointee
+                                                .v2_layout()
+                                                .is_some_and(|(sz, _)| sz <= isize::MAX as usize)
+                                ))
                             && *in_mut == *mutability
                             && dst_ty
                                 == Ty::Ref {
@@ -11012,5 +11030,325 @@ mod tests {
             vec![u64_ty],
             CoreCallOp::MemSizeOf { ty: u8_ty() },
         );
+    }
+
+    #[test]
+    fn array_index_range_and_range_from_validators_cover_ok_and_malformed_ir() {
+        let usize_ty = Ty::Int(IntTy {
+            width: IntWidth::Isize,
+            signed: false,
+        });
+        let u8_ty = Ty::Int(IntTy {
+            width: IntWidth::I8,
+            signed: false,
+        });
+        let u16_ty = Ty::Int(IntTy {
+            width: IntWidth::I16,
+            signed: false,
+        });
+        let range_usize = Ty::Range {
+            elem: Box::new(usize_ty.clone()),
+        };
+        let range_from_usize = Ty::RangeFrom {
+            elem: Box::new(usize_ty.clone()),
+        };
+
+        let mk_body = |op: CoreCallOp, in_ty: Ty, idx_ty: Ty, dst_ty: Ty| {
+            Body::try_new(
+                2,
+                false,
+                vec![dst_ty, in_ty, idx_ty],
+                vec![
+                    Block {
+                        statements: vec![],
+                        terminator: Terminator::CoreCall {
+                            op,
+                            args: vec![Operand::Move { local: 1 }, Operand::Move { local: 2 }],
+                            dst: Place {
+                                local: 0,
+                                projection: vec![],
+                            },
+                            target: Some(1),
+                            unwind: UnwindAction::Continue,
+                        },
+                    },
+                    Block {
+                        statements: vec![],
+                        terminator: Terminator::Ret,
+                    },
+                ],
+                "rust-path-v1::arr_idx_test".into(),
+            )
+        };
+        let assert_invalid = |label: &str, op: CoreCallOp, in_ty: Ty, idx_ty: Ty, dst_ty: Ty| {
+            let err = mk_body(op, in_ty, idx_ty, dst_ty)
+                .expect_err(&format!("{label}: expected CoreCall rejection"));
+            assert!(err.contains("invalid CoreCall"), "{label}: unexpected error `{err}`");
+        };
+
+        for mutability in [Mutability::Shared, Mutability::Mut] {
+            let arr_ref = Ty::Ref {
+                mutability,
+                pointee: Box::new(Ty::Array {
+                    elem: Box::new(u8_ty.clone()),
+                    len: 8,
+                }),
+            };
+            let max_arr_ref = Ty::Ref {
+                mutability,
+                pointee: Box::new(Ty::Array {
+                    elem: Box::new(u8_ty.clone()),
+                    len: isize::MAX as usize,
+                }),
+            };
+            let slice_ref = Ty::Ref {
+                mutability,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(u8_ty.clone()),
+                }),
+            };
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRange {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                arr_ref.clone(),
+                range_usize.clone(),
+                slice_ref.clone(),
+            )
+            .is_ok());
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRange {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                max_arr_ref.clone(),
+                range_usize.clone(),
+                slice_ref.clone(),
+            )
+            .is_ok());
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRange {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                slice_ref.clone(),
+                range_usize.clone(),
+                slice_ref.clone(),
+            )
+            .is_ok());
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRangeFrom {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                arr_ref,
+                range_from_usize.clone(),
+                slice_ref.clone(),
+            )
+            .is_ok());
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRangeFrom {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                max_arr_ref,
+                range_from_usize.clone(),
+                slice_ref.clone(),
+            )
+            .is_ok());
+            assert!(mk_body(
+                CoreCallOp::SliceIndexRangeFrom {
+                    mutability,
+                    elem: u8_ty.clone(),
+                },
+                slice_ref.clone(),
+                range_from_usize.clone(),
+                slice_ref,
+            )
+            .is_ok());
+        }
+
+        // Negative: shared array ref cannot satisfy IndexMut op.
+        let shared_u8_arr = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Array {
+                elem: Box::new(u8_ty.clone()),
+                len: 8,
+            }),
+        };
+        let mut_u8_slice = Ty::Ref {
+            mutability: Mutability::Mut,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(u8_ty.clone()),
+            }),
+        };
+        assert_invalid(
+            "range_mut_mismatch",
+            CoreCallOp::SliceIndexRange {
+                mutability: Mutability::Mut,
+                elem: u8_ty.clone(),
+            },
+            shared_u8_arr.clone(),
+            range_usize.clone(),
+            mut_u8_slice.clone(),
+        );
+        assert_invalid(
+            "range_from_mut_mismatch",
+            CoreCallOp::SliceIndexRangeFrom {
+                mutability: Mutability::Mut,
+                elem: u8_ty.clone(),
+            },
+            shared_u8_arr,
+            range_from_usize.clone(),
+            mut_u8_slice,
+        );
+
+        // Negative: mismatched element type between array and op.
+        let shared_u16_arr = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Array {
+                elem: Box::new(u16_ty.clone()),
+                len: 4,
+            }),
+        };
+        let shared_u8_slice = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(u8_ty.clone()),
+            }),
+        };
+        assert_invalid(
+            "range_elem_mismatch",
+            CoreCallOp::SliceIndexRange {
+                mutability: Mutability::Shared,
+                elem: u8_ty.clone(),
+            },
+            shared_u16_arr.clone(),
+            range_usize.clone(),
+            shared_u8_slice.clone(),
+        );
+        assert_invalid(
+            "range_from_elem_mismatch",
+            CoreCallOp::SliceIndexRangeFrom {
+                mutability: Mutability::Shared,
+                elem: u8_ty.clone(),
+            },
+            shared_u16_arr,
+            range_from_usize.clone(),
+            shared_u8_slice.clone(),
+        );
+
+        // Negative: overflowing array layout (`> isize::MAX` or `None`).
+        let over_isize_arr = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Array {
+                elem: Box::new(u8_ty.clone()),
+                len: (isize::MAX as usize) + 1,
+            }),
+        };
+        let over_usize_u16_arr = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Array {
+                elem: Box::new(u16_ty.clone()),
+                len: usize::MAX / 2 + 1,
+            }),
+        };
+        let shared_u16_slice = Ty::Ref {
+            mutability: Mutability::Shared,
+            pointee: Box::new(Ty::Slice {
+                elem: Box::new(u16_ty.clone()),
+            }),
+        };
+        assert_invalid(
+            "range_over_isize",
+            CoreCallOp::SliceIndexRange {
+                mutability: Mutability::Shared,
+                elem: u8_ty.clone(),
+            },
+            over_isize_arr.clone(),
+            range_usize.clone(),
+            shared_u8_slice.clone(),
+        );
+        assert_invalid(
+            "range_from_over_isize",
+            CoreCallOp::SliceIndexRangeFrom {
+                mutability: Mutability::Shared,
+                elem: u8_ty,
+            },
+            over_isize_arr,
+            range_from_usize.clone(),
+            shared_u8_slice,
+        );
+        assert_invalid(
+            "range_layout_none",
+            CoreCallOp::SliceIndexRange {
+                mutability: Mutability::Shared,
+                elem: u16_ty.clone(),
+            },
+            over_usize_u16_arr.clone(),
+            range_usize.clone(),
+            shared_u16_slice.clone(),
+        );
+        assert_invalid(
+            "range_from_layout_none",
+            CoreCallOp::SliceIndexRangeFrom {
+                mutability: Mutability::Shared,
+                elem: u16_ty,
+            },
+            over_usize_u16_arr,
+            range_from_usize.clone(),
+            shared_u16_slice,
+        );
+
+        // Negative: Option<u64> array is not yet an admitted array pointee.
+        let opt_u64 = Ty::Option {
+            elem: Box::new(Ty::Int(IntTy {
+                width: IntWidth::I64,
+                signed: false,
+            })),
+        };
+        assert!(mk_body(
+            CoreCallOp::SliceIndexRange {
+                mutability: Mutability::Shared,
+                elem: opt_u64.clone(),
+            },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Array {
+                    elem: Box::new(opt_u64.clone()),
+                    len: 2,
+                }),
+            },
+            range_usize,
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(opt_u64.clone()),
+                }),
+            },
+        )
+        .is_err());
+        assert!(mk_body(
+            CoreCallOp::SliceIndexRangeFrom {
+                mutability: Mutability::Shared,
+                elem: opt_u64.clone(),
+            },
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Array {
+                    elem: Box::new(opt_u64.clone()),
+                    len: 2,
+                }),
+            },
+            range_from_usize,
+            Ty::Ref {
+                mutability: Mutability::Shared,
+                pointee: Box::new(Ty::Slice {
+                    elem: Box::new(opt_u64),
+                }),
+            },
+        )
+        .is_err());
     }
 }
