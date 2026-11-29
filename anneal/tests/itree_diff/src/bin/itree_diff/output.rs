@@ -121,3 +121,94 @@ pub(super) fn write_outputs_and_exit_code(
 
     if combined.has_critical_failures() { ExitCode::from(1) } else { ExitCode::SUCCESS }
 }
+
+#[cfg(test)]
+mod tests {
+    use anneal_itree_diff::{
+        CaseReport, fuzzer::*, lean_trace_runner::LeanTraceMode::CompositionalITree, outcome::*,
+        rustc_runner::*, shrink::*, spec::*,
+    };
+
+    use super::*;
+
+    fn auth(a: &str, outcome: TerminalOutcome) -> AuthorityRunResult {
+        AuthorityRunResult {
+            authority: a.into(),
+            outcome,
+            spine: Default::default(),
+            caller_frame_law: CallerFrameLaw::all_satisfied(),
+            entry_mem_digest: None,
+            post_only_mem_digest: false,
+            elapsed_ms: 1,
+            raw_diagnostics: String::new(),
+            tool_error: None,
+        }
+    }
+
+    #[test]
+    fn write_outputs_covers_guards_overrides_and_errors() {
+        let md = compute_boundary_mem_digest(&[]);
+        let ret = TerminalOutcome::Returned { ret: TraceVal::u32(7), mem_digest: md };
+        let ub = TerminalOutcome::FaultUb { detail: "out-of-bounds".into() };
+        let v = TraceVerdict::UnsoundAccept { detail: "miri detected UB while lean ok".into() };
+        let c = CaseReport {
+            case_id: "c0".into(),
+            category: CaseCategory::FuzzGenerated,
+            expected_class: ExpectedCaseClass::Agree,
+            verdict: v.clone(),
+            expectation_violation: None,
+            rustc_dual: RustcDualResult::skipped_for_ub("ub"),
+            miri: Some(auth("miri", ub)),
+            lean: Some(auth("lean-compositional-itree", ret)),
+            lean_strict_probe: None,
+            mir_eval: None,
+            metamorphic: None,
+        };
+        let mut p = generate_fuzz_batch(0xFEED_1234, 1).pop().unwrap();
+        p.steps.clear();
+        let s = shrink_fuzz_program(&p, |cand| cand == &p);
+        let ws = vec![WitnessArtifact::from_shrink("c0", v.clone(), v, s)];
+        let (lc, cs) = (CompositionalITree, vec![c]);
+        let fail = DifferentialReport::from_cases("a", true, true, "u", lc, cs, ws);
+        let (mut pass, mut empty) = (fail.clone(), fail.clone());
+        pass.counts.unsound_accept = 0;
+        empty.counts.total = 0;
+        let call = |a: CliArgs, r, ctx, rp: Option<&str>, br: Option<&str>| {
+            let (rp, br) = (rp.map(str::to_string), br.map(str::to_string));
+            write_outputs_and_exit_code(&a, r, ctx, rp, br)
+        };
+        let t = tempfile::tempdir().unwrap();
+        let (d, out) = (t.path(), t.path().join("r.json"));
+        let os = out.to_str().unwrap();
+        for (r, want, exists) in [
+            (&empty, ExitCode::from(2), false),
+            (&pass, ExitCode::SUCCESS, true),
+            (&fail, ExitCode::from(1), true),
+        ] {
+            let a = CliArgs::parse_from(["itree-diff", "--json-report", os]);
+            assert_eq!((call(a, r, None, None, None), out.exists()), (want, exists));
+        }
+        let (det, kb) = (d.join("d"), d.join("k"));
+        let mut a = CliArgs::parse_from(["itree-diff", "--env-profile=ci-smoke"]);
+        a.semantics_detail_out = Some(det.clone());
+        a.known_bugs_out = Some(kb.clone());
+        let (ctx, ok) = (Some(TelemetryContext::discover(d)), ExitCode::from(1));
+        assert_eq!(call(a, &fail, ctx, Some("acme/fork"), Some("main")), ok);
+        let [dv, kv] = [&det, &kb].map(|p| {
+            let s = fs::read_to_string(p).unwrap();
+            serde_json::from_str::<serde_json::Value>(s.trim()).unwrap()
+        });
+        assert_eq!(dv["environment_profile"], "ci-smoke");
+        for v in [&dv, &kv] {
+            assert_eq!((&v["repo"], &v["branch"]), (&"acme/fork".into(), &"main".into()));
+            assert_eq!(v["known_bugs"][0]["branch_scope"], "main");
+            assert_eq!(v["known_bugs"][0]["exposed_on_main"], true);
+        }
+        let ds = d.to_str().unwrap();
+        for flag in ["--json-report", "--semantics-detail-out", "--known-bugs-out"] {
+            let bad = CliArgs::parse_from(["itree-diff", flag, ds]);
+            let rc = call(bad, &fail, Some(TelemetryContext::discover(d)), None, None);
+            assert_eq!(rc, ExitCode::from(2));
+        }
+    }
+}
