@@ -101,3 +101,89 @@ pub(super) fn metamorphic_case(
         disclosed_gap: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_u32_case_populates_fields_and_optional_traced_src() {
+        let plain = captured_u32_case(
+            "c1",
+            CaseCategory::ScalarBitwise,
+            "krate",
+            "pure()",
+            None,
+            "entry",
+            &[7, 42],
+            SpineCompareMode::FullBranchesAndCalls,
+        );
+        assert_eq!(plain.id, "c1");
+        assert!(matches!(plain.category, CaseCategory::ScalarBitwise));
+        assert_eq!(plain.pure_rust_source, "pure()");
+        assert_eq!(plain.traced_rust_source, None);
+        assert_eq!(plain.entry_fn, "entry");
+        assert_eq!(plain.rust_arg_exprs, vec!["7u32", "42u32"]);
+        assert_eq!(plain.lean_args, vec![TraceVal::u32(7), TraceVal::u32(42)]);
+        assert_eq!(plain.ret_shape, ReturnShape::Scalar { kind: IntKind::U32 });
+        assert!(matches!(
+            &plain.lean_program_spec,
+            LeanProgramSpec::CapturedRust { crate_name, select_fn }
+                if crate_name == "krate" && select_fn == "entry"
+        ));
+        assert!(plain.metamorphic_inlined_twin.is_none());
+        assert_eq!((plain.fuel, plain.spine_mode), (512, SpineCompareMode::FullBranchesAndCalls));
+        assert!(matches!(plain.expected_class, ExpectedCaseClass::Agree));
+
+        let traced = captured_u32_case(
+            "c2",
+            CaseCategory::BranchLoopCfg,
+            "krate",
+            "pure()",
+            Some("traced()"),
+            "entry",
+            &[],
+            SpineCompareMode::ObsErasedCallsOnly,
+        );
+        assert_eq!(traced.traced_rust_source.as_deref(), Some("traced()"));
+    }
+
+    #[test]
+    fn metamorphic_case_populates_multi_call_spec_and_inlined_twin() {
+        let c = metamorphic_case(
+            "m1",
+            "outer",
+            "outer_inlined",
+            &[3, 9],
+            vec!["leaf".to_string()],
+            "body".to_string(),
+        );
+        assert_eq!(c.id, "m1");
+        assert!(matches!(c.category, CaseCategory::MetamorphicInliningDuality));
+        assert_eq!(c.pure_rust_source, CAT5_HELPERS_PURE_SRC);
+        assert_eq!(c.traced_rust_source.as_deref(), Some(CAT5_TRACED_SRC));
+        assert_eq!(c.entry_fn, "outer");
+        assert_eq!(c.rust_arg_exprs, vec!["3u32", "9u32"]);
+        assert_eq!(c.lean_args, vec![TraceVal::u32(3), TraceVal::u32(9)]);
+        assert!(matches!(
+            &c.lean_program_spec,
+            LeanProgramSpec::MultiCallWithCapturedCallees {
+                crate_name,
+                captured_callees,
+                caller_identity,
+                caller_lean_body,
+                external_callees,
+            } if crate_name == "cat5_helpers"
+                && captured_callees == &["leaf"]
+                && caller_identity == "outer"
+                && caller_lean_body == "body"
+                && external_callees.is_empty()
+        ));
+        let twin = c.metamorphic_inlined_twin.as_ref().expect("twin");
+        assert_eq!(
+            (&*twin.crate_name, &*twin.pure_rust_source, &*twin.entry_fn),
+            ("cat5_inlined", CAT5_INLINED_TWINS_SRC, "outer_inlined")
+        );
+        assert_eq!((c.fuel, c.spine_mode), (512, SpineCompareMode::ObsErasedCallsOnly));
+    }
+}
