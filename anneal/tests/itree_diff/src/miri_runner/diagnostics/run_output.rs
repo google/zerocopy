@@ -144,3 +144,82 @@ pub fn parse_miri_run_output_authenticated(
         ),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth_ub_stderr() -> String {
+        let ub = concat!(
+            r#"{"$message_type":"diagnostic","level":"error","#,
+            r#""message":"Undefined Behavior: test","#,
+            r#""spans":[{"file_name":"tok123"}],"children":["#,
+            r#"{"level":"help","message":"this indicates a bug: "#,
+            r#"performed an invalid operation, and "#,
+            r#"caused Undefined Behavior","spans":[]}]}"#,
+        );
+        let sum = concat!(
+            r#"{"$message_type":"diagnostic","level":"error","#,
+            r#""message":"aborting due to 1 previous error"}"#,
+        );
+        format!("{ub}\n{sum}\n")
+    }
+
+    #[test]
+    fn ub_rejects_fatal_signal_and_requires_pre_entry_when_expected() {
+        let stderr = auth_ub_stderr();
+        let slot = r#"{"boundary_slots":[[1]]}"#;
+        let pre = format!("{PRE_ENTRY_JSON_PREFIX}{slot}");
+        let parse = |exit_code, signal, stdout, expected| {
+            parse_miri_run_output_authenticated(
+                "miri",
+                exit_code,
+                signal,
+                stdout,
+                &stderr,
+                1,
+                expected,
+                Some("tok123"),
+            )
+        };
+
+        // Fatal signal with authenticated UB stderr must remain a tool error.
+        let sig_res = parse(Some(1), Some(11), &pre, Some(1));
+        assert!(sig_res.tool_error.is_some(), "{sig_res:?}");
+        assert!(!matches!(sig_res.outcome, TerminalOutcome::FaultUb { .. }));
+        assert!(parse(None, Some(11), &pre, Some(1)).tool_error.is_some());
+
+        // Expected entry slots missing `PRE_ENTRY` line must fail closed.
+        let miss = parse(Some(1), None, "", Some(1));
+        let err = miss.tool_error.expect("missing PRE_ENTRY must error");
+        assert!(err.contains(PRE_ENTRY_JSON_PREFIX), "{err}");
+
+        // Omitting `expected_entry_slots` allows UB without `PRE_ENTRY`.
+        let unexp = parse(Some(1), None, "", None);
+        assert!(unexp.tool_error.is_none(), "{unexp:?}");
+        assert!(matches!(unexp.outcome, TerminalOutcome::FaultUb { .. }));
+        assert_eq!(unexp.entry_mem_digest, None);
+
+        // Present 1-slot `PRE_ENTRY` yields `FaultUb` with entry digest.
+        let pwe = parse_miri_run_output_with_expected_args;
+        let ok = pwe("miri", Some(1), None, &pre, &stderr, 1, Some(1));
+        assert!(ok.tool_error.is_none(), "{ok:?}");
+        assert!(matches!(ok.outcome, TerminalOutcome::FaultUb { .. }));
+        assert!(ok.entry_mem_digest.is_some());
+    }
+
+    #[test]
+    fn sigabrt_parses_pre_abort_without_json_diag() {
+        let abort_payload = concat!(
+            r#"{"outcome_kind":"aborted","boundary_slots":[[48]],"#,
+            r#""caller_locals_preserved":true,"#,
+            r#""untouched_alloc_bytes_preserved":true,"#,
+            r#""padding_mask_respected":true,"violations":[],"#,
+            r#""events":[]}"#,
+        );
+        let stdout = format!("{PRE_ABORT_JSON_PREFIX}{abort_payload}\n");
+        let res = parse_miri_run_output("miri", None, Some(6), &stdout, "", 1);
+        assert!(res.tool_error.is_none(), "{res:?}");
+        assert!(matches!(res.outcome, TerminalOutcome::Aborted { .. }));
+    }
+}
