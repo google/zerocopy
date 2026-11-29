@@ -37,6 +37,11 @@ use anneal_mir_eval::{
     UnwindAction, Val, WitnessClass, eval_body_with_caller_mem, probe_body,
 };
 
+#[path = "witness_replay/anti_bypass_gate.rs"]
+mod anti_bypass_gate;
+#[path = "witness_replay/toolchain_detection.rs"]
+mod toolchain_detection;
+
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
 const U32_TY: Ty = Ty::Int(IntTy { width: IntWidth::I32, signed: false });
 const USIZE_TY: Ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
@@ -357,215 +362,19 @@ fn run_miri_snippet(
     Ok((output.status.code(), stderr))
 }
 
-fn synthetic_ce(witness_class: Option<WitnessClass>, witness_note: Option<&str>) -> Counterexample {
-    Counterexample {
-        args: Vec::new(),
-        caller_mem: CallerMemory::default(),
-        witness_class,
-        witness_note: witness_note.map(str::to_owned),
-        fault_location: None,
-        trace: StepTrace {
-            body_id: 0,
-            identity: "test::synthetic".into(),
-            steps_executed: 1,
-            fuel_limit: 16,
-            outcome: Outcome::Fault(FaultDetail::undefined("synthetic")),
-            events: Vec::new(),
-            final_state: None,
-        },
-    }
-}
-
 #[test]
 fn anti_bypass_gate_never_promotes_model_only_or_unclassified_witnesses() {
-    // Unclassified `FaultDetail::undefined(...)` fails closed to
-    // `ModelOnlyUnreplayed` (never silently classified as `ReplayableMiriUb`).
-    let unclassified_fault = FaultDetail::undefined("legacy unclassified UB");
-    assert_eq!(unclassified_fault.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
-    assert!(unclassified_fault.model_only_note().is_some());
-
-    // Non-UB faults (`Unsupported`) carry no UB witness class.
-    assert_eq!(FaultDetail::unsupported("unsupported op").witness_class(), None);
-
-    // Every `ModelOnlyUnreplayed` `UbClass` carries a non-empty explanation.
-    let model_only_classes = [
-        UbClass::ZeroOffsetDeadOrOobPtr,
-        UbClass::ZstNullRawPtrDeref,
-        UbClass::ZstProvenanceDeadOrOob,
-        UbClass::ZstMutRefImmutableAlloc,
-        UbClass::RefPointeeUninitOrInvalid,
-        UbClass::MoveDeinitLocalRead,
-        UbClass::CheckPtrAssertOnly,
-        UbClass::ZstStackRefEscape,
-        UbClass::SymbolicAllocAlignment,
-        UbClass::ConservativeOverlappingAssignCopy,
-        UbClass::ZstOptionNonePayloadRead,
-        UbClass::DivergingCallReturned,
-        UbClass::EntryInvalidRefArg,
-        UbClass::SyntheticInvalidConstOrSwitch,
-    ];
-    for cls in model_only_classes {
-        assert_eq!(cls.witness_class(), WitnessClass::ModelOnlyUnreplayed, "{cls:?}");
-        assert!(
-            cls.model_only_note().is_some_and(|n| !n.is_empty()),
-            "missing model-only note for {cls:?}"
-        );
-    }
-
-    // `gate_witness_replay` MUST return `ModelOnlyUnreplayed` without invoking
-    // the Miri runner when the witness is `ModelOnlyUnreplayed` or `None`.
-    let model_ce = synthetic_ce(
-        Some(WitnessClass::ModelOnlyUnreplayed),
-        Some("conservative zero-offset check"),
-    );
-    assert_eq!(
-        gate_witness_replay(&model_ce, || panic!("runner must not execute for model-only class")),
-        ReplayVerdict::ModelOnlyUnreplayed { note: "conservative zero-offset check".into() }
-    );
-
-    let none_ce = synthetic_ce(None, None);
-    assert!(matches!(
-        gate_witness_replay(&none_ce, || panic!("runner must not execute for unclassified class")),
-        ReplayVerdict::ModelOnlyUnreplayed { .. }
-    ));
+    anti_bypass_gate::anti_bypass_gate_never_promotes_model_only_or_unclassified_witnesses();
 }
 
 #[test]
 fn anti_bypass_gate_rejects_compile_errors_panics_and_zero_exit() {
-    let replayable_ce = synthetic_ce(Some(WitnessClass::ReplayableMiriUb), None);
-
-    // 1. Exit 0 MUST fail the gate (`ReplayFailed`), never confirm UB.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((Some(0), String::new()))),
-        ReplayVerdict::ReplayFailed { .. }
-    ));
-
-    // 2. Compile error (`error[E0425]` or syntax `could not compile`) MUST fail
-    //    the gate.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((
-            Some(101),
-            "error[E0425]: cannot find value `bogus`\nerror: could not compile `replay`".into(),
-        ))),
-        ReplayVerdict::ReplayFailed { .. }
-    ));
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((
-            Some(101),
-            "error: expected item, found `}`\nerror: could not compile `replay`".into(),
-        ))),
-        ReplayVerdict::ReplayFailed { .. }
-    ));
-
-    // 3. Ordinary panic MUST fail the gate.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((
-            Some(101),
-            "thread 'main' panicked at src/main.rs:2:5:\nindex out of bounds".into(),
-        ))),
-        ReplayVerdict::ReplayFailed { .. }
-    ));
-
-    // 4. Unrecognized non-zero exit MUST fail the gate.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((Some(1), "unexpected crash".into()))),
-        ReplayVerdict::ReplayFailed { .. }
-    ));
-
-    // 5. Genuine Miri language UB diagnostic confirms UB.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((
-            Some(1),
-            "error: Undefined Behavior: dereferencing pointer failed: null pointer".into(),
-        ))),
-        ReplayVerdict::ConfirmedMiriUb { .. }
-    ));
-
-    // 6. Genuine Miri library UB precondition diagnostic confirms UB.
-    assert!(matches!(
-        gate_witness_replay(&replayable_ce, || Ok((
-            Some(1),
-            "fatal runtime error: unsafe precondition(s) violated: slice::get_unchecked\n\
-             This indicates a bug in the program. This Undefined Behavior check is optional."
-                .into(),
-        ))),
-        ReplayVerdict::ConfirmedMiriUb { .. }
-    ));
+    anti_bypass_gate::anti_bypass_gate_rejects_compile_errors_panics_and_zero_exit();
 }
 
 #[test]
 fn miri_toolchain_detection_skips_uninstalled_toolchains_without_probing() {
-    let host = Some("x86_64-unknown-linux-gnu");
-
-    // 1. Stable-only environment (`rustup toolchain list` has no nightlies):
-    //    auto-detection returns `Ok(None)` without ever probing `cargo +<tc>`.
-    let stable_only = parse_installed_toolchains(
-        "1.100.0-x86_64-unknown-linux-gnu (active, default)\n\
-         1.56.0-x86_64-unknown-linux-gnu\n",
-    );
-    assert_eq!(
-        detect_miri_toolchain_in(None, Some(&stable_only), host, |tc| {
-            panic!("must not probe uninstalled toolchain '{tc}'")
-        }),
-        Ok(None)
-    );
-
-    // 2. Empty / `no installed toolchains` and missing `rustup`: auto returns
-    //    `Ok(None)` without probing; explicit override fails closed.
-    assert!(parse_installed_toolchains("no installed toolchains\n").is_empty());
-    assert_eq!(
-        detect_miri_toolchain_in(None, None, host, |tc| {
-            panic!("must not probe when rustup is absent: '{tc}'")
-        }),
-        Ok(None)
-    );
-    assert!(
-        detect_miri_toolchain_in(Some("nightly-2026-05-31"), None, host, |tc| {
-            panic!("must not probe when rustup is absent: '{tc}'")
-        })
-        .is_err()
-    );
-
-    // 3. Dated nightly only (`nightly-2026-05-31-x86_64-unknown-linux-gnu`)
-    //    must NOT falsely match unpinned `nightly` or another host triple.
-    let dated_only = parse_installed_toolchains(
-        "nightly-2026-05-31-x86_64-unknown-linux-gnu\n\
-         nightly-2026-09-30-aarch64-apple-darwin\n",
-    );
-    assert!(is_toolchain_installed(&dated_only, "nightly-2026-05-31", host));
-    assert!(is_toolchain_installed(
-        &dated_only,
-        "nightly-2026-05-31-x86_64-unknown-linux-gnu",
-        host
-    ));
-    assert!(!is_toolchain_installed(&dated_only, "nightly", host));
-    assert!(!is_toolchain_installed(&dated_only, "nightly-2026-09-30", host));
-    // Fallback without host triple still rejects dated nightly for `nightly`.
-    assert!(!is_toolchain_installed(&dated_only, "nightly", None));
-
-    // 4. Only installed candidates are probed; explicit uninstalled override
-    //    fails closed without invoking `probe_miri` or falling back.
-    let default_nightly = parse_installed_toolchains(
-        "stable-x86_64-unknown-linux-gnu\n\
-         nightly-x86_64-unknown-linux-gnu (active, default)\n",
-    );
-    let mut probed = Vec::new();
-    let found = detect_miri_toolchain_in(None, Some(&default_nightly), host, |tc| {
-        probed.push(tc.to_owned());
-        true
-    });
-    assert_eq!(found, Ok(Some("nightly".to_owned())));
-    assert_eq!(probed, vec!["nightly".to_owned()]);
-
-    assert!(
-        detect_miri_toolchain_in(
-            Some("nonexistent-miri-toolchain-0000"),
-            Some(&default_nightly),
-            host,
-            |tc| panic!("must not probe uninstalled explicit override '{tc}'"),
-        )
-        .is_err()
-    );
+    toolchain_detection::miri_toolchain_detection_skips_uninstalled_toolchains_without_probing();
 }
 
 #[test]
