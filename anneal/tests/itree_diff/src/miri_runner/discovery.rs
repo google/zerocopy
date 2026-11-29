@@ -10,17 +10,12 @@
 //! the active toolchain, and `rustup`, rejecting toolchain skew.
 
 mod cargo_lookup;
+mod explicit_overrides;
 mod sysroot_probes;
 
+use self::cargo_lookup::resolve_cargo_for_sysroot_with_env_and_suffix;
 pub(super) use self::sysroot_probes::run_version_cmd;
 pub use self::sysroot_probes::{query_miri_sysroot, query_miri_sysroot_with_timeout};
-use self::{
-    cargo_lookup::{
-        pin_toolchain_miri_if_rustup_proxy_with_suffix,
-        resolve_cargo_for_sysroot_with_env_and_suffix, resolve_miri_override_with_path_and_suffix,
-    },
-    sysroot_probes::query_rustup_sysroot,
-};
 use super::*;
 
 /// Resolve `(label, rust_sysroot, miri_bin, cargo_bin)` from process
@@ -80,147 +75,15 @@ pub fn resolve_miri_coordinates_with_env_and_suffix(
         ));
     }
 
-    // 1. Explicit `ANNEAL_ITREE_MIRI_BIN` override.
-    let path_var = get_env("PATH");
-    if let Some(raw_bin) = raw_bin {
-        let miri_exec =
-            resolve_miri_override_with_path_and_suffix(&raw_bin, path_var.as_deref(), exe_suffix)
-                .map_err(|e| {
-                MiriProbeError::InvalidConfig(format!("canonicalize ANNEAL_ITREE_MIRI_BIN: {e}"))
-            })?;
-        let miri_sr = query_miri_sysroot(&miri_exec).map_err(MiriProbeError::InvalidConfig)?;
-        if let Some(exp_sr) = &canon_active
-            && !sysroots_equivalent_with_suffix(exp_sr, &miri_sr, exe_suffix)
-                .map_err(MiriProbeError::InvalidConfig)?
-        {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "Miri toolchain version skew: explicit ANNEAL_ITREE_MIRI_BIN ({}) resolves compiler sysroot {}, which differs from active sysroot {}",
-                miri_exec.display(),
-                miri_sr.display(),
-                exp_sr.display()
-            )));
-        }
-        let miri_bin =
-            pin_toolchain_miri_if_rustup_proxy_with_suffix(miri_exec, &miri_sr, exe_suffix)
-                .map_err(MiriProbeError::InvalidConfig)?;
-        let cargo_bin =
-            resolve_cargo_for_sysroot_with_env_and_suffix(&miri_sr, &get_env, exe_suffix)
-                .map_err(MiriProbeError::InvalidConfig)?;
-        return Ok(("explicit-miri-bin".to_string(), miri_sr, miri_bin, cargo_bin));
-    }
-
-    // 2. Explicit `ANNEAL_ITREE_MIRI_TOOLCHAIN` override via `rustup`.
-    if let Some(tc) = raw_tc {
-        let raw_sr = query_rustup_sysroot(&tc).map_err(MiriProbeError::InvalidConfig)?;
-        let tc_sr = fs::canonicalize(&raw_sr).map_err(|e| {
-            MiriProbeError::InvalidConfig(format!(
-                "canonicalize `{tc}` sysroot {}: {e}",
-                raw_sr.display()
-            ))
-        })?;
-        let miri_cand = tc_sr.join("bin").join(&miri_exe);
-        if !miri_cand.is_file() {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "ANNEAL_ITREE_MIRI_TOOLCHAIN `{tc}` lacks `bin/{miri_exe}` at {}",
-                miri_cand.display()
-            )));
-        }
-        let miri_bin = fs::canonicalize(&miri_cand)
-            .map_err(|e| MiriProbeError::InvalidConfig(format!("canonicalize miri: {e}")))?;
-        let miri_sr = query_miri_sysroot(&miri_bin).map_err(MiriProbeError::InvalidConfig)?;
-        if !sysroots_equivalent_with_suffix(&tc_sr, &miri_sr, exe_suffix)
-            .map_err(MiriProbeError::InvalidConfig)?
-        {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "Miri toolchain version skew: ANNEAL_ITREE_MIRI_TOOLCHAIN `{tc}` miri ({}) resolves compiler sysroot {}, which differs from toolchain sysroot {}",
-                miri_bin.display(),
-                miri_sr.display(),
-                tc_sr.display()
-            )));
-        }
-        if let Some(exp_sr) = &canon_active
-            && !sysroots_equivalent_with_suffix(exp_sr, &tc_sr, exe_suffix)
-                .map_err(MiriProbeError::InvalidConfig)?
-        {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "Miri toolchain version skew: explicit ANNEAL_ITREE_MIRI_TOOLCHAIN `{tc}` resolves compiler sysroot {}, which differs from active sysroot {}",
-                tc_sr.display(),
-                exp_sr.display()
-            )));
-        }
-        let cargo_bin = resolve_cargo_for_sysroot_with_env_and_suffix(&tc_sr, &get_env, exe_suffix)
-            .map_err(MiriProbeError::InvalidConfig)?;
-        return Ok((tc, tc_sr, miri_bin, cargo_bin));
-    }
-
-    // 3. Explicit `ANNEAL_ITREE_MIRI_CARGO` override when provided (checked
-    //    before falling back to `active_sysroot` so a skewed explicit
-    //    `ANNEAL_ITREE_MIRI_CARGO` is not masked by `active_sysroot/bin/miri`).
-    if let Some(raw_cargo) = get_env("ANNEAL_ITREE_MIRI_CARGO").filter(|v| !v.is_empty()) {
-        let found_cargo =
-            resolve_explicit_or_path_exe_with_suffix(&raw_cargo, path_var.as_deref(), exe_suffix)
-                .unwrap_or_else(|| PathBuf::from(&raw_cargo));
-        let cargo_bin = canonicalize_preserving_rustup_proxy_with_suffix(
-            &found_cargo,
-            canon_active.as_deref(),
-            "cargo",
-            exe_suffix,
-        )
-        .map_err(|e| {
-            MiriProbeError::InvalidConfig(format!("canonicalize ANNEAL_ITREE_MIRI_CARGO: {e}"))
-        })?;
-        let is_proxy = fs::canonicalize(&cargo_bin)
-            .ok()
-            .and_then(|c| c.file_name().map(is_rustup_executable_name))
-            .unwrap_or(false);
-        let sr = if is_proxy && let Some(exp_sr) = &canon_active {
-            exp_sr.clone()
-        } else {
-            let Some(raw_sr) = cargo_bin.parent().and_then(Path::parent) else {
-                return Err(MiriProbeError::InvalidConfig(format!(
-                    "cannot derive sysroot parent for ANNEAL_ITREE_MIRI_CARGO at {}",
-                    cargo_bin.display()
-                )));
-            };
-            fs::canonicalize(raw_sr).map_err(|e| {
-                MiriProbeError::InvalidConfig(format!(
-                    "canonicalize ANNEAL_ITREE_MIRI_CARGO sysroot {}: {e}",
-                    raw_sr.display()
-                ))
-            })?
-        };
-        let miri_cand = sr.join("bin").join(&miri_exe);
-        if !miri_cand.is_file() {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "ANNEAL_ITREE_MIRI_CARGO at {} has no sibling `bin/{miri_exe}`",
-                cargo_bin.display()
-            )));
-        }
-        let miri_bin = fs::canonicalize(&miri_cand)
-            .map_err(|e| MiriProbeError::InvalidConfig(format!("canonicalize miri: {e}")))?;
-        let miri_sr = query_miri_sysroot(&miri_bin).map_err(MiriProbeError::InvalidConfig)?;
-        if !sysroots_equivalent_with_suffix(&sr, &miri_sr, exe_suffix)
-            .map_err(MiriProbeError::InvalidConfig)?
-        {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "Miri toolchain version skew: ANNEAL_ITREE_MIRI_CARGO sibling miri ({}) resolves compiler sysroot {}, which differs from cargo sysroot {}",
-                miri_bin.display(),
-                miri_sr.display(),
-                sr.display()
-            )));
-        }
-        if let Some(exp_sr) = &canon_active
-            && !sysroots_equivalent_with_suffix(exp_sr, &miri_sr, exe_suffix)
-                .map_err(MiriProbeError::InvalidConfig)?
-        {
-            return Err(MiriProbeError::InvalidConfig(format!(
-                "Miri toolchain version skew: explicit ANNEAL_ITREE_MIRI_CARGO ({}) resolves compiler sysroot {}, which differs from active sysroot {}",
-                cargo_bin.display(),
-                miri_sr.display(),
-                exp_sr.display()
-            )));
-        }
-        return Ok(("explicit-miri-cargo".to_string(), sr, miri_bin, Some(cargo_bin)));
+    if let Some(coords) = explicit_overrides::resolve_explicit_miri_override(
+        raw_bin,
+        raw_tc,
+        canon_active.as_deref(),
+        &miri_exe,
+        &get_env,
+        exe_suffix,
+    )? {
+        return Ok(coords);
     }
 
     // 4. Active sysroot (`ANNEAL_SYSROOT` / `ANNEAL_TEST_INSTALL_ROOT/rust` /
