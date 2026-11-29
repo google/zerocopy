@@ -10,6 +10,20 @@
 
 use super::*;
 
+#[path = "source_lock/predicate_cases.rs"]
+mod predicate_cases;
+#[path = "source_lock/unknown_fields_and_records.rs"]
+mod unknown_fields_and_records;
+
+/// Asserts that `verify_source_lock_bytes` rejects `val` with exit code `1`
+/// and a message containing `needle`.
+fn expect_policy(val: &serde_json::Value, needle: &str) {
+    let err =
+        anneal_audit::verify_source_lock_bytes(&serde_json::to_vec(val).unwrap()).unwrap_err();
+    assert_eq!(err.code, 1, "expected policy error for {needle}, got {err}");
+    assert!(err.message.contains(needle), "expected {needle:?} in: {err}");
+}
+
 /// Verifies that `upstream/source-lock.json` conforms to `SourceLock`'s closed
 /// schema (admitting only the upstream `c92d1d97` `null` `**HASH**` on
 /// `upstream/rustc-source/Cargo.lock`) and rejects unknown top-level or nested
@@ -30,13 +44,6 @@ fn verifies_source_lock_schema_and_rejects_malformed_records() {
     let mut cleaned_lock: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
     cleaned_lock["supporting_files"][11].as_object_mut().unwrap().remove("**HASH**");
     anneal_audit::verify_source_lock_bytes(&serde_json::to_vec(&cleaned_lock).unwrap()).unwrap();
-
-    let expect_policy = |val: &serde_json::Value, needle: &str| {
-        let err =
-            anneal_audit::verify_source_lock_bytes(&serde_json::to_vec(val).unwrap()).unwrap_err();
-        assert_eq!(err.code, 1, "expected policy error for {needle}, got {err}");
-        assert!(err.message.contains(needle), "expected {needle:?} in: {err}");
-    };
 
     // On-disk modification of `upstream/source-lock.json` is rejected by
     // `verify_upstream_pin`.
@@ -85,296 +92,6 @@ fn verifies_source_lock_schema_and_rejects_malformed_records() {
         "unexpected `**HASH**` field in `files` record for upstream/rustc-source/Cargo.lock",
     );
 
-    // Unknown fields at top level and across nested `deny_unknown_fields`
-    // structs must fail closed.
-    let mut top_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    top_extra.as_object_mut().unwrap().insert("unexpected".to_string(), serde_json::json!(true));
-    expect_policy(&top_extra, "unknown field `unexpected`");
-
-    let mut file_rec_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    file_rec_extra["files"][0]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_file_key".to_string(), serde_json::json!(1));
-    expect_policy(&file_rec_extra, "unknown field `extra_file_key`");
-
-    let mut pins_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    pins_extra["pins"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_pins_key".to_string(), serde_json::json!(1));
-    expect_policy(&pins_extra, "unknown field `extra_pins_key`");
-
-    let mut pin_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    pin_extra["pins"]["rustc"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_pin_key".to_string(), serde_json::json!(1));
-    expect_policy(&pin_extra, "unknown field `extra_pin_key`");
-
-    let mut acq_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    acq_extra["acquisition"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_acq_key".to_string(), serde_json::json!(1));
-    expect_policy(&acq_extra, "unknown field `extra_acq_key`");
-
-    let mut sel_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    sel_extra["acquisition"]["rustc_selected_archive_paths"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_sel_key".to_string(), serde_json::json!(1));
-    expect_policy(&sel_extra, "unknown field `extra_sel_key`");
-
-    let mut ext_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    ext_extra["external_dependencies"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_ext_key".to_string(), serde_json::json!(1));
-    expect_policy(&ext_extra, "unknown field `extra_ext_key`");
-
-    let mut cargo_pkg_extra: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    cargo_pkg_extra["external_dependencies"]["cargo_packages"][0]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_pkg_key".to_string(), serde_json::json!(1));
-    expect_policy(&cargo_pkg_extra, "unknown field `extra_pkg_key`");
-
-    let mut rustc_crate_extra: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    rustc_crate_extra["external_dependencies"]["rustc_private_crates"][0]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_crate_key".to_string(), serde_json::json!(1));
-    expect_policy(&rustc_crate_extra, "unknown field `extra_crate_key`");
-
-    let mut res_extra: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    res_extra["external_dependencies"]["resolution_file"]
-        .as_object_mut()
-        .unwrap()
-        .insert("extra_res_key".to_string(), serde_json::json!(1));
-    expect_policy(&res_extra, "unknown field `extra_res_key`");
-
-    // Schema version, acquisition, resolution file, and pin field validations.
-    let mut bad_ver: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_ver["schema_version"] = serde_json::json!(2);
-    expect_policy(&bad_ver, "unsupported upstream/source-lock.json schema_version: 2");
-
-    let mut bad_acq: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_acq["acquisition"]["rustc_selected_archive_paths"]["count"] = serde_json::json!(0);
-    expect_policy(&bad_acq, "invalid `acquisition` metadata");
-
-    let mut bad_res: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_res["external_dependencies"]["resolution_file"]["sha256"] = serde_json::json!("bad");
-    expect_policy(&bad_res, "invalid `resolution_file` record");
-
-    let mut bad_pin: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_pin["pins"]["rustc"]["commit"] = serde_json::json!("short");
-    expect_policy(&bad_pin, "invalid `rustc` pin record");
-
-    // Malformed `files` and `supporting_files` records, non-canonical paths,
-    // padded components, and intra/cross-section duplicate paths.
-    let mut empty_files: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    empty_files["files"] = serde_json::json!([]);
-    expect_policy(&empty_files, "upstream/source-lock.json `files` must not be empty");
-
-    let mut bad_file_blob: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_file_blob["files"][0]["git_blob"] = serde_json::json!("bad-blob");
-    expect_policy(&bad_file_blob, "invalid `files` git_blob");
-
-    let mut bad_blob: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_blob["supporting_files"][0]["git_blob"] = serde_json::json!("not-a-40-hex-oid");
-    expect_policy(&bad_blob, "invalid `supporting_files` git_blob");
-
-    let mut bad_sha: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_sha["supporting_files"][0]["sha256"] = serde_json::json!("deadbeef");
-    expect_policy(&bad_sha, "invalid `supporting_files` sha256");
-
-    for bad_component in ["   ", " aes", "aes "] {
-        let mut bad_comp: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-        bad_comp["supporting_files"][0]["component"] = serde_json::json!(bad_component);
-        expect_policy(&bad_comp, "invalid `supporting_files` component name");
-    }
-
-    for non_canon in
-        ["../escape", "upstream//a", "upstream/./a", "upstream/a/", "/abs/path", "upstream\\a"]
-    {
-        let mut dirty_path: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-        dirty_path["supporting_files"][0]["path"] = serde_json::json!(non_canon);
-        expect_policy(&dirty_path, "invalid `supporting_files` path");
-    }
-
-    let mut dup_path: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    let dup_entry = dup_path["supporting_files"][0].clone();
-    dup_path["supporting_files"].as_array_mut().unwrap().push(dup_entry);
-    expect_policy(&dup_path, "duplicate `supporting_files` path");
-
-    let mut cross_dup: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    let file_entry = cross_dup["files"][0].clone();
-    cross_dup["supporting_files"].as_array_mut().unwrap().push(file_entry);
-    expect_policy(&cross_dup, "duplicate `supporting_files` path");
-
-    // Unknown component, unpaired manifest fields, non-canonical
-    // `extracted_root`, malformed `pin_markers`, and blank metadata.
-    let mut bad_component: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_component["files"][0]["component"] = serde_json::json!("unknown_dep");
-    expect_policy(&bad_component, "invalid `files` component name");
-
-    let mut unpaired_manifest: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    unpaired_manifest["pins"]["rustc"]
-        .as_object_mut()
-        .unwrap()
-        .remove("extracted_paths_manifest_sha256");
-    expect_policy(&unpaired_manifest, "invalid `rustc` pin record");
-
-    let mut bad_extracted_root: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_extracted_root["pins"]["aes"]["extracted_root"] = serde_json::json!("../aes");
-    expect_policy(&bad_extracted_root, "invalid `aes` pin record");
-
-    let mut bad_marker: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_marker["acquisition"]["pin_markers"]["miri"] = serde_json::json!("/abs/miri.commit");
-    expect_policy(&bad_marker, "invalid `acquisition` metadata");
-
-    let mut empty_notes: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    empty_notes["scope_notes"] = serde_json::json!([]);
-    expect_policy(&empty_notes, "invalid coverage or feature metadata");
-
-    let mut empty_cargo_pkgs: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    empty_cargo_pkgs["external_dependencies"]["cargo_packages"] = serde_json::json!([]);
-    expect_policy(&empty_cargo_pkgs, "invalid `external_dependencies` metadata");
-
-    let mut blank_cargo_name: serde_json::Value =
-        serde_json::from_slice(&source_lock_bytes).unwrap();
-    blank_cargo_name["external_dependencies"]["cargo_packages"][0]["name"] =
-        serde_json::json!(" ");
-    expect_policy(&blank_cargo_name, "invalid `external_dependencies` metadata");
-
-    let mut bad_rustc_sha: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_rustc_sha["external_dependencies"]["rustc_private_crates"][0]["checksum"] =
-        serde_json::json!("not-a-sha256");
-    expect_policy(&bad_rustc_sha, "invalid `external_dependencies` metadata");
-
-    let mut bad_cov_root: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    bad_cov_root["external_dependencies"]["rustc_private_crates"][0]["coverage_roots"] =
-        serde_json::json!(["../escape"]);
-    expect_policy(&bad_cov_root, "invalid `external_dependencies` metadata");
-
-    let mut blank_native: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-    blank_native["external_dependencies"]["toolchain_and_native"] = serde_json::json!([""]);
-    expect_policy(&blank_native, "invalid `external_dependencies` metadata");
-
-    // Each case violates exactly one admission predicate of an otherwise valid
-    // lock, so deleting that predicate lets the case pass validation or fail
-    // with a different message.
-    const ACQ: &str = "invalid `acquisition` metadata";
-    const EXT: &str = "invalid `external_dependencies` metadata";
-    const COV: &str = "invalid coverage or feature metadata";
-    const FILE_COMPONENT: &str = "invalid `files` component name";
-    type Mutation = fn(&mut serde_json::Value);
-    let cases: &[(&str, Mutation)] = &[
-        (ACQ, |v| v["acquisition"]["note"] = serde_json::json!(" ")),
-        (ACQ, |v| v["acquisition"]["note"] = serde_json::json!("note ")),
-        (ACQ, |v| {
-            v["acquisition"]["pin_markers"]["extra"] =
-                serde_json::json!("upstream/.pins/extra.commit");
-        }),
-        (ACQ, |v| {
-            let markers = v["acquisition"]["pin_markers"].as_object_mut().unwrap();
-            let aes = markers.remove("aes").unwrap();
-            markers.insert("aes2".to_owned(), aes);
-        }),
-        ("invalid `resolution_file` record", |v| {
-            v["external_dependencies"]["resolution_file"]["note"] = serde_json::json!("");
-        }),
-        ("invalid `rustc_upstream_resolution_file` record", |v| {
-            v["external_dependencies"]["rustc_upstream_resolution_file"]["note"] =
-                serde_json::json!(" padded");
-        }),
-        (EXT, |v| v["external_dependencies"]["cargo_packages"][0]["scope"] = serde_json::json!("")),
-        (EXT, |v| {
-            v["external_dependencies"]["cargo_packages"][0]["version"] = serde_json::json!(" ");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["cargo_packages"][1]["requirement"] = serde_json::json!("");
-        }),
-        (EXT, |v| {
-            let pkg = &mut v["external_dependencies"]["cargo_packages"][20];
-            assert!(pkg.get("path").is_some(), "fixture package 20 must set `path`");
-            pkg["path"] = serde_json::json!(" ");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["cargo_packages"][0]["features"] =
-                serde_json::json!(["hazmat", " "]);
-        }),
-        (EXT, |v| v["external_dependencies"]["rustc_private_crates"] = serde_json::json!([])),
-        (EXT, |v| {
-            v["external_dependencies"]["rustc_private_crates"][0]["name"] = serde_json::json!("");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["rustc_private_crates"][0]["status"] =
-                serde_json::json!(" ");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["rustc_private_crates"][0]["evidence"] =
-                serde_json::json!("");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["rustc_private_crates"][1]["version"] =
-                serde_json::json!(" ");
-        }),
-        (EXT, |v| {
-            v["external_dependencies"]["rustc_private_crates"][1]["git_commit"] =
-                serde_json::json!("short");
-        }),
-        (EXT, |v| v["external_dependencies"]["toolchain_and_native"] = serde_json::json!([])),
-        (COV, |v| v["coverage_roots"] = serde_json::json!([])),
-        (COV, |v| v["coverage_roots"][0] = serde_json::json!("upstream//escape")),
-        (COV, |v| v["coverage_expected_rust_modules"] = serde_json::json!({})),
-        (COV, |v| v["coverage_expected_rust_modules"]["upstream/./src"] = serde_json::json!(1)),
-        (COV, |v| {
-            let modules = v["coverage_expected_rust_modules"].as_object_mut().unwrap();
-            *modules.values_mut().next().unwrap() = serde_json::json!(0);
-        }),
-        (COV, |v| v["features"] = serde_json::json!({})),
-        (COV, |v| v["features"][" "] = serde_json::json!(["stack-cache"])),
-        (COV, |v| v["features"]["default"] = serde_json::json!(["stack-cache", ""])),
-        (COV, |v| v["scope_notes"] = serde_json::json!([" "])),
-        ("invalid `rustc` pin record", |v| {
-            v["pins"]["rustc"]["extracted_paths_manifest"] = serde_json::json!("../paths.txt");
-        }),
-        ("invalid `rustc` pin record", |v| {
-            v["pins"]["rustc"].as_object_mut().unwrap().remove("extracted_paths_manifest");
-        }),
-        ("invalid `aes` pin record", |v| {
-            v["pins"]["aes"]["checksum_source"] = serde_json::json!(" ");
-        }),
-        ("invalid `aes` pin record", |v| {
-            v["pins"]["aes"]["package_version"] = serde_json::json!("");
-        }),
-        ("invalid `miri` pin record", |v| {
-            v["pins"]["miri"]["commit_date_utc"] = serde_json::json!("");
-        }),
-        ("invalid `miri` pin record", |v| v["pins"]["miri"]["commit_url"] = serde_json::json!(" ")),
-        ("invalid `miri` pin record", |v| v["pins"]["miri"]["pinned_via"] = serde_json::json!("")),
-        ("invalid `miri` pin record", |v| {
-            v["pins"]["miri"]["archive_url"] = serde_json::json!(" padded");
-        }),
-        ("invalid `miri` pin record", |v| {
-            v["pins"]["miri"]["repository"] = serde_json::json!("padded ");
-        }),
-        ("invalid `rustc_apfloat` pin record", |v| {
-            v["pins"]["rustc_apfloat"]["registry"] = serde_json::json!(" ");
-        }),
-        (FILE_COMPONENT, |v| v["files"][0]["component"] = serde_json::json!("rustc_")),
-        (FILE_COMPONENT, |v| v["files"][0]["component"] = serde_json::json!("rustc_Abi")),
-    ];
-    for (needle, mutate) in cases {
-        let mut lock: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
-        mutate(&mut lock);
-        expect_policy(&lock, needle);
-    }
+    unknown_fields_and_records::check_unknown_fields_and_records(&source_lock_bytes);
+    predicate_cases::check_single_predicate_mutations(&source_lock_bytes);
 }
