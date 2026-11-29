@@ -108,3 +108,39 @@ fn is_windows_drive_path(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_slug_rejects_dots_file_drive_paths_and_normalizes_localhost() {
+        for bad in [
+            "https://example.com/./repo",
+            "https://example.com/org/..",
+            "org/.",
+            "org/..",
+            "../org/repo",
+            "./org/repo",
+            r"org\repo",
+            "intranet:org/repo",
+        ] {
+            assert!(try_normalize_repo_slug(bad).is_err(), "{bad}");
+        }
+
+        for file_uri in ["FILE:org/repo", "file:user@example.com/org/repo"] {
+            let err = try_normalize_repo_slug(file_uri).unwrap_err();
+            assert!(err.contains("local file:"), "{file_uri}: {err}");
+        }
+
+        for drive in ["C:/org/repo", "z:/org/repo", "C:user@example.com/org/repo"] {
+            let err = try_normalize_repo_slug(drive).unwrap_err();
+            assert!(err.contains("local filesystem repository paths"), "{drive}: {err}");
+        }
+
+        assert_eq!(try_normalize_repo_slug("localhost:org/repo.bundle").as_deref(), Ok("org/repo"));
+        assert_eq!(try_normalize_repo_slug("localhost/org/repo.git").as_deref(), Ok("org/repo"));
+        assert_eq!(normalize_repo_slug("localhost:org/repo.bundle"), "org/repo");
+        assert_eq!(normalize_repo_slug("intranet:org/repo"), "google/zerocopy");
+    }
+}
