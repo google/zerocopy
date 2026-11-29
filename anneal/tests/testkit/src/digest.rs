@@ -133,4 +133,44 @@ mod tests {
             "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
         );
     }
+
+    #[test]
+    fn block_padding_boundaries_match_reference_digests() {
+        let seq: Vec<u8> = (0u8..=200).collect();
+        let cases: [(&[u8], &str); 9] = [
+            (&[b'a'; 55], "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
+            (&[b'a'; 56], "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"),
+            (&[b'a'; 63], "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"),
+            (&[b'a'; 64], "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
+            (&[b'a'; 65], "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"),
+            (&[b'a'; 119], "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"),
+            (&[b'a'; 120], "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"),
+            (&[b'a'; 128], "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e"),
+            (&seq, "747db6ff08731ff7908224c50f71f51fef1283e65341e2dbcdc664f0f41bf8c5"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sha256_hex(input), expected, "len={}", input.len());
+        }
+    }
+
+    #[test]
+    fn sha256_bytes_matches_hex_and_preserves_zero_padded_bytes() {
+        let two_blocks = sha256_bytes(&[b'a'; 128]);
+        assert_eq!(
+            two_blocks,
+            [
+                0x68, 0x36, 0xcf, 0x13, 0xba, 0xc4, 0x00, 0xe9, 0x10, 0x50, 0x71, 0xcd, 0x6a, 0xf4,
+                0x70, 0x84, 0xdf, 0xac, 0xad, 0x4e, 0x5e, 0x30, 0x2c, 0x94, 0xbf, 0xed, 0x24, 0xe0,
+                0x13, 0xaf, 0xb7, 0x3e,
+            ]
+        );
+        for len in [0usize, 55, 56, 63, 64, 119, 120, 128] {
+            let input = vec![b'a'; len];
+            let raw = sha256_bytes(&input);
+            let hex = sha256_hex(&input);
+            assert_eq!(hex.len(), 64);
+            let formatted: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, formatted, "len={len}");
+        }
+    }
 }
