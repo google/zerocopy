@@ -226,3 +226,65 @@ impl ExpectedUbSpec {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_return_decode_fault_and_callee_compatibility() {
+        let rust_ext = "callee `ext_fn` scheduled ReturnBytes invalid: bad bool";
+        let lean_ext = "invalid scheduled ReturnBytes for  ext_fn ";
+        assert!(is_rust_scheduled_return_decode_fault(rust_ext));
+        for bad in [
+            "callee `` scheduled ReturnBytes invalid: bad",
+            "callee `ext_fn` scheduled ReturnBytes invalid:   ",
+            lean_ext,
+        ] {
+            assert!(!is_rust_scheduled_return_decode_fault(bad), "{bad}");
+        }
+
+        assert!(ub_fault_causes_compatible(rust_ext, lean_ext));
+        assert!(!ub_fault_causes_compatible(
+            rust_ext,
+            "invalid scheduled ReturnBytes for other_fn"
+        ));
+        assert!(ub_fault_causes_compatible(rust_ext, "scheduled ReturnBytes decode failure"));
+        assert!(ub_fault_causes_compatible(rust_ext, "invalid scheduled ReturnBytes for   "));
+    }
+
+    #[test]
+    fn classify_ub_fault_detail_compatibility_and_expected_spec() {
+        for (detail, expected) in [
+            ("Scheduled ReturnBytes Decode", UbFaultClass::ScheduledReturnDecode),
+            ("Entered UNREACHABLE_UNCHECKED", UbFaultClass::UnreachableOrNoUnwind),
+            ("OverFlowing Shift Left", UbFaultClass::UncheckedShiftOverflow),
+            ("Division By Zero", UbFaultClass::UncheckedArithOrDivOverflow),
+            ("Dangling Pointer Dereference", UbFaultClass::PointerOrMemoryAccess),
+            ("Constructing Invalid Value", UbFaultClass::InvalidValueOrUninit),
+            ("Synthetic_UB_Token", UbFaultClass::Unclassified),
+        ] {
+            assert_eq!(classify_ub_fault_detail(detail), expected, "{detail}");
+        }
+
+        assert!(ub_fault_causes_compatible(" custom_ub ", "custom_ub"));
+        assert!(ub_fault_causes_compatible("division by zero", "MIN / -1"));
+        for (lhs, rhs) in [
+            ("", ""),
+            ("   ", "   "),
+            ("custom_a", "custom_b"),
+            ("custom_ub", "division by zero"),
+            ("division by zero", "dangling pointer"),
+        ] {
+            assert!(!ub_fault_causes_compatible(lhs, rhs), "{lhs:?} vs {rhs:?}");
+        }
+
+        let spec =
+            ExpectedUbSpec::new(UbFaultClass::PointerOrMemoryAccess, "dangling", Some("pointer"))
+                .with_lean_refusal_marker("unsupported ptr")
+                .with_mir_eval_marker("mem_ub");
+        assert_eq!(spec.lean_marker.as_deref(), Some("pointer"));
+        assert_eq!(spec.lean_refusal_marker.as_deref(), Some("unsupported ptr"));
+        assert_eq!(spec.mir_eval_marker.as_deref(), Some("mem_ub"));
+    }
+}
