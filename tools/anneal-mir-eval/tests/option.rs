@@ -24,6 +24,11 @@ use anneal_mir_eval::{
     probe_body,
 };
 
+#[path = "option/aggregate_and_unwrap.rs"]
+mod aggregate_and_unwrap;
+#[path = "option/core_and_projections.rs"]
+mod core_and_projections;
+
 const U8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
 const I8_TY: Ty = Ty::Int(IntTy { width: IntWidth::I8, signed: true });
 const USIZE_TY: Ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
@@ -117,76 +122,6 @@ fn checked_prog(op: CoreCallOp, arg_ty: Ty, dst_ty: Ty) -> Program {
     )
 }
 
-#[test]
-fn checked_arithmetic_returns_none_exactly_on_overflow() {
-    let u8_ity = IntTy { width: IntWidth::I8, signed: false };
-    let i8_ity = IntTy { width: IntWidth::I8, signed: true };
-    let usize_ity = IntTy { width: IntWidth::Isize, signed: false };
-    let u8v = |v: u8| Val::u8(v);
-    let i8v = |v: i8| Val::Scalar(ScalarVal::new(IntWidth::I8, true, v as u8 as u128));
-    let usz = |v: u64| Val::usize_val(v);
-    let cases: Vec<(CoreCallOp, Ty, Val, Val, Val)> = vec![
-        (CoreCallOp::NumCheckedAdd(u8_ity), U8_TY, u8v(1), u8v(2), some(u8v(3))),
-        (CoreCallOp::NumCheckedAdd(u8_ity), U8_TY, u8v(255), u8v(0), some(u8v(255))),
-        (CoreCallOp::NumCheckedAdd(u8_ity), U8_TY, u8v(200), u8v(56), NONE),
-        (CoreCallOp::NumCheckedSub(u8_ity), U8_TY, u8v(0), u8v(1), NONE),
-        (CoreCallOp::NumCheckedSub(u8_ity), U8_TY, u8v(7), u8v(7), some(u8v(0))),
-        (CoreCallOp::NumCheckedSub(i8_ity), I8_TY, i8v(-128), i8v(1), NONE),
-        (CoreCallOp::NumCheckedSub(i8_ity), I8_TY, i8v(-127), i8v(1), some(i8v(-128))),
-        (CoreCallOp::NumCheckedAdd(i8_ity), I8_TY, i8v(127), i8v(1), NONE),
-        (CoreCallOp::NumCheckedMul(i8_ity), I8_TY, i8v(-128), i8v(-1), NONE),
-        (CoreCallOp::NumCheckedMul(i8_ity), I8_TY, i8v(-64), i8v(2), some(i8v(-128))),
-        (CoreCallOp::NumCheckedMul(usize_ity), USIZE_TY, usz(1 << 32), usz(1 << 32), NONE),
-        (
-            CoreCallOp::NumCheckedMul(usize_ity),
-            USIZE_TY,
-            usz(u64::MAX / 3),
-            usz(3),
-            some(usz(u64::MAX)),
-        ),
-    ];
-    for (op, ty, a, b, expected) in cases {
-        let prog = checked_prog(op.clone(), ty.clone(), opt(ty));
-        assert_eq!(returned(run(&prog, &[a.clone(), b.clone()])), expected, "{op:?}({a:?}, {b:?})");
-    }
-
-    // Argument signedness and destination type are checked against the op.
-    let mismatched_args = checked_prog(CoreCallOp::NumCheckedAdd(u8_ity), I8_TY, opt(U8_TY));
-    assert_eq!(fault_kind(run(&mismatched_args, &[i8v(1), i8v(1)])), FaultKind::Unsupported);
-    // An overflowing result is `None`, which carries no signedness, so only
-    // the argument check rejects it.
-    assert_eq!(fault_kind(run(&mismatched_args, &[i8v(127), i8v(1)])), FaultKind::Unsupported);
-    let non_option_dst = checked_prog(CoreCallOp::NumCheckedAdd(u8_ity), U8_TY, U8_TY);
-    assert_eq!(fault_kind(run(&non_option_dst, &[u8v(1), u8v(1)])), FaultKind::Unsupported);
-}
-
-/// `fn(x: Option<u8>) -> isize { discriminant(x) }`.
-#[test]
-fn option_discriminant_is_isize_variant_index() {
-    let prog = v2_program(
-        1,
-        vec![ISIZE_TY, opt(U8_TY)],
-        vec![ret_block(vec![assign(
-            0,
-            Rvalue::Discriminant { place: Place { local: 1, projection: Vec::new() } },
-        )])],
-    );
-    let isize_val = |v: u128| Val::Scalar(ScalarVal::new(IntWidth::Isize, true, v));
-    assert_eq!(returned(run(&prog, &[NONE])), isize_val(0));
-    assert_eq!(returned(run(&prog, &[some(Val::u8(9))])), isize_val(1));
-
-    // `discriminantTypesValidV2` requires an `isize` destination.
-    let bad_dst = v2_program(
-        1,
-        vec![USIZE_TY, opt(U8_TY)],
-        vec![ret_block(vec![assign(
-            0,
-            Rvalue::Discriminant { place: Place { local: 1, projection: Vec::new() } },
-        )])],
-    );
-    assert_eq!(fault_kind(run(&bad_dst, &[NONE])), FaultKind::Unsupported);
-}
-
 fn payload_proj(fty: Ty) -> Vec<ProjectionElem> {
     vec![
         ProjectionElem::Downcast { variant_idx: 1 },
@@ -194,172 +129,40 @@ fn payload_proj(fty: Ty) -> Vec<ProjectionElem> {
     ]
 }
 
+#[test]
+fn checked_arithmetic_returns_none_exactly_on_overflow() {
+    core_and_projections::checked_arithmetic_returns_none_exactly_on_overflow();
+}
+
+/// `fn(x: Option<u8>) -> isize { discriminant(x) }`.
+#[test]
+fn option_discriminant_is_isize_variant_index() {
+    core_and_projections::option_discriminant_is_isize_variant_index();
+}
+
 /// `fn(x: Option<T>) -> T { (x as Some).0 }`.
 #[test]
 fn option_payload_projection_reads_some_and_is_ub_on_none() {
-    let read_payload = |elem_ty: Ty, operand: Operand| {
-        v2_program(
-            1,
-            vec![elem_ty.clone(), opt(elem_ty)],
-            vec![ret_block(vec![assign(0, Rvalue::Use { operand, with_retag: false })])],
-        )
-    };
-    let copy_payload =
-        read_payload(U8_TY, Operand::Copy { local: 1, projection: payload_proj(U8_TY) });
-    assert_eq!(returned(run(&copy_payload, &[some(Val::u8(42))])), Val::u8(42));
-    let none_u8 = fault_detail(run(&copy_payload, &[NONE]));
-    assert_eq!(none_u8.kind, FaultKind::Undefined);
-    assert_eq!(none_u8.ub_class, Some(UbClass::InactiveOptionPayloadRead));
-    assert_eq!(none_u8.witness_class(), Some(WitnessClass::ReplayableMiriUb));
-
-    // Zero-sized `Option<()>` payload copy on `None` is a conservative
-    // model-only UB class because Miri accepts reading zero bytes of `()`.
-    let copy_unit_payload =
-        read_payload(Ty::Unit, Operand::Copy { local: 1, projection: payload_proj(Ty::Unit) });
-    assert_eq!(returned(run(&copy_unit_payload, &[some(Val::Unit)])), Val::Unit);
-    let none_unit = fault_detail(run(&copy_unit_payload, &[NONE]));
-    assert_eq!(none_unit.kind, FaultKind::Undefined);
-    assert_eq!(none_unit.ub_class, Some(UbClass::ZstOptionNonePayloadRead));
-    assert_eq!(none_unit.witness_class(), Some(WitnessClass::ModelOnlyUnreplayed));
-
-    // `readPlaceV2` refuses moves through `.downcast`.
-    let move_payload =
-        read_payload(U8_TY, Operand::Move { local: 1, projection: payload_proj(U8_TY) });
-    assert_eq!(fault_kind(run(&move_payload, &[some(Val::u8(42))])), FaultKind::Unsupported);
-
-    // Only variant 1 followed by field 0 of the payload type is a payload path.
-    for proj in [
-        vec![
-            ProjectionElem::Downcast { variant_idx: 0 },
-            ProjectionElem::Field { field_idx: 0, ty: U8_TY },
-        ],
-        payload_proj(I8_TY),
-        vec![ProjectionElem::Downcast { variant_idx: 1 }],
-    ] {
-        let prog = read_payload(U8_TY, Operand::Copy { local: 1, projection: proj.clone() });
-        assert_eq!(
-            fault_kind(run(&prog, &[some(Val::u8(42))])),
-            FaultKind::Unsupported,
-            "{proj:?}"
-        );
-    }
+    core_and_projections::option_payload_projection_reads_some_and_is_ub_on_none();
 }
 
 /// `fn(x: u8) -> Option<u8>` building `None` and `Some(x)`.
 #[test]
 fn aggregate_option_builds_none_and_some() {
-    let build = |variant_idx: u64, payload: Option<Operand>, dst: Ty| {
-        v2_program(
-            1,
-            vec![dst, U8_TY],
-            vec![ret_block(vec![assign(
-                0,
-                Rvalue::AggregateOption {
-                    variant_idx,
-                    inner_ty: U8_TY,
-                    payload: payload.map(Box::new),
-                },
-            )])],
-        )
-    };
-    assert_eq!(returned(run(&build(0, None, opt(U8_TY)), &[Val::u8(5)])), NONE);
-    assert_eq!(
-        returned(run(&build(1, Some(copy(1)), opt(U8_TY)), &[Val::u8(5)])),
-        some(Val::u8(5))
-    );
-    for prog in [
-        build(1, None, opt(U8_TY)),
-        build(0, Some(copy(1)), opt(U8_TY)),
-        build(2, Some(copy(1)), opt(U8_TY)),
-        build(0, None, opt(I8_TY)),
-    ] {
-        assert_eq!(fault_kind(run(&prog, &[Val::u8(5)])), FaultKind::Unsupported);
-    }
+    aggregate_and_unwrap::aggregate_option_builds_none_and_some();
 }
 
 /// `fn(x: Option<u8>) -> u8 { x.unwrap() }`.
 #[test]
 fn option_unwrap_returns_payload_and_fails_closed_on_none() {
-    let prog = v2_program(
-        1,
-        vec![U8_TY, opt(U8_TY)],
-        vec![
-            Block {
-                statements: Vec::new(),
-                terminator: Terminator::CoreCall {
-                    op: CoreCallOp::OptionUnwrap { inner: U8_TY },
-                    args: vec![copy(1)],
-                    dst: Place { local: 0, projection: Vec::new() },
-                    target: Some(1),
-                    unwind: UnwindAction::Continue,
-                },
-                cleanup: false,
-            },
-            ret_block(Vec::new()),
-        ],
-    );
-    assert_eq!(returned(run(&prog, &[some(Val::u8(3))])), Val::u8(3));
-    // `corePanicTrap` is `.unsupported`.
-    assert_eq!(fault_kind(run(&prog, &[NONE])), FaultKind::Unsupported);
+    aggregate_and_unwrap::option_unwrap_returns_payload_and_fails_closed_on_none();
 }
 
 /// Option types outside `isOptionPayloadSupportedV2` (nested options) and the
 /// captured-but-unmodeled core calls fail closed.
 #[test]
 fn unmodeled_option_shapes_fail_closed() {
-    let nested = v2_program(
-        0,
-        vec![opt(opt(U8_TY))],
-        vec![ret_block(vec![assign(
-            0,
-            Rvalue::AggregateOption { variant_idx: 0, inner_ty: opt(U8_TY), payload: None },
-        )])],
-    );
-    assert_eq!(fault_kind(run(&nested, &[])), FaultKind::Unsupported);
-
-    let opt_ref = Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(opt(U8_TY)) };
-    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
-    // `&Option<u8>` is rejected at body-entry validation (`steps_executed` 0)
-    // because `Option<T>` has no memory layout in this evaluator.
-    let bad_local_prog = v2_program(1, vec![Ty::Bool, opt_ref], vec![ret_block(Vec::new())]);
-    let mut mem = caller_mem_with_bytes(2);
-    mem.allocations[0].bytes[0] = AllocByte::Init { byte: 1, prov: None };
-    mem.allocations[0].bytes[1] = AllocByte::Init { byte: 7, prov: None };
-    let ptr = Val::Ptr(PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize });
-    let entry_trace = eval_body_with_caller_mem(&bad_local_prog, 0, &[ptr], mem, 256, &cfg);
-    assert_eq!(entry_trace.steps_executed, 0);
-    assert_eq!(fault_kind(entry_trace.outcome), FaultKind::Unsupported);
-
-    // With supported immediate `Option<u8>` locals, `OptionIsSome`,
-    // `OptionIsNone`, and `OptionTake` reach `exec_core_call_op` and fail
-    // closed at the terminator step.
-    for (op, dst_ty) in [
-        (CoreCallOp::OptionIsSome { inner: U8_TY }, Ty::Bool),
-        (CoreCallOp::OptionIsNone { inner: U8_TY }, Ty::Bool),
-        (CoreCallOp::OptionTake { inner: U8_TY }, opt(U8_TY)),
-    ] {
-        let prog = v2_program(
-            1,
-            vec![dst_ty, opt(U8_TY)],
-            vec![
-                Block {
-                    statements: Vec::new(),
-                    terminator: Terminator::CoreCall {
-                        op: op.clone(),
-                        args: vec![copy(1)],
-                        dst: Place { local: 0, projection: Vec::new() },
-                        target: Some(1),
-                        unwind: UnwindAction::Continue,
-                    },
-                    cleanup: false,
-                },
-                ret_block(Vec::new()),
-            ],
-        );
-        let trace = eval_body_with_config(&prog, 0, &[some(Val::u8(7))], 256, &cfg);
-        assert_eq!(trace.steps_executed, 1, "{op:?}");
-        assert_eq!(fault_kind(trace.outcome), FaultKind::Unsupported, "{op:?}");
-    }
+    aggregate_and_unwrap::unmodeled_option_shapes_fail_closed();
 }
 
 /// Every `CoreCallOp`, `Ty`, `ProjectionElem`, and `Rvalue` shape that
