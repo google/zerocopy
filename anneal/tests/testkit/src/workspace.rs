@@ -725,8 +725,7 @@ mod tests {
                 fs::write(nested.join("Core.olean"), b"olean-bytes").unwrap();
                 let bin = pkg.join("bin");
                 fs::create_dir_all(&bin).unwrap();
-                fs::write(bin.join("tool"), b"exe").unwrap();
-                fs::set_permissions(bin.join("tool"), fs::Permissions::from_mode(0o755)).unwrap();
+                crate::toolchain::write_executable_file(&bin.join("tool"), b"exe").unwrap();
                 Ok(())
             })
             .unwrap();

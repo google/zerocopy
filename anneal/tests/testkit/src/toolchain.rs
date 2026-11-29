@@ -479,6 +479,59 @@ pub fn os_args<'a>(args: &[&'a str]) -> Vec<&'a OsStr> {
     args.iter().map(|s| OsStr::new(*s)).collect()
 }
 
+/// Stage an executable file containing `bytes` without opening `path` writable
+/// in the test runner process.
+///
+/// On Unix, another test thread calling `Command::spawn` or `Command::output`
+/// concurrently with an open `O_WRONLY` descriptor inherits that descriptor
+/// across `fork()`/`execve()`, causing sibling threads to fail intermittently
+/// with `ETXTBSY` (`os error 26`) when executing the staged file. Spawning a
+/// short-lived `/bin/sh -ceu` helper and streaming `bytes` over stdin keeps
+/// `O_WRONLY` strictly inside the helper process after its own `fork()`.
+pub(crate) fn write_executable_file(path: &Path, bytes: &[u8]) -> TestResult {
+    #[cfg(unix)]
+    {
+        use std::{io::Write, process::Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .arg("-ceu")
+            .arg("cat > \"$1\" && chmod 0755 \"$1\"")
+            .arg("sh")
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn executable stager for {}: {e}", path.display()))?;
+
+        let write_res = {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| format!("missing piped stdin staging {}", path.display()))?;
+            stdin.write_all(bytes)
+        };
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("wait for executable stager {}: {e}", path.display()))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return Err(format!(
+                "stage executable {} ({}): {}",
+                path.display(),
+                out.status,
+                stderr.trim()
+            ));
+        }
+        write_res.map_err(|e| format!("write executable payload {}: {e}", path.display()))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,27 +684,23 @@ mod tests {
         rel
     }
 
-    /// Stage an executable Unix script inside a short-lived `/bin/sh -ceu`
-    /// child process so the test runner itself never holds an `O_WRONLY`
-    /// descriptor to the script in its shared file-descriptor table while
-    /// sibling test threads call `Command::output()` (`fork()`/`execve()`
-    /// on Linux), avoiding intermittent `ETXTBSY` failures.
-    #[cfg(unix)]
-    fn write_executable_script(path: &Path, body: &str) {
-        let out = Command::new("/bin/sh")
-            .arg("-ceu")
-            .arg("printf '%s' \"$2\" > \"$1\" && chmod 0755 \"$1\"")
-            .arg("sh")
-            .arg(path)
-            .arg(body)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "stage executable script {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&out.stderr)
-        );
+    #[test]
+    fn write_executable_file_stages_binary_nul_payload_mode_0755_and_fails_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin-with-nul");
+        let payload = b"\x7fELF\x00\x01\x02\x00tail\n";
+        write_executable_file(&bin, payload).unwrap();
+        assert_eq!(fs::read(&bin).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&bin).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755, "expected mode 0755, got {mode:#o}");
+        }
+
+        let missing = dir.path().join("no-such-parent/tool");
+        let err = write_executable_file(&missing, b"#!/bin/sh\n").unwrap_err();
+        assert!(!err.is_empty(), "expected non-empty error for {}", missing.display());
     }
 
     #[test]
@@ -659,7 +708,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("rel-tool-bin");
         #[cfg(unix)]
-        write_executable_script(&bin, "#!/bin/sh\nprintf 'ran-from:%s' \"$CARGO_HOME\"\n");
+        write_executable_file(&bin, b"#!/bin/sh\nprintf 'ran-from:%s' \"$CARGO_HOME\"\n").unwrap();
         #[cfg(not(unix))]
         fs::write(&bin, b"stub").unwrap();
 
@@ -676,7 +725,7 @@ mod tests {
         #[cfg(unix)]
         let cargo_stub = {
             let stub = dir.path().join("fake-cargo");
-            write_executable_script(&stub, "#!/bin/sh\nexec \"cargo-$1\"\n");
+            write_executable_file(&stub, b"#!/bin/sh\nexec \"cargo-$1\"\n").unwrap();
             fs::canonicalize(&stub).unwrap()
         };
         #[cfg(not(unix))]
