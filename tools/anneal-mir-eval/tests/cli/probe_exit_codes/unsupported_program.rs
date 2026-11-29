@@ -1,0 +1,123 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! `probe` exit code `3` for unsupported, empty, and skipped programs.
+
+use super::super::*;
+
+pub(super) fn cli_probe_exits_3_on_unsupported_program_even_with_empty_skipped_uninhabited_or_zero_cases()
+ {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TempDir(
+        std::env::temp_dir().join(format!("anneal-mir-eval-probe-val-{}", std::process::id())),
+    );
+    fs::create_dir_all(&dir.0).unwrap();
+
+    // 1. Empty `bodies` with `pointer_width_bits: 32` must exit 3 (not 0).
+    let empty_32 = dir.0.join("empty_32.json");
+    fs::write(
+        &empty_32,
+        r#"{
+            "scope": { "kind": "crate" },
+            "pointer_width_bits": 32,
+            "mir_profile_version": 1,
+            "bodies": []
+        }"#,
+    )
+    .unwrap();
+    let out1 = Command::new(bin_path())
+        .args(["probe", empty_32.to_str().unwrap(), "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(out1.status.code(), Some(3), "{}", String::from_utf8_lossy(&out1.stderr));
+
+    // 2. All-skipped `unsafe` body with `mir_profile_version: 99` must exit 3.
+    let skipped_v99 = dir.0.join("skipped_v99.json");
+    fs::write(
+        &skipped_v99,
+        r#"{
+            "scope": { "kind": "selected_unit", "roots": ["demo::u"] },
+            "pointer_width_bits": 64,
+            "mir_profile_version": 99,
+            "bodies": [{
+                "arg_count": 0,
+                "is_unsafe": true,
+                "identity": "rust-path-v1::demo::u",
+                "local_tys": [{ "kind": "unit" }],
+                "blocks": [{ "statements": [], "terminator": { "kind": "ret" } }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    let out2 = Command::new(bin_path())
+        .args(["probe", skipped_v99.to_str().unwrap(), "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(out2.status.code(), Some(3), "{}", String::from_utf8_lossy(&out2.stderr));
+
+    // 3. `--cases 0` with `blocks: []` body must exit 3.
+    let bad_blocks = dir.0.join("bad_blocks.json");
+    fs::write(
+        &bad_blocks,
+        r#"{
+            "scope": { "kind": "selected_unit", "roots": ["demo::empty_bb"] },
+            "pointer_width_bits": 64,
+            "mir_profile_version": 1,
+            "bodies": [{
+                "arg_count": 0,
+                "is_unsafe": false,
+                "identity": "rust-path-v1::demo::empty_bb",
+                "local_tys": [{ "kind": "unit" }],
+                "blocks": []
+            }]
+        }"#,
+    )
+    .unwrap();
+    let out3 = Command::new(bin_path())
+        .args(["probe", bad_blocks.to_str().unwrap(), "--all", "--cases", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(out3.status.code(), Some(3), "{}", String::from_utf8_lossy(&out3.stderr));
+
+    // 4. Uninhabited `!` param with `mir_profile_version: 2` under
+    //    `--strict-v1` must exit 3, while auto-dispatch cleanly reports
+    //    uninhabited (`exit 0`).
+    let never_v2 = dir.0.join("never_v2.json");
+    fs::write(
+        &never_v2,
+        r#"{
+            "scope": { "kind": "selected_unit", "roots": ["demo::never"] },
+            "pointer_width_bits": 64,
+            "mir_profile_version": 2,
+            "bodies": [{
+                "arg_count": 1,
+                "is_unsafe": false,
+                "identity": "rust-path-v1::demo::never",
+                "local_tys": [{ "kind": "unit" }, { "kind": "never" }],
+                "blocks": [{ "statements": [], "terminator": { "kind": "ret" } }]
+            }]
+        }"#,
+    )
+    .unwrap();
+    let out4 = Command::new(bin_path())
+        .args(["probe", never_v2.to_str().unwrap(), "--all", "--strict-v1"])
+        .output()
+        .unwrap();
+    assert_eq!(out4.status.code(), Some(3), "{}", String::from_utf8_lossy(&out4.stderr));
+    let out4_auto = Command::new(bin_path())
+        .args(["probe", never_v2.to_str().unwrap(), "--all"])
+        .output()
+        .unwrap();
+    assert!(out4_auto.status.success(), "{}", String::from_utf8_lossy(&out4_auto.stderr));
+    assert!(String::from_utf8_lossy(&out4_auto.stdout).contains("uninhabited=true"));
+}
