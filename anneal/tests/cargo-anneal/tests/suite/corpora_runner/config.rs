@@ -92,3 +92,73 @@ pub(super) fn fixture_concurrency() -> usize {
     fixture_concurrency_from(&args, jobs_env.as_deref(), env_threads.as_deref(), available)
         .unwrap_or_else(|err| panic!("{err}"))
 }
+
+#[test]
+fn keep_sandbox_enabled_from_requires_exact_one() {
+    assert!(keep_sandbox_enabled_from(Some(OsStr::new("1"))));
+    for raw in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
+        assert!(!keep_sandbox_enabled_from(raw.map(OsStr::new)), "raw={raw:?}");
+    }
+}
+
+#[test]
+fn fixture_concurrency_from_parses_cli_and_env_precedence() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads=6"]), None, None, 8), Ok(6));
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads", "5"]), None, None, 8), Ok(5));
+    assert_eq!(
+        fixture_concurrency_from(
+            &args(&["--test-threads=4", "--test-threads", "6"]),
+            None,
+            Some("2"),
+            8,
+        ),
+        Ok(6)
+    );
+    assert_eq!(
+        fixture_concurrency_from(
+            &args(&["--test-threads", "8", "--test-threads=5"]),
+            None,
+            Some("2"),
+            8,
+        ),
+        Ok(5)
+    );
+    assert_eq!(
+        fixture_concurrency_from(
+            &args(&[
+                "--test-threads=0",
+                "--test-threads=abc",
+                "--test-threads",
+                "0",
+                "--test-threads",
+            ]),
+            None,
+            Some("4"),
+            8,
+        ),
+        Ok(4)
+    );
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads=64"]), None, None, 2), Ok(32));
+    assert_eq!(fixture_concurrency_from(&[], None, Some("99"), 2), Ok(32));
+    assert_eq!(fixture_concurrency_from(&[], None, Some("0"), 2), Ok(2));
+    assert_eq!(fixture_concurrency_from(&[], None, Some("bad"), 8), Ok(3));
+}
+
+#[test]
+fn fixture_concurrency_from_validates_jobs_and_combines_limits() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(fixture_concurrency_from(&[], Some("1"), None, 8), Ok(1));
+    assert_eq!(fixture_concurrency_from(&[], Some("32"), None, 2), Ok(32));
+    for bad in ["0", "33", "-1", "", "abc"] {
+        let err = fixture_concurrency_from(&[], Some(bad), None, 2).unwrap_err();
+        assert!(err.contains("ANNEAL_TEST_JOBS must be an integer in 1..=32"), "err={err}");
+    }
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads=10"]), Some("4"), None, 8), Ok(4));
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads=4"]), Some("10"), None, 8), Ok(4));
+    assert_eq!(fixture_concurrency_from(&args(&["--test-threads=7"]), None, None, 2), Ok(7));
+    assert_eq!(fixture_concurrency_from(&[], Some("6"), None, 2), Ok(6));
+    for (avail, exp) in [(0, 1), (1, 1), (2, 2), (3, 3), (16, 3)] {
+        assert_eq!(fixture_concurrency_from(&[], None, None, avail), Ok(exp));
+    }
+}
