@@ -576,37 +576,31 @@ theorem safeTwinV2QueryEquiv_of_execProgV2 {pSafe pCand : Program}
 structure TotalSafeTwinV2BodyEquiv
     (pSafe : Program) (safeId : DefId) (bodySafe : Body)
     (pCand : Program) (candId : DefId) (bodyCand : Body)
-    (adapter : InputAdapter Query Query)
-    (dom : Query → Prop)
+    (adapter : InputAdapter Query Query) (dom : Query → Prop)
     (relOut : TerminalOut → TerminalOut → Prop) : Prop where
-  safeLookup    :
-    Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe
+  safeLookup    : Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe
   safeAdmitted  : BodyStaticAdmittedV2 pSafe bodySafe = true
-  candLookup    :
-    Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand
+  candLookup    : Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand
   candAdmitted  : BodyStaticAdmittedV2 pCand bodyCand = true
   adapterCovers :
     ∀ qSafe : Query, ValidEntryArgsV2 bodySafe qSafe → dom qSafe →
-      adapter.dom qSafe
+      adapter.dom qSafe ∧
+        ∃ qCand : Query,
+          adapter.relIn qSafe qCand ∧ ValidEntryArgsV2 bodyCand qCand
   queryEquiv    :
     ∀ qSafe qCand : Query,
-      ValidEntryArgsV2 bodySafe qSafe →
-      ValidEntryArgsV2 bodyCand qCand →
-      dom qSafe →
-      adapter.relIn qSafe qCand →
+      ValidEntryArgsV2 bodySafe qSafe → ValidEntryArgsV2 bodyCand qCand →
+      dom qSafe → adapter.relIn qSafe qCand →
       SafeTwinV2QueryEquiv
-        (entryProgForBody pSafe safeId)
-        (entryProgForBody pCand candId)
+        (entryProgForBody pSafe safeId) (entryProgForBody pCand candId)
         qSafe qCand relOut
 
 /-- Discharges `Trusted.MirSemantics.BodyVerifiedV2` for `bodyCand` from
 `TotalSafeTwinV2BodyEquiv` whenever every valid candidate query has a coupled
 valid base query in `dom`. -/
 theorem bodyVerifiedV2_of_totalSafeTwinV2BodyEquiv
-    {pSafe : Program} {safeId : DefId} {bodySafe : Body}
-    {pCand : Program} {candId : DefId} {bodyCand : Body}
-    {adapter : InputAdapter Query Query}
-    {dom safetyPre : Query → Prop}
+    {pSafe pCand : Program} {safeId candId : DefId} {bodySafe bodyCand : Body}
+    {adapter : InputAdapter Query Query} {dom safetyPre : Query → Prop}
     {relOut : TerminalOut → TerminalOut → Prop}
     (hTwin : TotalSafeTwinV2BodyEquiv
       pSafe safeId bodySafe pCand candId bodyCand adapter dom relOut)
@@ -766,16 +760,13 @@ reaches a Profile v2 fault (UB or unsupported). -/
 theorem refute_safeTwinV2QueryEquiv_of_faultV2 {pSafe pMut : Program}
     {qSafe qMut : Query} {relOut : TerminalOut → TerminalOut → Prop}
     {k : FaultKind} (hFault : ReachesResultV2 pMut qMut (.fault k)) :
-    ¬ SafeTwinV2QueryEquiv pSafe pMut qSafe qMut relOut := by
-  intro hEq
-  exact hEq.wfCand.2 k hFault
+    ¬ SafeTwinV2QueryEquiv pSafe pMut qSafe qMut relOut :=
+  fun hEq => hEq.wfCand.2 k hFault
 
-/-- Concrete Pole-B refutation of `TotalSafeTwinV2BodyEquiv` witnessing that a
-mutant body `bodyMut` is killed by the equivalence contract on
-`(qSafe, qMut)`. -/
+/-- Concrete Pole-B refutation of `TotalSafeTwinV2BodyEquiv` on `(qSafe, qMut)`
+when mutant `bodyMut` produces an outcome violating `relOut`. -/
 theorem refute_totalSafeTwinV2BodyEquiv_of_execV2
-    {pSafe : Program} {safeId : DefId} {bodySafe : Body}
-    {pMut : Program} {mutId : DefId} {bodyMut : Body}
+    {pSafe pMut : Program} {safeId mutId : DefId} {bodySafe bodyMut : Body}
     {adapter : InputAdapter Query Query} {dom : Query → Prop}
     {relOut : TerminalOut → TerminalOut → Prop}
     {qSafe qMut : Query} {fuelSafe fuelMut : Nat}
@@ -789,16 +780,14 @@ theorem refute_totalSafeTwinV2BodyEquiv_of_execV2
       (fun o => o = outMut))
     (hDisagree : ¬ relOut outSafe outMut) :
     ¬ TotalSafeTwinV2BodyEquiv
-        pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut := by
-  intro hTwin
-  exact refute_safeTwinV2QueryEquiv_of_execV2 hSafe hMut hDisagree
+        pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut :=
+  fun hTwin => refute_safeTwinV2QueryEquiv_of_execV2 hSafe hMut hDisagree
     (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hRelIn)
 
-/-- Concrete Pole-B refutation of `TotalSafeTwinV2BodyEquiv` witnessing that a
-mutant body `bodyMut` reaches a Profile v2 fault on `(qSafe, qMut)`. -/
+/-- Concrete Pole-B refutation of `TotalSafeTwinV2BodyEquiv` on `(qSafe, qMut)`
+when mutant `bodyMut` reaches a Profile v2 fault. -/
 theorem refute_totalSafeTwinV2BodyEquiv_of_faultV2
-    {pSafe : Program} {safeId : DefId} {bodySafe : Body}
-    {pMut : Program} {mutId : DefId} {bodyMut : Body}
+    {pSafe pMut : Program} {safeId mutId : DefId} {bodySafe bodyMut : Body}
     {adapter : InputAdapter Query Query} {dom : Query → Prop}
     {relOut : TerminalOut → TerminalOut → Prop}
     {qSafe qMut : Query} {k : FaultKind}
@@ -807,10 +796,29 @@ theorem refute_totalSafeTwinV2BodyEquiv_of_faultV2
     (hDom : dom qSafe) (hRelIn : adapter.relIn qSafe qMut)
     (hFault : ReachesResultV2 (entryProgForBody pMut mutId) qMut (.fault k)) :
     ¬ TotalSafeTwinV2BodyEquiv
-        pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut := by
-  intro hTwin
-  exact refute_safeTwinV2QueryEquiv_of_faultV2 hFault
+        pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut :=
+  fun hTwin => refute_safeTwinV2QueryEquiv_of_faultV2 hFault
     (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hRelIn)
+
+/-- Refutes `TotalSafeTwinV2BodyEquiv` when a valid `dom` query `qSafe` is
+outside `adapter.dom` or has no `ValidEntryArgsV2 bodyCand` image under
+`adapter.relIn`. -/
+theorem refute_totalSafeTwinV2BodyEquiv_of_uncovered_base
+    {pSafe pCand : Program} {safeId candId : DefId} {bodySafe bodyCand : Body}
+    {adapter : InputAdapter Query Query} {dom : Query → Prop}
+    {relOut : TerminalOut → TerminalOut → Prop} {qSafe : Query}
+    (hValidS : ValidEntryArgsV2 bodySafe qSafe) (hDom : dom qSafe)
+    (hNoCand : ¬ adapter.dom qSafe ∨
+      ∀ qCand, adapter.relIn qSafe qCand → ¬ ValidEntryArgsV2 bodyCand qCand) :
+    ¬ TotalSafeTwinV2BodyEquiv
+        pSafe safeId bodySafe pCand candId bodyCand adapter dom relOut := by
+  intro hTwin
+  have hCov := hTwin.adapterCovers qSafe hValidS hDom
+  cases hNoCand with
+  | inl hNotDom => exact hNotDom hCov.1
+  | inr hNoValid =>
+    cases hCov.2 with
+    | intro qCand hC => exact hNoValid qCand hC.1 hC.2
 
 end Anneal.SafeTwin
 
