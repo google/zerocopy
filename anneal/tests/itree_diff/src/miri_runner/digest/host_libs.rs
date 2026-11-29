@@ -79,3 +79,67 @@ pub(in crate::miri_runner) fn compute_rustc_host_libs_digest(
     }
     Ok(sha256_hex(&hasher.finalize()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_host_lib_extension_matches_expected_suffixes() {
+        for name in ["liba.so", "liba.dylib", "a.dll", "liba.a", "librustc_driver.so.21.1"] {
+            assert!(has_host_lib_extension(name), "expected {name} to match");
+        }
+        for name in ["liba.rlib", "liba.rmeta", "notes.txt"] {
+            assert!(!has_host_lib_extension(name), "expected {name} to be ignored");
+        }
+    }
+
+    #[test]
+    fn compute_rustc_host_libs_digest_tracks_libs_and_symlink_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let lib_dir = sysroot.join("lib");
+        fs::create_dir_all(&lib_dir).unwrap();
+        fs::write(lib_dir.join("librustc_driver.so"), b"driver-v1").unwrap();
+
+        let backing = tmp.path().join("backing");
+        let backing_lib = backing.join("libbacking.so.1");
+        fs::create_dir_all(&backing).unwrap();
+        fs::write(&backing_lib, b"backing-v1").unwrap();
+        let canon_backing = fs::canonicalize(&backing).unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&backing_lib, lib_dir.join("libbacking.so.1")).unwrap();
+
+        let d0 = compute_rustc_host_libs_digest(&sysroot, Some(&canon_backing)).unwrap();
+
+        // Non-library files and `.so` subdirectories do not change the digest.
+        fs::write(lib_dir.join("extra.rlib"), b"rlib-bytes").unwrap();
+        fs::write(lib_dir.join("notes.txt"), b"notes").unwrap();
+        fs::create_dir_all(lib_dir.join("subdir.so")).unwrap();
+        assert_eq!(compute_rustc_host_libs_digest(&sysroot, Some(&canon_backing)).unwrap(), d0);
+
+        // Library content edits and added shared libraries change the digest.
+        fs::write(lib_dir.join("librustc_driver.so"), b"driver-v2").unwrap();
+        let d1 = compute_rustc_host_libs_digest(&sysroot, Some(&canon_backing)).unwrap();
+        assert_ne!(d1, d0);
+        fs::write(lib_dir.join("libextra.dylib"), b"extra").unwrap();
+        let d2 = compute_rustc_host_libs_digest(&sysroot, Some(&canon_backing)).unwrap();
+        assert_ne!(d2, d1);
+
+        #[cfg(unix)]
+        {
+            let err_no_backing = compute_rustc_host_libs_digest(&sysroot, None).unwrap_err();
+            assert!(err_no_backing.contains("escapes sysroot"), "{err_no_backing}");
+
+            let outside = tmp.path().join("outside");
+            let outside_lib = outside.join("evil.so");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(&outside_lib, b"outside").unwrap();
+            std::os::unix::fs::symlink(&outside_lib, lib_dir.join("escape.so")).unwrap();
+            let err_escape =
+                compute_rustc_host_libs_digest(&sysroot, Some(&canon_backing)).unwrap_err();
+            assert!(err_escape.contains("escapes sysroot"), "{err_escape}");
+        }
+    }
+}
