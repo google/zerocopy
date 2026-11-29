@@ -9,87 +9,18 @@
 prelude
 import Expected
 import Anneal.MirWp
+import Anneal.MirWp.MarkerCrate
+import Anneal.MirWp.LeBytesBridge
 import Anneal.InitLemmas
+
+set_option maxRecDepth 16384
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open Anneal.MirWp.MarkerCrate Anneal.MirWp.LeBytesBridge
 
 /-! ## Part 1: Captured 90-Body Monomorphized MIR Verification -/
-
-private theorem total_of_executes {defId : DefId} {body : Body}
-    {args : List Val} {ret : Val}
-    (h_body :
-      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_args : ValidEntryArgs body args)
-    (h_exec :
-      Executes body
-        (mkState 0 0 (initLocalsLoop body args 0 body.locals)) ret) :
-    Spec.ReturnsTotal Captured.program defId args ret := by
-  let ⟨fuel, h_execState⟩ := executes_iff_wpState.mp h_exec
-  have h_execProg :
-      execProg (entryProgForBody Captured.program defId) fuel { args := args }
-        (fun outcome => outcome = .returned ⟨ret, ⟨[]⟩⟩) := by
-    unfold execProg
-    rw [initState_entryProgForBody h_body h_adm h_args]
-    exact (execOutcomeState_entryProg_iff h_body
-      (isSingleFrame0_mkState 0 0 _)).mpr h_execState
-  have h_all := spec_and_behavior_of_wp_eq (wpProg_of_execProg h_execProg)
-  exact ⟨h_all.2.2.2 _ rfl, h_all.2.2.1, h_all.2.1⟩
-
-private theorem total_of_runs {defId : DefId} {body : Body}
-    {fuel : Nat} {args : List Val} {ret : Val}
-    (h_body :
-      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_args : ValidEntryArgs body args)
-    (h_runs : Runs body fuel args ret) :
-    Spec.ReturnsTotal Captured.program defId args ret :=
-  total_of_executes h_body h_adm h_args (run_executes h_runs)
-
-private theorem zero_arg_body_at {defId : DefId} {body : Body}
-    {identity : String} {expectedUnsafe : Bool}
-    (h_body :
-      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_id : body.identity = identity)
-    (h_unsafe : body.isUnsafe = expectedUnsafe)
-    (h_argc : body.argumentCount = 0)
-    (h_tys : (body.locals.drop 1).take body.argumentCount = [])
-    (h_args : ValidEntryArgs body [])
-    (h_runs : Runs body 2 [] .unit)
-    (h_step1 : ∀ mem : MemoryState,
-      evalStep Captured.program 0
-        { frames := [⟨defId, 0, 0, [.immediate none], none, none, none⟩],
-          callerMem := ⟨[]⟩, mem := mem } =
-      .step
-        { frames := [⟨defId, 0, 1, [.immediate (some .unit)],
-            none, none, none⟩],
-          callerMem := ⟨[]⟩, mem := mem })
-    (h_step2 : ∀ mem : MemoryState,
-      evalStep Captured.program 0
-        { frames := [⟨defId, 0, 1, [.immediate (some .unit)],
-            none, none, none⟩],
-          callerMem := ⟨[]⟩, mem := mem } =
-      .done (.returned ⟨.unit, ⟨[]⟩⟩)) :
-    BodyVerified Captured.program defId body
-      (Spec.specs.safety body.identity) ∧
-    Spec.ZeroArgUnitBodyAt Captured.program defId identity expectedUnsafe := by
-  refine ⟨?_, ⟨body, h_body, h_id, h_unsafe, h_argc,
-    total_of_runs h_body h_adm h_args h_runs, fun mem =>
-      ⟨{ frames := [⟨defId, 0, 1, [.immediate (some .unit)],
-          none, none, none⟩],
-          callerMem := ⟨[]⟩, mem := mem },
-       ⟨0, rfl, h_step1 mem⟩, rfl, ⟨0, rfl, h_step2 mem⟩⟩⟩⟩
-  refine bodyVerified_of_safe h_body h_adm (fun args valid _ => ?_)
-  have hMatch : checkArgsMatch args [] = true := by
-    unfold ValidEntryArgs at valid
-    rw [h_tys] at valid
-    exact valid
-  have hNil : args = [] := checkArgsMatch_nil_iff.mp hMatch
-  subst hNil
-  exact (run_initial_success h_runs).1
 
 private theorem writePlace_slot0_of_checkVal {ty : MirTy} {v : Val}
     (mem : MemoryState) (hv : checkVal v ty = true) :
@@ -175,7 +106,8 @@ private theorem unary_move_identity_verified {α : Type}
       .done (.returned ⟨v, ⟨[]⟩⟩))
     (h_body_exec : ∀ {v : Val}, checkVal v ty = true →
       Executes body
-        (mkState 0 0 (initLocalsLoop body [v] 0 body.locals)) v) :
+        (mkState 0 0 (initLocalsLoop body [v] 0 body.locals)) v)
+    (h_nocall : bodyHasAnyCall body = false) :
     BodyVerified Captured.program defId body
       (Spec.specs.safety body.identity) ∧
     Spec.UnaryMoveIdentityAt Captured.program defId identity ty encode := by
@@ -197,7 +129,7 @@ private theorem unary_move_identity_verified {α : Type}
       unfold ValidEntryArgs
       rw [h_tys]
       exact checkArgsMatch_cons_iff.mpr ⟨encode x, [], rfl, hv, rfl⟩
-    refine ⟨total_of_executes h_body h_adm hArgs (h_body_exec hv), fun mem =>
+    refine ⟨total_of_executes h_body h_adm hArgs (h_body_exec hv) h_nocall rfl, fun mem =>
       ⟨{ frames := [⟨defId, 0, 1,
            [.immediate (some (encode x)), .immediate none], none, none, none⟩],
           callerMem := ⟨[]⟩, mem := mem },
@@ -255,7 +187,7 @@ private theorem unary_move_bool_at {identity : String}
     Spec.UnaryMoveIdentityAt Captured.program 70 identity .bool Val.bool :=
   unary_move_identity_verified h_body h_adm h_id h_safe h_argc h_locals
     bool_valid h_step1 h_step2
-    (fun hv => move_body_executes rfl rfl rfl hv)
+    (fun hv => move_body_executes rfl rfl rfl hv) rfl
 
 private theorem unary_move_u32_at {identity : String}
     (h_body :
@@ -289,7 +221,7 @@ private theorem unary_move_u32_at {identity : String}
       (.int .i32 false) Spec.u32Val :=
   unary_move_identity_verified h_body h_adm h_id h_safe h_argc h_locals
     u32_valid h_step1 h_step2
-    (fun hv => move_body_executes rfl rfl rfl hv)
+    (fun hv => move_body_executes rfl rfl rfl hv) rfl
 
 private theorem unary_move_u8_at {identity : String}
     (h_body :
@@ -323,7 +255,7 @@ private theorem unary_move_u8_at {identity : String}
       (.int .i8 false) Spec.u8Val :=
   unary_move_identity_verified h_body h_adm h_id h_safe h_argc h_locals
     u8_valid h_step1 h_step2
-    (fun hv => move_body_executes rfl rfl rfl hv)
+    (fun hv => move_body_executes rfl rfl rfl hv) rfl
 
 private theorem unary_move_usize_at {identity : String}
     (h_body :
@@ -358,1009 +290,12 @@ private theorem unary_move_usize_at {identity : String}
       (.int .isize false) Spec.usizeVal :=
   unary_move_identity_verified h_body h_adm h_id h_safe h_argc h_locals
     usize_valid h_step1 h_step2
-    (fun hv => move_body_executes rfl rfl rfl hv)
-
-private theorem string_mk_eq :
-    ∀ {b1 b2 : ByteArray} {h1 : ByteArray.IsValidUTF8 b1}
-      {h2 : ByteArray.IsValidUTF8 b2},
-      b1 = b2 → (⟨b1, h1⟩ : String) = ⟨b2, h2⟩
-  | _, _, _, _, rfl => rfl
-
-private theorem stringAppend_ofList (a b : List Char) :
-    stringAppend (String.ofList a) (String.ofList b) =
-      String.ofList (a ++ b) := by
-  refine string_mk_eq ?_
-  change (List.toByteArray (a.flatMap String.utf8EncodeChar)).append
-      (List.toByteArray (b.flatMap String.utf8EncodeChar)) =
-    List.toByteArray ((a ++ b).flatMap String.utf8EncodeChar)
-  rw [@List.flatMap_append _ _ a b String.utf8EncodeChar]
-  exact Eq.symm (@List.toByteArray_append'
-    (a.flatMap String.utf8EncodeChar) (b.flatMap String.utf8EncodeChar))
+    (fun hv => move_body_executes rfl rfl rfl hv) rfl
 
 private def contractAt : Nat → List Spec.BodyContract → Spec.BodyContract
   | _, [] => Spec.bcSafeMarker ""
   | 0, c :: _ => c
   | n + 1, _ :: rest => contractAt n rest
-
-private theorem m00 :
-    BodyVerified Captured.program 0 Captured.body_0
-      (Spec.specs.safety Captured.body_0.identity) ∧
-    Spec.BodyContractAt Captured.program 0
-      (contractAt 0 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_0, Captured.Shard_000.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m01 :
-    BodyVerified Captured.program 1 Captured.body_1
-      (Spec.specs.safety Captured.body_1.identity) ∧
-    Spec.BodyContractAt Captured.program 1
-      (contractAt 1 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_1, Captured.Shard_000.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m02 :
-    BodyVerified Captured.program 2 Captured.body_2
-      (Spec.specs.safety Captured.body_2.identity) ∧
-    Spec.BodyContractAt Captured.program 2
-      (contractAt 2 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_2, Captured.Shard_000.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m03 :
-    BodyVerified Captured.program 3 Captured.body_3
-      (Spec.specs.safety Captured.body_3.identity) ∧
-    Spec.BodyContractAt Captured.program 3
-      (contractAt 3 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_3, Captured.Shard_000.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m04 :
-    BodyVerified Captured.program 4 Captured.body_4
-      (Spec.specs.safety Captured.body_4.identity) ∧
-    Spec.BodyContractAt Captured.program 4
-      (contractAt 4 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_4, Captured.Shard_000.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m05 :
-    BodyVerified Captured.program 5 Captured.body_5
-      (Spec.specs.safety Captured.body_5.identity) ∧
-    Spec.BodyContractAt Captured.program 5
-      (contractAt 5 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_5, Captured.Shard_000.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m06 :
-    BodyVerified Captured.program 6 Captured.body_6
-      (Spec.specs.safety Captured.body_6.identity) ∧
-    Spec.BodyContractAt Captured.program 6
-      (contractAt 6 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_6, Captured.Shard_000.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m07 :
-    BodyVerified Captured.program 7 Captured.body_7
-      (Spec.specs.safety Captured.body_7.identity) ∧
-    Spec.BodyContractAt Captured.program 7
-      (contractAt 7 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_7, Captured.Shard_000.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m08 :
-    BodyVerified Captured.program 8 Captured.body_8
-      (Spec.specs.safety Captured.body_8.identity) ∧
-    Spec.BodyContractAt Captured.program 8
-      (contractAt 8 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_8, Captured.Shard_000.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m09 :
-    BodyVerified Captured.program 9 Captured.body_9
-      (Spec.specs.safety Captured.body_9.identity) ∧
-    Spec.BodyContractAt Captured.program 9
-      (contractAt 9 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_9, Captured.Shard_000.body_9,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m10 :
-    BodyVerified Captured.program 10 Captured.body_10
-      (Spec.specs.safety Captured.body_10.identity) ∧
-    Spec.BodyContractAt Captured.program 10
-      (contractAt 10 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_10, Captured.Shard_001.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m11 :
-    BodyVerified Captured.program 11 Captured.body_11
-      (Spec.specs.safety Captured.body_11.identity) ∧
-    Spec.BodyContractAt Captured.program 11
-      (contractAt 11 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_11, Captured.Shard_001.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m12 :
-    BodyVerified Captured.program 12 Captured.body_12
-      (Spec.specs.safety Captured.body_12.identity) ∧
-    Spec.BodyContractAt Captured.program 12
-      (contractAt 12 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_12, Captured.Shard_001.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m13 :
-    BodyVerified Captured.program 13 Captured.body_13
-      (Spec.specs.safety Captured.body_13.identity) ∧
-    Spec.BodyContractAt Captured.program 13
-      (contractAt 13 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_13, Captured.Shard_001.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m14 :
-    BodyVerified Captured.program 14 Captured.body_14
-      (Spec.specs.safety Captured.body_14.identity) ∧
-    Spec.BodyContractAt Captured.program 14
-      (contractAt 14 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_14, Captured.Shard_001.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m15 :
-    BodyVerified Captured.program 15 Captured.body_15
-      (Spec.specs.safety Captured.body_15.identity) ∧
-    Spec.BodyContractAt Captured.program 15
-      (contractAt 15 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_15, Captured.Shard_001.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m16 :
-    BodyVerified Captured.program 16 Captured.body_16
-      (Spec.specs.safety Captured.body_16.identity) ∧
-    Spec.BodyContractAt Captured.program 16
-      (contractAt 16 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_16, Captured.Shard_001.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m17 :
-    BodyVerified Captured.program 17 Captured.body_17
-      (Spec.specs.safety Captured.body_17.identity) ∧
-    Spec.BodyContractAt Captured.program 17
-      (contractAt 17 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_17, Captured.Shard_001.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m18 :
-    BodyVerified Captured.program 18 Captured.body_18
-      (Spec.specs.safety Captured.body_18.identity) ∧
-    Spec.BodyContractAt Captured.program 18
-      (contractAt 18 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_18, Captured.Shard_001.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m19 :
-    BodyVerified Captured.program 19 Captured.body_19
-      (Spec.specs.safety Captured.body_19.identity) ∧
-    Spec.BodyContractAt Captured.program 19
-      (contractAt 19 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_19, Captured.Shard_002.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m20 :
-    BodyVerified Captured.program 20 Captured.body_20
-      (Spec.specs.safety Captured.body_20.identity) ∧
-    Spec.BodyContractAt Captured.program 20
-      (contractAt 20 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_20, Captured.Shard_002.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m21 :
-    BodyVerified Captured.program 21 Captured.body_21
-      (Spec.specs.safety Captured.body_21.identity) ∧
-    Spec.BodyContractAt Captured.program 21
-      (contractAt 21 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_21, Captured.Shard_002.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m22 :
-    BodyVerified Captured.program 22 Captured.body_22
-      (Spec.specs.safety Captured.body_22.identity) ∧
-    Spec.BodyContractAt Captured.program 22
-      (contractAt 22 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_22, Captured.Shard_002.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m23 :
-    BodyVerified Captured.program 23 Captured.body_23
-      (Spec.specs.safety Captured.body_23.identity) ∧
-    Spec.BodyContractAt Captured.program 23
-      (contractAt 23 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_23, Captured.Shard_002.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m24 :
-    BodyVerified Captured.program 24 Captured.body_24
-      (Spec.specs.safety Captured.body_24.identity) ∧
-    Spec.BodyContractAt Captured.program 24
-      (contractAt 24 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_24, Captured.Shard_002.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m25 :
-    BodyVerified Captured.program 25 Captured.body_25
-      (Spec.specs.safety Captured.body_25.identity) ∧
-    Spec.BodyContractAt Captured.program 25
-      (contractAt 25 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_25, Captured.Shard_002.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m26 :
-    BodyVerified Captured.program 26 Captured.body_26
-      (Spec.specs.safety Captured.body_26.identity) ∧
-    Spec.BodyContractAt Captured.program 26
-      (contractAt 26 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_26, Captured.Shard_002.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m27 :
-    BodyVerified Captured.program 27 Captured.body_27
-      (Spec.specs.safety Captured.body_27.identity) ∧
-    Spec.BodyContractAt Captured.program 27
-      (contractAt 27 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_27, Captured.Shard_002.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m28 :
-    BodyVerified Captured.program 28 Captured.body_28
-      (Spec.specs.safety Captured.body_28.identity) ∧
-    Spec.BodyContractAt Captured.program 28
-      (contractAt 28 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_28, Captured.Shard_003.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m29 :
-    BodyVerified Captured.program 29 Captured.body_29
-      (Spec.specs.safety Captured.body_29.identity) ∧
-    Spec.BodyContractAt Captured.program 29
-      (contractAt 29 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_29, Captured.Shard_003.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m30 :
-    BodyVerified Captured.program 30 Captured.body_30
-      (Spec.specs.safety Captured.body_30.identity) ∧
-    Spec.BodyContractAt Captured.program 30
-      (contractAt 30 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_30, Captured.Shard_003.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m31 :
-    BodyVerified Captured.program 31 Captured.body_31
-      (Spec.specs.safety Captured.body_31.identity) ∧
-    Spec.BodyContractAt Captured.program 31
-      (contractAt 31 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_31, Captured.Shard_003.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m32 :
-    BodyVerified Captured.program 32 Captured.body_32
-      (Spec.specs.safety Captured.body_32.identity) ∧
-    Spec.BodyContractAt Captured.program 32
-      (contractAt 32 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_32, Captured.Shard_003.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m33 :
-    BodyVerified Captured.program 33 Captured.body_33
-      (Spec.specs.safety Captured.body_33.identity) ∧
-    Spec.BodyContractAt Captured.program 33
-      (contractAt 33 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_33, Captured.Shard_003.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m34 :
-    BodyVerified Captured.program 34 Captured.body_34
-      (Spec.specs.safety Captured.body_34.identity) ∧
-    Spec.BodyContractAt Captured.program 34
-      (contractAt 34 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_34, Captured.Shard_003.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m35 :
-    BodyVerified Captured.program 35 Captured.body_35
-      (Spec.specs.safety Captured.body_35.identity) ∧
-    Spec.BodyContractAt Captured.program 35
-      (contractAt 35 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_35, Captured.Shard_003.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m36 :
-    BodyVerified Captured.program 36 Captured.body_36
-      (Spec.specs.safety Captured.body_36.identity) ∧
-    Spec.BodyContractAt Captured.program 36
-      (contractAt 36 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_36, Captured.Shard_003.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m37 :
-    BodyVerified Captured.program 37 Captured.body_37
-      (Spec.specs.safety Captured.body_37.identity) ∧
-    Spec.BodyContractAt Captured.program 37
-      (contractAt 37 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_37, Captured.Shard_004.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m38 :
-    BodyVerified Captured.program 38 Captured.body_38
-      (Spec.specs.safety Captured.body_38.identity) ∧
-    Spec.BodyContractAt Captured.program 38
-      (contractAt 38 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_38, Captured.Shard_004.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m39 :
-    BodyVerified Captured.program 39 Captured.body_39
-      (Spec.specs.safety Captured.body_39.identity) ∧
-    Spec.BodyContractAt Captured.program 39
-      (contractAt 39 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_39, Captured.Shard_004.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m40 :
-    BodyVerified Captured.program 40 Captured.body_40
-      (Spec.specs.safety Captured.body_40.identity) ∧
-    Spec.BodyContractAt Captured.program 40
-      (contractAt 40 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_40, Captured.Shard_004.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m41 :
-    BodyVerified Captured.program 41 Captured.body_41
-      (Spec.specs.safety Captured.body_41.identity) ∧
-    Spec.BodyContractAt Captured.program 41
-      (contractAt 41 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_41, Captured.Shard_004.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m42 :
-    BodyVerified Captured.program 42 Captured.body_42
-      (Spec.specs.safety Captured.body_42.identity) ∧
-    Spec.BodyContractAt Captured.program 42
-      (contractAt 42 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_42, Captured.Shard_004.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m43 :
-    BodyVerified Captured.program 43 Captured.body_43
-      (Spec.specs.safety Captured.body_43.identity) ∧
-    Spec.BodyContractAt Captured.program 43
-      (contractAt 43 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_43, Captured.Shard_004.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m44 :
-    BodyVerified Captured.program 44 Captured.body_44
-      (Spec.specs.safety Captured.body_44.identity) ∧
-    Spec.BodyContractAt Captured.program 44
-      (contractAt 44 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_44, Captured.Shard_004.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m45 :
-    BodyVerified Captured.program 45 Captured.body_45
-      (Spec.specs.safety Captured.body_45.identity) ∧
-    Spec.BodyContractAt Captured.program 45
-      (contractAt 45 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_45, Captured.Shard_004.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m46 :
-    BodyVerified Captured.program 46 Captured.body_46
-      (Spec.specs.safety Captured.body_46.identity) ∧
-    Spec.BodyContractAt Captured.program 46
-      (contractAt 46 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_46, Captured.Shard_005.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m47 :
-    BodyVerified Captured.program 47 Captured.body_47
-      (Spec.specs.safety Captured.body_47.identity) ∧
-    Spec.BodyContractAt Captured.program 47
-      (contractAt 47 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_47, Captured.Shard_005.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m48 :
-    BodyVerified Captured.program 48 Captured.body_48
-      (Spec.specs.safety Captured.body_48.identity) ∧
-    Spec.BodyContractAt Captured.program 48
-      (contractAt 48 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_48, Captured.Shard_005.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m49 :
-    BodyVerified Captured.program 49 Captured.body_49
-      (Spec.specs.safety Captured.body_49.identity) ∧
-    Spec.BodyContractAt Captured.program 49
-      (contractAt 49 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_49, Captured.Shard_005.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m50 :
-    BodyVerified Captured.program 50 Captured.body_50
-      (Spec.specs.safety Captured.body_50.identity) ∧
-    Spec.BodyContractAt Captured.program 50
-      (contractAt 50 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_50, Captured.Shard_005.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m51 :
-    BodyVerified Captured.program 51 Captured.body_51
-      (Spec.specs.safety Captured.body_51.identity) ∧
-    Spec.BodyContractAt Captured.program 51
-      (contractAt 51 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_51, Captured.Shard_005.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m52 :
-    BodyVerified Captured.program 52 Captured.body_52
-      (Spec.specs.safety Captured.body_52.identity) ∧
-    Spec.BodyContractAt Captured.program 52
-      (contractAt 52 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_52, Captured.Shard_005.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m53 :
-    BodyVerified Captured.program 53 Captured.body_53
-      (Spec.specs.safety Captured.body_53.identity) ∧
-    Spec.BodyContractAt Captured.program 53
-      (contractAt 53 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_53, Captured.Shard_005.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m54 :
-    BodyVerified Captured.program 54 Captured.body_54
-      (Spec.specs.safety Captured.body_54.identity) ∧
-    Spec.BodyContractAt Captured.program 54
-      (contractAt 54 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_54, Captured.Shard_005.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m55 :
-    BodyVerified Captured.program 55 Captured.body_55
-      (Spec.specs.safety Captured.body_55.identity) ∧
-    Spec.BodyContractAt Captured.program 55
-      (contractAt 55 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_55, Captured.Shard_006.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m56 :
-    BodyVerified Captured.program 56 Captured.body_56
-      (Spec.specs.safety Captured.body_56.identity) ∧
-    Spec.BodyContractAt Captured.program 56
-      (contractAt 56 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_56, Captured.Shard_006.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m57 :
-    BodyVerified Captured.program 57 Captured.body_57
-      (Spec.specs.safety Captured.body_57.identity) ∧
-    Spec.BodyContractAt Captured.program 57
-      (contractAt 57 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_57, Captured.Shard_006.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m58 :
-    BodyVerified Captured.program 58 Captured.body_58
-      (Spec.specs.safety Captured.body_58.identity) ∧
-    Spec.BodyContractAt Captured.program 58
-      (contractAt 58 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_58, Captured.Shard_006.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m59 :
-    BodyVerified Captured.program 59 Captured.body_59
-      (Spec.specs.safety Captured.body_59.identity) ∧
-    Spec.BodyContractAt Captured.program 59
-      (contractAt 59 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_59, Captured.Shard_006.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m60 :
-    BodyVerified Captured.program 60 Captured.body_60
-      (Spec.specs.safety Captured.body_60.identity) ∧
-    Spec.BodyContractAt Captured.program 60
-      (contractAt 60 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_60, Captured.Shard_006.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m61 :
-    BodyVerified Captured.program 61 Captured.body_61
-      (Spec.specs.safety Captured.body_61.identity) ∧
-    Spec.BodyContractAt Captured.program 61
-      (contractAt 61 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_61, Captured.Shard_006.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m62 :
-    BodyVerified Captured.program 62 Captured.body_62
-      (Spec.specs.safety Captured.body_62.identity) ∧
-    Spec.BodyContractAt Captured.program 62
-      (contractAt 62 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_62, Captured.Shard_006.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m63 :
-    BodyVerified Captured.program 63 Captured.body_63
-      (Spec.specs.safety Captured.body_63.identity) ∧
-    Spec.BodyContractAt Captured.program 63
-      (contractAt 63 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_63, Captured.Shard_006.body_8,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m64 :
-    BodyVerified Captured.program 64 Captured.body_64
-      (Spec.specs.safety Captured.body_64.identity) ∧
-    Spec.BodyContractAt Captured.program 64
-      (contractAt 64 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_64, Captured.Shard_007.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m65 :
-    BodyVerified Captured.program 65 Captured.body_65
-      (Spec.specs.safety Captured.body_65.identity) ∧
-    Spec.BodyContractAt Captured.program 65
-      (contractAt 65 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_65, Captured.Shard_007.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m66 :
-    BodyVerified Captured.program 66 Captured.body_66
-      (Spec.specs.safety Captured.body_66.identity) ∧
-    Spec.BodyContractAt Captured.program 66
-      (contractAt 66 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_66, Captured.Shard_007.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m67 :
-    BodyVerified Captured.program 67 Captured.body_67
-      (Spec.specs.safety Captured.body_67.identity) ∧
-    Spec.BodyContractAt Captured.program 67
-      (contractAt 67 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_67, Captured.Shard_007.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m68 :
-    BodyVerified Captured.program 68 Captured.body_68
-      (Spec.specs.safety Captured.body_68.identity) ∧
-    Spec.BodyContractAt Captured.program 68
-      (contractAt 68 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_68, Captured.Shard_007.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m69 :
-    BodyVerified Captured.program 69 Captured.body_69
-      (Spec.specs.safety Captured.body_69.identity) ∧
-    Spec.BodyContractAt Captured.program 69
-      (contractAt 69 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_69, Captured.Shard_007.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
 
 private theorem m70 :
     BodyVerified Captured.program 70 Captured.body_70
@@ -1430,324 +365,376 @@ private theorem m73 :
       move_step1_of_checkVal (defId := 73) (fun _ => rfl) hv mem)
     (fun v mem => rfl)
 
-private theorem m74 :
-    BodyVerified Captured.program 74 Captured.body_74
-      (Spec.specs.safety Captured.body_74.identity) ∧
-    Spec.BodyContractAt Captured.program 74
-      (contractAt 74 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := true) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_74, Captured.Shard_007.body_10,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def catalogSpec (c : Spec.BodyContract) : String × Bool :=
+  (c.2, Nat.beq c.1.val 0)
 
-private theorem m75 :
-    BodyVerified Captured.program 75 Captured.body_75
-      (Spec.specs.safety Captured.body_75.identity) ∧
-    Spec.BodyContractAt Captured.program 75
-      (contractAt 75 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_75, Captured.Shard_008.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def isZeroArgTag (c : Spec.BodyContract) : Bool :=
+  Nat.beq c.1.val 0 || Nat.beq c.1.val 1
 
-private theorem m76 :
-    BodyVerified Captured.program 76 Captured.body_76
-      (Spec.specs.safety Captured.body_76.identity) ∧
-    Spec.BodyContractAt Captured.program 76
-      (contractAt 76 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_76, Captured.Shard_008.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def allZeroArgTags : List Spec.BodyContract → Bool
+  | [] => true
+  | c :: rest => isZeroArgTag c && allZeroArgTags rest
 
-private theorem m77 :
-    BodyVerified Captured.program 77 Captured.body_77
-      (Spec.specs.safety Captured.body_77.identity) ∧
-    Spec.BodyContractAt Captured.program 77
-      (contractAt 77 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_77, Captured.Shard_008.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem list_take_append_drop {α : Type} :
+    ∀ (n : Nat) (xs : List α), xs.take n ++ xs.drop n = xs
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | n + 1, x :: xs => congrArg (List.cons x) (list_take_append_drop n xs)
 
-private theorem m78 :
-    BodyVerified Captured.program 78 Captured.body_78
-      (Spec.specs.safety Captured.body_78.identity) ∧
-    Spec.BodyContractAt Captured.program 78
-      (contractAt 78 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_78, Captured.Shard_008.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem list_drop_drop {α : Type} :
+    ∀ (m n : Nat) (xs : List α), (xs.drop n).drop m = xs.drop (n + m)
+  | _, 0, xs => by rw [Nat.zero_add]; rfl
+  | m, n + 1, [] => by
+    rw [Nat.succ_add]
+    change List.drop m [] = []
+    cases m <;> rfl
+  | m, n + 1, _ :: xs => by
+    rw [Nat.succ_add]
+    exact list_drop_drop m n xs
 
-private theorem m79 :
-    BodyVerified Captured.program 79 Captured.body_79
-      (Spec.specs.safety Captured.body_79.identity) ∧
-    Spec.BodyContractAt Captured.program 79
-      (contractAt 79 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_79, Captured.Shard_008.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_zero_arg_split (n : Nat) {bs : List Body}
+    {es : List (String × Bool)}
+    (h1 : allCanonicalZeroArgBodies (bs.take n) (es.take n) = true)
+    (h2 : allCanonicalZeroArgBodies (bs.drop n) (es.drop n) = true) :
+    allCanonicalZeroArgBodies bs es = true := by
+  rw [← list_take_append_drop n bs, ← list_take_append_drop n es]
+  exact allCanonicalZeroArgBodies_append h1 h2
 
-private theorem m80 :
-    BodyVerified Captured.program 80 Captured.body_80
-      (Spec.specs.safety Captured.body_80.identity) ∧
-    Spec.BodyContractAt Captured.program 80
-      (contractAt 80 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_80, Captured.Shard_008.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_zero_arg_split_drop (k n : Nat) {bs : List Body}
+    {es : List (String × Bool)}
+    (h1 : allCanonicalZeroArgBodies ((bs.drop k).take n) ((es.drop k).take n) = true)
+    (h2 : allCanonicalZeroArgBodies (bs.drop (k + n)) (es.drop (k + n)) = true) :
+    allCanonicalZeroArgBodies (bs.drop k) (es.drop k) = true := by
+  refine all_zero_arg_split n h1 ?_
+  rw [list_drop_drop, list_drop_drop]
+  exact h2
 
-private theorem m81 :
-    BodyVerified Captured.program 81 Captured.body_81
-      (Spec.specs.safety Captured.body_81.identity) ∧
-    Spec.BodyContractAt Captured.program 81
-      (contractAt 81 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_81, Captured.Shard_008.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def bodiesPrefix : List Body :=
+  Captured.program.bodies.take 70
 
-private theorem m82 :
-    BodyVerified Captured.program 82 Captured.body_82
-      (Spec.specs.safety Captured.body_82.identity) ∧
-    Spec.BodyContractAt Captured.program 82
-      (contractAt 82 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_82, Captured.Shard_008.body_7,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def specsPrefix : List (String × Bool) :=
+  (Spec.genericUnitCatalog.take 70).map catalogSpec
 
-private theorem m83 :
-    BodyVerified Captured.program 83 Captured.body_83
-      (Spec.specs.safety Captured.body_83.identity) ∧
-    Spec.BodyContractAt Captured.program 83
-      (contractAt 83 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_83, Captured.Shard_009.body_0,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def bodiesSuffix : List Body :=
+  Captured.program.bodies.drop 74
 
-private theorem m84 :
-    BodyVerified Captured.program 84 Captured.body_84
-      (Spec.specs.safety Captured.body_84.identity) ∧
-    Spec.BodyContractAt Captured.program 84
-      (contractAt 84 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_84, Captured.Shard_009.body_1,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private def specsSuffix : List (String × Bool) :=
+  (Spec.genericUnitCatalog.drop 74).map catalogSpec
 
-private theorem m85 :
-    BodyVerified Captured.program 85 Captured.body_85
-      (Spec.specs.safety Captured.body_85.identity) ∧
-    Spec.BodyContractAt Captured.program 85
-      (contractAt 85 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_85, Captured.Shard_009.body_2,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem prefix_chunk_0 :
+    allCanonicalZeroArgBodies (bodiesPrefix.take 10)
+      (specsPrefix.take 10) = true := rfl
 
-private theorem m86 :
-    BodyVerified Captured.program 86 Captured.body_86
-      (Spec.specs.safety Captured.body_86.identity) ∧
-    Spec.BodyContractAt Captured.program 86
-      (contractAt 86 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_86, Captured.Shard_009.body_3,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem prefix_chunk_1 :
+    allCanonicalZeroArgBodies ((bodiesPrefix.drop 10).take 10)
+      ((specsPrefix.drop 10).take 10) = true := rfl
 
-private theorem m87 :
-    BodyVerified Captured.program 87 Captured.body_87
-      (Spec.specs.safety Captured.body_87.identity) ∧
-    Spec.BodyContractAt Captured.program 87
-      (contractAt 87 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_87, Captured.Shard_009.body_4,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem prefix_chunk_2 :
+    allCanonicalZeroArgBodies ((bodiesPrefix.drop 20).take 10)
+      ((specsPrefix.drop 20).take 10) = true := rfl
 
-private theorem m88 :
-    BodyVerified Captured.program 88 Captured.body_88
-      (Spec.specs.safety Captured.body_88.identity) ∧
-    Spec.BodyContractAt Captured.program 88
-      (contractAt 88 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_88, Captured.Shard_009.body_5,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem prefix_chunk_3 :
+    allCanonicalZeroArgBodies ((bodiesPrefix.drop 30).take 10)
+      ((specsPrefix.drop 30).take 10) = true := rfl
 
-private theorem m89 :
-    BodyVerified Captured.program 89 Captured.body_89
-      (Spec.specs.safety Captured.body_89.identity) ∧
-    Spec.BodyContractAt Captured.program 89
-      (contractAt 89 Spec.genericUnitCatalog) :=
-  zero_arg_body_at (expectedUnsafe := false) rfl rfl
-    (by
-      dsimp only [Spec.genericUnitCatalog, contractAt,
-        Spec.bcUnsafeFence, Spec.bcSafeMarker, Spec.bcMustUseBool,
-        Spec.bcMustUseU32, Spec.bcMustUseU8, Spec.bcMustUseUsize]
-      simp only [Captured.body_89, Captured.Shard_009.body_6,
-        stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem prefix_chunk_4 :
+    allCanonicalZeroArgBodies ((bodiesPrefix.drop 40).take 10)
+      ((specsPrefix.drop 40).take 10) = true := rfl
 
-private theorem all_bodies_verified :
-    BodiesVerified Captured.program Spec.specs 0 Captured.program.bodies :=
-  ⟨
-     m00.1, m01.1, m02.1, m03.1, m04.1, m05.1, m06.1, m07.1, m08.1, m09.1,
-     m10.1, m11.1, m12.1, m13.1, m14.1, m15.1, m16.1, m17.1, m18.1, m19.1,
-     m20.1, m21.1, m22.1, m23.1, m24.1, m25.1, m26.1, m27.1, m28.1, m29.1,
-     m30.1, m31.1, m32.1, m33.1, m34.1, m35.1, m36.1, m37.1, m38.1, m39.1,
-     m40.1, m41.1, m42.1, m43.1, m44.1, m45.1, m46.1, m47.1, m48.1, m49.1,
-     m50.1, m51.1, m52.1, m53.1, m54.1, m55.1, m56.1, m57.1, m58.1, m59.1,
-     m60.1, m61.1, m62.1, m63.1, m64.1, m65.1, m66.1, m67.1, m68.1, m69.1,
-     m70.1, m71.1, m72.1, m73.1, m74.1, m75.1, m76.1, m77.1, m78.1, m79.1,
-     m80.1, m81.1, m82.1, m83.1, m84.1, m85.1, m86.1, m87.1, m88.1, m89.1,
-     True.intro
-  ⟩
+private theorem prefix_chunk_5 :
+    allCanonicalZeroArgBodies ((bodiesPrefix.drop 50).take 10)
+      ((specsPrefix.drop 50).take 10) = true := rfl
 
-private noncomputable def AllContractsAt (program : Program) (startIdx : Nat)
-    (catalog : List Spec.BodyContract) : Prop :=
-  catalog.foldr
-    (fun c ih curIdx =>
-      Spec.BodyContractAt program curIdx c ∧ ih (curIdx + 1))
-    (fun _ => True)
-    startIdx
+private theorem prefix_chunk_6 :
+    allCanonicalZeroArgBodies (bodiesPrefix.drop 60)
+      (specsPrefix.drop 60) = true := rfl
 
-private theorem allContractsAt_getElem {p : Program} :
-    ∀ {idx : Nat} {cs : List Spec.BodyContract},
-      AllContractsAt p idx cs →
-      ∀ (k : Nat) (c : Spec.BodyContract),
-        Trusted.MirSemantics.getElem? cs k = some c →
-        Spec.BodyContractAt p (idx + k) c
-  | _, [], _, _, _, hGet => by cases hGet
-  | idx, _ :: _, hCs, 0, _, hGet => by
-    injection hGet with hEq
-    subst hEq
-    rw [Nat.add_zero]
-    exact hCs.1
-  | idx, _ :: _, hCs, k + 1, c, hGet => by
-    have hSub := allContractsAt_getElem hCs.2 k c hGet
-    have hIdx : idx + 1 + k = idx + (k + 1) := by
-      rw [Nat.add_assoc, Nat.add_comm 1 k]
-    rw [← hIdx]
-    exact hSub
+private theorem all_prefix_70 :
+    allCanonicalZeroArgBodies bodiesPrefix specsPrefix = true :=
+  all_zero_arg_split 10 prefix_chunk_0 <|
+  all_zero_arg_split_drop 10 10 prefix_chunk_1 <|
+  all_zero_arg_split_drop 20 10 prefix_chunk_2 <|
+  all_zero_arg_split_drop 30 10 prefix_chunk_3 <|
+  all_zero_arg_split_drop 40 10 prefix_chunk_4 <|
+  all_zero_arg_split_drop 50 10 prefix_chunk_5 prefix_chunk_6
 
-private theorem all_contracts_at :
-    AllContractsAt Captured.program 0 Spec.genericUnitCatalog :=
-  ⟨
-     m00.2, m01.2, m02.2, m03.2, m04.2, m05.2, m06.2, m07.2, m08.2, m09.2,
-     m10.2, m11.2, m12.2, m13.2, m14.2, m15.2, m16.2, m17.2, m18.2, m19.2,
-     m20.2, m21.2, m22.2, m23.2, m24.2, m25.2, m26.2, m27.2, m28.2, m29.2,
-     m30.2, m31.2, m32.2, m33.2, m34.2, m35.2, m36.2, m37.2, m38.2, m39.2,
-     m40.2, m41.2, m42.2, m43.2, m44.2, m45.2, m46.2, m47.2, m48.2, m49.2,
-     m50.2, m51.2, m52.2, m53.2, m54.2, m55.2, m56.2, m57.2, m58.2, m59.2,
-     m60.2, m61.2, m62.2, m63.2, m64.2, m65.2, m66.2, m67.2, m68.2, m69.2,
-     m70.2, m71.2, m72.2, m73.2, m74.2, m75.2, m76.2, m77.2, m78.2, m79.2,
-     m80.2, m81.2, m82.2, m83.2, m84.2, m85.2, m86.2, m87.2, m88.2, m89.2,
-     True.intro
-  ⟩
+private theorem suffix_chunk_0 :
+    allCanonicalZeroArgBodies (bodiesSuffix.take 8)
+      (specsSuffix.take 8) = true := rfl
+
+private theorem suffix_chunk_1 :
+    allCanonicalZeroArgBodies (bodiesSuffix.drop 8)
+      (specsSuffix.drop 8) = true := rfl
+
+private theorem all_suffix_16 :
+    allCanonicalZeroArgBodies bodiesSuffix specsSuffix = true :=
+  all_zero_arg_split 8 suffix_chunk_0 suffix_chunk_1
+
+private theorem prefix_tags_ok :
+    allZeroArgTags (Spec.genericUnitCatalog.take 70) = true := rfl
+
+private theorem suffix_tags_ok :
+    allZeroArgTags (Spec.genericUnitCatalog.drop 74) = true := rfl
 
 private theorem bodies_unique_identities :
     bodiesHaveUniqueIdentities Captured.program.bodies = true := rfl
 
-/-! ## Part 2: `Trusted.MirSemantics` & `Spec`-Local Wrapper/Array Proofs -/
+private theorem getElem?_take_of_lt {α : Type} :
+    ∀ (n k : Nat) (xs : List α),
+      k < n →
+      Trusted.MirSemantics.getElem? (xs.take n) k =
+        Trusted.MirSemantics.getElem? xs k
+  | 0, _, _, h => by cases h
+  | _ + 1, _, [], _ => rfl
+  | _ + 1, 0, _ :: _, _ => rfl
+  | n + 1, k + 1, _ :: xs, h =>
+    getElem?_take_of_lt n k xs (Nat.lt_of_succ_lt_succ h)
 
-private theorem bne_self_eq_false (x : BitVec 128) : (x != x) = false := by
-  unfold bne
-  rw [beq_self_eq_true x]
-  rfl
+private theorem getElem?_drop {α : Type} :
+    ∀ (n k : Nat) (xs : List α),
+      Trusted.MirSemantics.getElem? (xs.drop n) k =
+        Trusted.MirSemantics.getElem? xs (n + k)
+  | 0, k, xs => by rw [Nat.zero_add]; rfl
+  | n + 1, k, [] => by
+    rw [Nat.succ_add]
+    change Trusted.MirSemantics.getElem? ([] : List α) k = none
+    cases k <;> rfl
+  | n + 1, k, _ :: xs => by
+    rw [Nat.succ_add]
+    exact getElem?_drop n k xs
 
-private theorem list_length_reverseAux {α : Type} (xs acc : List α) :
-    (List.reverseAux xs acc).length = xs.length + acc.length := by
-  induction xs generalizing acc with
-  | nil =>
-    unfold List.reverseAux
-    exact (Nat.zero_add acc.length).symm
-  | cons _ rest ih =>
-    unfold List.reverseAux
-    rw [ih]
-    change rest.length + (acc.length + 1) = (rest.length + 1) + acc.length
-    rw [Nat.add_assoc, Nat.add_comm 1 acc.length, ← Nat.add_assoc]
+private theorem getElem?_map {α β : Type} (f : α → β) :
+    ∀ (xs : List α) (k : Nat) (x : α),
+      Trusted.MirSemantics.getElem? xs k = some x →
+      Trusted.MirSemantics.getElem? (xs.map f) k = some (f x)
+  | [], _, _, h => by cases h
+  | _ :: _, 0, _, h => by injection h with hEq; subst hEq; rfl
+  | _ :: xs, k + 1, x, h => getElem?_map f xs k x h
 
-private theorem list_length_reverse {α : Type} (xs : List α) :
-    xs.reverse.length = xs.length := by
-  unfold List.reverse
-  rw [list_length_reverseAux]
-  exact Nat.add_zero xs.length
+private theorem bool_and_split_local {a b : Bool} (h : (a && b) = true) :
+    a = true ∧ b = true := by
+  cases a with
+  | false => cases h
+  | true => exact ⟨rfl, h⟩
 
-private theorem reverseAux_reverseAux {α : Type} :
-    ∀ (xs acc : List α),
-      List.reverseAux (List.reverseAux xs acc) [] = List.reverseAux acc xs
-  | [], _ => rfl
-  | x :: rest, acc => reverseAux_reverseAux rest (x :: acc)
+private theorem getElem?_tag_of_allZeroArgTags :
+    ∀ {cs : List Spec.BodyContract} {k : Nat} {c : Spec.BodyContract},
+      allZeroArgTags cs = true →
+      Trusted.MirSemantics.getElem? cs k = some c →
+      isZeroArgTag c = true
+  | [], _, _, _, h => by cases h
+  | _ :: _, 0, _, hAll, hGet => by
+    injection hGet with hEq
+    subst hEq
+    exact (bool_and_split_local hAll).1
+  | _ :: rest, _ + 1, _, hAll, hGet =>
+    getElem?_tag_of_allZeroArgTags (bool_and_split_local hAll).2 hGet
 
-private theorem reverse_reverse {α : Type} (xs : List α) :
-    xs.reverse.reverse = xs :=
-  reverseAux_reverseAux xs []
+private theorem getElem?_pair_of_allZeroArg :
+    ∀ {bs : List Body} {es : List (String × Bool)} {k : Nat} {b : Body},
+      allCanonicalZeroArgBodies bs es = true →
+      Trusted.MirSemantics.getElem? bs k = some b →
+      ∃ e : String × Bool,
+        Trusted.MirSemantics.getElem? es k = some e ∧
+        isCanonicalUnitMarkerBody b e.1 e.2 = true
+  | [], _, _, _, _, hGet => by cases hGet
+  | _ :: _, [], _, _, hAll, _ => by nomatch hAll
+  | _ :: _, (id, isUns) :: _, 0, _, hAll, hGet => by
+    injection hGet with hEq
+    subst hEq
+    exact ⟨(id, isUns), rfl, (bool_and_split_local hAll).1⟩
+  | _ :: bs, (_, _) :: es, _ + 1, _, hAll, hGet =>
+    getElem?_pair_of_allZeroArg (bs := bs) (es := es)
+      (bool_and_split_local hAll).2 hGet
+
+private theorem getElem?_body_of_allZeroArg :
+    ∀ {bs : List Body} {es : List (String × Bool)} {k : Nat}
+      {e : String × Bool},
+      allCanonicalZeroArgBodies bs es = true →
+      Trusted.MirSemantics.getElem? es k = some e →
+      ∃ b : Body,
+        Trusted.MirSemantics.getElem? bs k = some b ∧
+        isCanonicalUnitMarkerBody b e.1 e.2 = true
+  | _, [], _, _, _, hGet => by cases hGet
+  | [], _ :: _, _, _, hAll, _ => by nomatch hAll
+  | b₀ :: _, (_, _) :: _, 0, _, hAll, hGet => by
+    injection hGet with hEq
+    subst hEq
+    exact ⟨b₀, rfl, (bool_and_split_local hAll).1⟩
+  | _ :: bs, (_, _) :: es, _ + 1, _, hAll, hGet =>
+    getElem?_body_of_allZeroArg (bs := bs) (es := es)
+      (bool_and_split_local hAll).2 hGet
+
+private theorem bodyContractAt_of_zeroArg {p : Program} {defId : DefId}
+    {c : Spec.BodyContract}
+    (hTag : isZeroArgTag c = true)
+    (hZero : ZeroArgUnitBodyAt p defId (catalogSpec c).1 (catalogSpec c).2) :
+    Spec.BodyContractAt p defId c := by
+  cases c with
+  | mk fin id =>
+    cases fin with
+    | mk val hlt =>
+      cases val with
+      | zero => exact hZero
+      | succ val' =>
+        cases val' with
+        | zero => exact hZero
+        | succ _ => nomatch hTag
+
+private theorem nat_lt_or_add :
+    ∀ (n m : Nat), m < n ∨ ∃ d : Nat, m = n + d
+  | 0, m => Or.inr ⟨m, (Nat.zero_add m).symm⟩
+  | n + 1, 0 => Or.inl (Nat.zero_lt_succ n)
+  | n + 1, m + 1 =>
+    match nat_lt_or_add n m with
+    | Or.inl h => Or.inl (Nat.succ_lt_succ h)
+    | Or.inr ⟨d, hd⟩ => Or.inr ⟨d, by rw [hd, Nat.succ_add]⟩
+
+private theorem all_bodies_verified :
+    ∀ (defId : DefId) (body : Body),
+      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body →
+      BodyVerified Captured.program defId body
+        (Spec.specs.safety body.identity) := by
+  intro defId body hBody
+  cases nat_lt_or_add 70 defId with
+  | inl hLt =>
+    have hPre : Trusted.MirSemantics.getElem? bodiesPrefix defId = some body := by
+      rw [bodiesPrefix, getElem?_take_of_lt 70 defId _ hLt]
+      exact hBody
+    let ⟨_, _, hChk⟩ := getElem?_pair_of_allZeroArg all_prefix_70 hPre
+    have ⟨hCanon, hNonEmpty⟩ := eq_canonicalUnitMarkerBody_of_check hChk
+    exact (canonical_body_verified_and_at rfl rfl rfl hBody hCanon hNonEmpty).1
+  | inr hGe =>
+    let ⟨d, hd⟩ := hGe
+    subst hd
+    cases d with
+    | zero =>
+      change Trusted.MirSemantics.getElem? Captured.program.bodies 70 =
+        some body at hBody
+      have hEq : some Captured.body_70 = some body := hBody
+      injection hEq with hb
+      subst hb
+      exact m70.1
+    | succ d1 =>
+      cases d1 with
+      | zero =>
+        change Trusted.MirSemantics.getElem? Captured.program.bodies 71 =
+          some body at hBody
+        have hEq : some Captured.body_71 = some body := hBody
+        injection hEq with hb
+        subst hb
+        exact m71.1
+      | succ d2 =>
+        cases d2 with
+        | zero =>
+          change Trusted.MirSemantics.getElem? Captured.program.bodies 72 =
+            some body at hBody
+          have hEq : some Captured.body_72 = some body := hBody
+          injection hEq with hb
+          subst hb
+          exact m72.1
+        | succ d3 =>
+          cases d3 with
+          | zero =>
+            change Trusted.MirSemantics.getElem? Captured.program.bodies 73 =
+              some body at hBody
+            have hEq : some Captured.body_73 = some body := hBody
+            injection hEq with hb
+            subst hb
+            exact m73.1
+          | succ k =>
+            have hIdx : 70 + k.succ.succ.succ.succ = 74 + k := by
+              change 70 + (k + 4) = (70 + 4) + k
+              rw [Nat.add_comm k 4, ← Nat.add_assoc]
+            rw [hIdx] at hBody
+            rw [hIdx]
+            have hSuf :
+                Trusted.MirSemantics.getElem? bodiesSuffix k = some body := by
+              rw [bodiesSuffix, getElem?_drop 74 k]
+              exact hBody
+            let ⟨_, _, hChk⟩ := getElem?_pair_of_allZeroArg all_suffix_16 hSuf
+            have ⟨hCanon, hNonEmpty⟩ := eq_canonicalUnitMarkerBody_of_check hChk
+            exact (canonical_body_verified_and_at rfl rfl rfl hBody hCanon
+              hNonEmpty).1
+
+private theorem all_contracts_at :
+    ∀ (defId : DefId) (c : Spec.BodyContract),
+      Trusted.MirSemantics.getElem? Spec.genericUnitCatalog defId = some c →
+      Spec.BodyContractAt Captured.program defId c := by
+  intro defId c hGet
+  cases nat_lt_or_add 70 defId with
+  | inl hLt =>
+    have hPreGet :
+        Trusted.MirSemantics.getElem? (Spec.genericUnitCatalog.take 70) defId =
+          some c := by
+      rw [getElem?_take_of_lt 70 defId _ hLt]
+      exact hGet
+    have hTag := getElem?_tag_of_allZeroArgTags prefix_tags_ok hPreGet
+    have hSpecGet := getElem?_map catalogSpec _ defId c hPreGet
+    let ⟨b, hBodyPre, hChk⟩ :=
+      getElem?_body_of_allZeroArg all_prefix_70 hSpecGet
+    have hBody :
+        Trusted.MirSemantics.getElem? Captured.program.bodies defId = some b := by
+      rw [bodiesPrefix, getElem?_take_of_lt 70 defId _ hLt] at hBodyPre
+      exact hBodyPre
+    have ⟨hCanon, hNonEmpty⟩ := eq_canonicalUnitMarkerBody_of_check hChk
+    exact bodyContractAt_of_zeroArg hTag
+      (canonical_body_verified_and_at (safetyPre := fun _ => True)
+        rfl rfl rfl hBody hCanon hNonEmpty).2
+  | inr hGe =>
+    let ⟨d, hd⟩ := hGe
+    subst hd
+    cases d with
+    | zero =>
+      have hEq : some (contractAt 70 Spec.genericUnitCatalog) = some c := hGet
+      injection hEq with hc
+      subst hc
+      exact m70.2
+    | succ d1 =>
+      cases d1 with
+      | zero =>
+        have hEq : some (contractAt 71 Spec.genericUnitCatalog) = some c := hGet
+        injection hEq with hc
+        subst hc
+        exact m71.2
+      | succ d2 =>
+        cases d2 with
+        | zero =>
+          have hEq : some (contractAt 72 Spec.genericUnitCatalog) = some c := hGet
+          injection hEq with hc
+          subst hc
+          exact m72.2
+        | succ d3 =>
+          cases d3 with
+          | zero =>
+            have hEq : some (contractAt 73 Spec.genericUnitCatalog) = some c := hGet
+            injection hEq with hc
+            subst hc
+            exact m73.2
+          | succ k =>
+            have hIdx : 70 + k.succ.succ.succ.succ = 74 + k := by
+              change 70 + (k + 4) = (70 + 4) + k
+              rw [Nat.add_comm k 4, ← Nat.add_assoc]
+            rw [hIdx] at hGet
+            rw [hIdx]
+            have hSufGet :
+                Trusted.MirSemantics.getElem?
+                  (Spec.genericUnitCatalog.drop 74) k = some c := by
+              rw [getElem?_drop 74 k]
+              exact hGet
+            have hTag := getElem?_tag_of_allZeroArgTags suffix_tags_ok hSufGet
+            have hSpecGet := getElem?_map catalogSpec _ k c hSufGet
+            let ⟨b, hBodySuf, hChk⟩ :=
+              getElem?_body_of_allZeroArg all_suffix_16 hSpecGet
+            have hBody :
+                Trusted.MirSemantics.getElem? Captured.program.bodies (74 + k) =
+                  some b := by
+              rw [bodiesSuffix, getElem?_drop 74 k] at hBodySuf
+              exact hBodySuf
+            have ⟨hCanon, hNonEmpty⟩ := eq_canonicalUnitMarkerBody_of_check hChk
+            exact bodyContractAt_of_zeroArg hTag
+              (canonical_body_verified_and_at (safetyPre := fun _ => True)
+                rfl rfl rfl hBody hCanon hNonEmpty).2
 
 private theorem reverseAux_replicate {α : Type} :
     ∀ (m k : Nat) (a : α),
@@ -1770,11 +757,6 @@ private theorem reverse_replicate {α : Type} (n : Nat) (a : α) :
   change List.reverseAux (List.replicate n a) (List.replicate 0 a) =
     List.replicate n a
   rw [reverseAux_replicate n 0 a, Nat.add_zero]
-
-private theorem list_length_map {α β : Type} (f : α → β) :
-    ∀ (xs : List α), (xs.map f).length = xs.length
-  | [] => rfl
-  | _ :: rest => congrArg Nat.succ (list_length_map f rest)
 
 private theorem list_length_replicate {α : Type} :
     ∀ (n : Nat) (a : α), (List.replicate n a).length = n
@@ -1803,32 +785,25 @@ private theorem list_drop_length {α : Type} :
     change (rest.drop n).length = (rest.length + 1) - (n + 1)
     rw [list_drop_length n rest, Nat.succ_sub_succ]
 
-private theorem list_drop_append_exact {α : Type} :
-    ∀ (xs ys : List α), (xs ++ ys).drop xs.length = ys
-  | [], _ => rfl
-  | _ :: rest, ys => list_drop_append_exact rest ys
-
 private theorem list_take_append_exact {α : Type} :
     ∀ (xs ys : List α), (xs ++ ys).take xs.length = xs
   | [], _ => rfl
   | x :: rest, ys => congrArg (List.cons x) (list_take_append_exact rest ys)
-
-private theorem list_drop_append_of_length {α : Type} {xs ys : List α}
-    {k : Nat} (h : xs.length = k) : (xs ++ ys).drop k = ys := by
-  subst h
-  exact list_drop_append_exact xs ys
 
 private theorem list_take_append_of_length {α : Type} {xs ys : List α}
     {k : Nat} (h : xs.length = k) : (xs ++ ys).take k = xs := by
   subst h
   exact list_take_append_exact xs ys
 
-private theorem list_take_append_drop {α : Type} :
-    ∀ (n : Nat) (xs : List α), xs.take n ++ xs.drop n = xs
-  | 0, _ => rfl
-  | _ + 1, [] => rfl
-  | n + 1, x :: rest =>
-    congrArg (List.cons x) (list_take_append_drop n rest)
+private theorem list_drop_append_exact {α : Type} :
+    ∀ (xs ys : List α), (xs ++ ys).drop xs.length = ys
+  | [], _ => rfl
+  | _ :: rest, ys => list_drop_append_exact rest ys
+
+private theorem list_drop_append_of_length {α : Type} {xs ys : List α}
+    {k : Nat} (h : xs.length = k) : (xs ++ ys).drop k = ys := by
+  subst h
+  exact list_drop_append_exact xs ys
 
 private theorem replicate_add {α : Type} :
     ∀ (m n : Nat) (a : α),
@@ -1837,32 +812,6 @@ private theorem replicate_add {α : Type} :
   | m + 1, n, a => by
     rw [Nat.succ_add]
     exact congrArg (List.cons a) (replicate_add m n a)
-
-private theorem initBytes?_length :
-    ∀ {bs : List AllocByte} {raw : List UInt8},
-      initBytes? bs = some raw → raw.length = bs.length
-  | [], _, h => by
-    injection h with hEq
-    subst hEq
-    rfl
-  | .uninit :: _, _, h => by cases h
-  | .init _ _ :: rest, _, h => by
-    unfold initBytes? at h
-    cases hRest : initBytes? rest with
-    | none => rw [hRest] at h; cases h
-    | some rs =>
-      rw [hRest] at h
-      injection h with hEq
-      subst hEq
-      exact congrArg Nat.succ (initBytes?_length hRest)
-
-private theorem initBytes?_map_init :
-    ∀ (raw : List UInt8),
-      initBytes? (raw.map (fun b => AllocByte.init b none)) = some raw
-  | [] => rfl
-  | _ :: rest => by
-    unfold List.map initBytes?
-    rw [initBytes?_map_init rest]
 
 private theorem initBytes?_append_of_some :
     ∀ {xs ys : List AllocByte} {rx ry : List UInt8},
@@ -1902,142 +851,6 @@ private theorem initBytes?_split :
       refine ⟨b :: rx, ry, ?_, hy⟩
       unfold initBytes?
       rw [hx]
-
-private theorem initBytes?_replicate_zero :
-    ∀ (n : Nat),
-      initBytes? (List.replicate n (AllocByte.init 0 none)) =
-        some (List.replicate n 0)
-  | 0 => rfl
-  | n + 1 => by
-    unfold List.replicate initBytes?
-    rw [initBytes?_replicate_zero n]
-
-private theorem leBytesOfNat_length :
-    ∀ (n value : Nat), (leBytesOfNat n value).length = n
-  | 0, _ => rfl
-  | n + 1, value =>
-    congrArg Nat.succ (leBytesOfNat_length n (Nat.div value 256))
-
-private theorem encodeUInt_length (endian : TargetEndian) (n value : Nat) :
-    (encodeUInt endian n value).length = n := by
-  cases endian with
-  | little => exact leBytesOfNat_length n value
-  | big =>
-    unfold encodeUInt
-    rw [list_length_reverse]
-    exact leBytesOfNat_length n value
-
-private theorem nat_pow_add (a m : Nat) :
-    ∀ (n : Nat), Nat.pow a (m + n) = Nat.pow a m * Nat.pow a n
-  | 0 => by
-    rw [Nat.add_zero]
-    change Nat.pow a m = Nat.pow a m * 1
-    rw [Nat.mul_one]
-  | n + 1 => by
-    change Nat.pow a (m + n) * a = Nat.pow a m * (Nat.pow a n * a)
-    rw [nat_pow_add a m n, Nat.mul_assoc]
-
-private theorem natOfLeBytes_lt :
-    ∀ (raw : List UInt8), natOfLeBytes raw < Nat.pow 2 (8 * raw.length)
-  | [] => Nat.zero_lt_one
-  | b :: rest => by
-    unfold natOfLeBytes
-    change b.toNat + 256 * natOfLeBytes rest <
-      Nat.pow 2 (8 * (rest.length + 1))
-    have hPow : Nat.pow 2 (8 * (rest.length + 1)) =
-        256 * Nat.pow 2 (8 * rest.length) := by
-      rw [Nat.mul_succ, nat_pow_add 2 (8 * rest.length) 8,
-        Nat.mul_comm (Nat.pow 2 (8 * rest.length)) (Nat.pow 2 8)]
-    rw [hPow]
-    have hb : b.toNat < 256 := b.toBitVec.isLt
-    have ih := natOfLeBytes_lt rest
-    have h1 : b.toNat + 256 * natOfLeBytes rest <
-        256 + 256 * natOfLeBytes rest :=
-      Nat.add_lt_add_right hb (256 * natOfLeBytes rest)
-    have h2 : 256 + 256 * natOfLeBytes rest =
-        256 * (natOfLeBytes rest + 1) := by
-      rw [Nat.mul_succ, Nat.add_comm]
-    rw [h2] at h1
-    exact Nat.lt_of_lt_of_le h1 (Nat.mul_le_mul_left 256 ih)
-
-private theorem decodeUInt_lt (endian : TargetEndian) (raw : List UInt8) :
-    decodeUInt endian raw < Nat.pow 2 (8 * raw.length) := by
-  cases endian with
-  | little => exact natOfLeBytes_lt raw
-  | big =>
-    unfold decodeUInt
-    have h := natOfLeBytes_lt raw.reverse
-    rw [list_length_reverse] at h
-    exact h
-
-private theorem nat_pow_256_pos : ∀ (k : Nat), 0 < Nat.pow 256 k
-  | 0 => Nat.zero_lt_one
-  | k + 1 => by
-    change 0 < Nat.pow 256 k * 256
-    exact Nat.mul_pos (nat_pow_256_pos k) (by decide)
-
-private theorem natOfLeBytes_leBytesOfNat :
-    ∀ (k m : Nat),
-      natOfLeBytes (leBytesOfNat k m) = Nat.mod m (Nat.pow 256 k)
-  | 0, m => by
-    change 0 = m % 1
-    exact (Nat.mod_one m).symm
-  | k + 1, m => by
-    dsimp only [leBytesOfNat, natOfLeBytes]
-    rw [natOfLeBytes_leBytesOfNat k (Nat.div m 256)]
-    change (UInt8.ofNat (m % 256)).toNat + 256 * ((m / 256) % Nat.pow 256 k) =
-      m % Nat.pow 256 (k + 1)
-    have hMod256Lt : m % 256 < 256 := Nat.mod_lt m (by decide)
-    have hU8 : (UInt8.ofNat (m % 256)).toNat = m % 256 :=
-      Nat.mod_eq_of_lt hMod256Lt
-    rw [hU8]
-    let p := Nat.pow 256 k
-    have hpPos : 0 < p := nat_pow_256_pos k
-    let q := m / 256
-    have hqModLt : q % p < p := Nat.mod_lt q hpPos
-    have hSmall : m % 256 + 256 * (q % p) < 256 * p := by
-      have h1 : m % 256 + 256 * (q % p) < 256 + 256 * (q % p) :=
-        Nat.add_lt_add_right hMod256Lt (256 * (q % p))
-      have h2 : 256 + 256 * (q % p) = 256 * (q % p + 1) := by
-        rw [Nat.mul_succ, Nat.add_comm]
-      rw [h2] at h1
-      exact Nat.lt_of_lt_of_le h1 (Nat.mul_le_mul_left 256 hqModLt)
-    have hDecomp :
-        m = (m % 256 + 256 * (q % p)) + (256 * p) * (q / p) := by
-      have hm : m = m % 256 + 256 * q := (Nat.mod_add_div m 256).symm
-      have hq : q = q % p + p * (q / p) := (Nat.mod_add_div q p).symm
-      calc
-        m = m % 256 + 256 * q := hm
-        _ = m % 256 + 256 * (q % p + p * (q / p)) :=
-              congrArg (fun x => m % 256 + 256 * x) hq
-        _ = m % 256 + (256 * (q % p) + 256 * (p * (q / p))) := by
-              rw [Nat.mul_add]
-        _ = (m % 256 + 256 * (q % p)) + 256 * (p * (q / p)) :=
-              (Nat.add_assoc _ _ _).symm
-        _ = (m % 256 + 256 * (q % p)) + (256 * p) * (q / p) := by
-              rw [Nat.mul_assoc 256 p (q / p)]
-    have hPowSucc : Nat.pow 256 (k + 1) = 256 * p := by
-      change p * 256 = 256 * p
-      exact Nat.mul_comm p 256
-    rw [hPowSucc]
-    conv => rhs; rw [hDecomp]
-    rw [Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hSmall]
-
-private theorem intLayout_size_eq_byteSize (w : IntWidth) :
-    (intLayout w).size = w.byteSize := by
-  cases w <;> rfl
-
-private theorem intLayout_size_beq_zero (w : IntWidth) :
-    Nat.beq (intLayout w).size 0 = false := by
-  cases w <;> rfl
-
-private theorem two_pow_eight_mul_byteSize (w : IntWidth) :
-    Nat.pow 2 (8 * w.byteSize) = intWidthModulus w := by
-  cases w <;> rfl
-
-private theorem intWidthModulus_le_128 (w : IntWidth) :
-    intWidthModulus w ≤ Nat.pow 2 128 := by
-  cases w <;> decide
 
 private theorem checkVal_bool_inv {v : Val} (h : checkVal v .bool = true) :
     ∃ b : Bool, v = .bool b := by
@@ -2149,7 +962,7 @@ private theorem int_fromBytes (endian : TargetEndian) (w : IntWidth)
     hraw]
   dsimp only [evalConstLit]
   rw [show BitVec.ofNat 128 (decodeUInt endian raw) = bits from rfl,
-    hTrunc, ite_bool_false (bne_self_eq_false bits)]
+    hTrunc, ite_bool_false (bv128_bne_self_eq_false bits)]
   exact ⟨.scalar ⟨w, s, bits⟩, rfl, checkVal_scalar_of_toNat_lt hBitsLt⟩
 
 private theorem int_fromZeros (endian : TargetEndian) (w : IntWidth)
@@ -2369,7 +1182,7 @@ private theorem unalign_u32_roundtrip (x : BitVec 32) :
   refine ⟨bs, m', hEnc, hWr, hRd, ?_⟩
   have hDecRaw : decodeUInt profileTargetEndian raw = x.toNat := by
     dsimp only [raw, profileTargetEndian, encodeUInt, decodeUInt]
-    rw [reverse_reverse, hBitsNat, natOfLeBytes_leBytesOfNat 4 x.toNat]
+    rw [list_reverse_reverse, hBitsNat, natOfLeBytes_leBytesOfNat 4 x.toNat]
     exact Nat.mod_eq_of_lt x.isLt
   have hLenBeq : (!Nat.beq bs.length 4) = false := by
     rw [hBsLen]; rfl
@@ -2387,7 +1200,7 @@ private theorem unalign_u32_roundtrip (x : BitVec 32) :
   dsimp only [evalConstLit]
   rw [hDecRaw]
   rw [show BitVec.ofNat 128 x.toNat = bits from rfl, hTrunc,
-    ite_bool_false (bne_self_eq_false bits)]
+    ite_bool_false (bv128_bne_self_eq_false bits)]
   rfl
 
 private theorem unalign_memory_sound : Spec.UnalignMemorySound := by
@@ -2631,7 +1444,7 @@ private theorem decodeUInt_eight_zero_iff (endian : TargetEndian)
     constructor
     · intro hRev
       have h1 := congrArg List.reverse hRev
-      rw [reverse_reverse, reverse_replicate] at h1
+      rw [list_reverse_reverse, reverse_replicate] at h1
       exact h1
     · intro hRaw
       rw [hRaw, reverse_replicate]
@@ -2666,16 +1479,9 @@ private theorem generic_wrapper_and_array_model_spec :
 
 /-! ## Top-Level Proof-Unit Theorem -/
 
-theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, bodies_unique_identities, ?_, ?_⟩
-  · intro defId body found
-    have hSub := bodiesVerified_getElem all_bodies_verified defId body found
-    rw [Nat.zero_add] at hSub
-    exact hSub
-  · refine ⟨⟨rfl, ?_⟩, generic_wrapper_and_array_model_spec⟩
-    intro defId c found
-    have hSub := allContractsAt_getElem all_contracts_at defId c found
-    rw [Nat.zero_add] at hSub
-    exact hSub
+theorem verify : Expected.claim :=
+  ⟨rfl, rfl, rfl, rfl, rfl, bodies_unique_identities,
+   all_bodies_verified,
+   ⟨⟨rfl, all_contracts_at⟩, generic_wrapper_and_array_model_spec⟩⟩
 
 end Proof

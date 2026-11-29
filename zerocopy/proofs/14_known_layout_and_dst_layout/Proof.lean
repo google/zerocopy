@@ -9,6 +9,7 @@
 prelude
 import Expected
 import Anneal.MirWp
+import Anneal.MirWp.MarkerCrate
 import Anneal.InitLemmas
 import Anneal.RepAlgebra.Dst
 
@@ -17,662 +18,68 @@ set_option maxRecDepth 16384
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open Anneal.MirWp.MarkerCrate
 
 /-! ## Part 1: Selected `KnownLayout` MIR Sealing-Marker Verification -/
 
-private theorem total_of_runs {defId : DefId} {body : Body}
-    {fuel : Nat} {args : List Val} {ret : Val}
-    (h_body :
-      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_args : ValidEntryArgs body args)
-    (h_runs : Runs body fuel args ret) :
-    Spec.ReturnsTotal Captured.program defId args ret := by
-  let ⟨fuel', h_execState⟩ := executes_iff_wpState.mp (run_executes h_runs)
-  have h_execProg :
-      execProg (entryProgForBody Captured.program defId) fuel' { args := args }
-        (fun outcome => outcome = .returned ⟨ret, ⟨[]⟩⟩) := by
-    unfold execProg
-    rw [initState_entryProgForBody h_body h_adm h_args]
-    exact (execOutcomeState_entryProg_iff h_body
-      (isSingleFrame0_mkState 0 0 _)).mpr h_execState
-  have h_all := spec_and_behavior_of_wp_eq (wpProg_of_execProg h_execProg)
-  exact ⟨h_all.2.2.2 _ rfl, h_all.2.2.1, h_all.2.1⟩
+private theorem list_take_append_drop {α : Type} :
+    ∀ (n : Nat) (xs : List α), xs.take n ++ xs.drop n = xs
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | n + 1, x :: xs => congrArg (List.cons x) (list_take_append_drop n xs)
 
-private theorem marker_safe_and_at {defId : DefId} {body : Body}
-    {identity : String}
-    (h_body :
-      Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_id : body.identity = identity)
-    (h_safe : body.isUnsafe = false)
-    (h_argc : body.argumentCount = 0)
-    (h_tys : (body.locals.drop 1).take body.argumentCount = [])
-    (h_args : ValidEntryArgs body [])
-    (h_runs : Runs body 2 [] .unit)
-    (h_step1 : ∀ mem : MemoryState,
-      evalStep Captured.program 0
-        { frames := [⟨defId, 0, 0, [.immediate none], none, none, none⟩],
-           callerMem := ⟨[]⟩, mem := mem } =
-      .step
-        { frames := [⟨defId, 0, 1, [.immediate (some .unit)], none, none, none⟩],
-           callerMem := ⟨[]⟩, mem := mem })
-    (h_step2 : ∀ mem : MemoryState,
-      evalStep Captured.program 0
-        { frames := [⟨defId, 0, 1, [.immediate (some .unit)], none, none, none⟩],
-           callerMem := ⟨[]⟩, mem := mem } =
-      .done (.returned ⟨.unit, ⟨[]⟩⟩)) :
-    BodyVerified Captured.program defId body
-      (Spec.specs.safety body.identity) ∧
-    Spec.UnitMarkerAt Captured.program defId identity := by
-  refine ⟨?_, ⟨body, h_body, h_id, h_safe, h_argc,
-    total_of_runs h_body h_adm h_args h_runs, fun mem =>
-      ⟨{ frames := [⟨defId, 0, 1, [.immediate (some .unit)], none, none, none⟩],
-          callerMem := ⟨[]⟩, mem := mem },
-       ⟨0, rfl, h_step1 mem⟩, rfl, ⟨0, rfl, h_step2 mem⟩⟩⟩⟩
-  refine bodyVerified_of_safe h_body h_adm (fun args valid _ => ?_)
-  have hMatch : checkArgsMatch args [] = true := by
-    unfold ValidEntryArgs at valid
-    rw [h_tys] at valid
-    exact valid
-  have hNil : args = [] := checkArgsMatch_nil_iff.mp hMatch
-  subst hNil
-  exact (run_initial_success h_runs).1
+private theorem list_drop_drop {α : Type} :
+    ∀ (m n : Nat) (xs : List α), (xs.drop n).drop m = xs.drop (n + m)
+  | _, 0, xs => by rw [Nat.zero_add]; rfl
+  | m, n + 1, [] => by
+    rw [Nat.succ_add]
+    change List.drop m [] = []
+    cases m <;> rfl
+  | m, n + 1, _ :: xs => by
+    rw [Nat.succ_add]
+    exact list_drop_drop m n xs
 
-private theorem string_mk_eq :
-    ∀ {b1 b2 : ByteArray} {h1 : ByteArray.IsValidUTF8 b1}
-      {h2 : ByteArray.IsValidUTF8 b2},
-      b1 = b2 → (⟨b1, h1⟩ : String) = ⟨b2, h2⟩
-  | _, _, _, _, rfl => rfl
+private theorem all_canonical_split (n : Nat) {bs : List Body} {ids : List String}
+    (h1 : allCanonicalUnitMarkers (bs.take n) (ids.take n) = true)
+    (h2 : allCanonicalUnitMarkers (bs.drop n) (ids.drop n) = true) :
+    allCanonicalUnitMarkers bs ids = true := by
+  rw [← list_take_append_drop n bs, ← list_take_append_drop n ids]
+  exact allCanonicalUnitMarkers_append h1 h2
 
-private theorem stringAppend_ofList (a b : List Char) :
-    stringAppend (String.ofList a) (String.ofList b) =
-      String.ofList (a ++ b) := by
-  refine string_mk_eq ?_
-  change (List.toByteArray (a.flatMap String.utf8EncodeChar)).append
-      (List.toByteArray (b.flatMap String.utf8EncodeChar)) =
-    List.toByteArray ((a ++ b).flatMap String.utf8EncodeChar)
-  rw [@List.flatMap_append _ _ a b String.utf8EncodeChar]
-  exact Eq.symm (@List.toByteArray_append'
-    (a.flatMap String.utf8EncodeChar) (b.flatMap String.utf8EncodeChar))
+private theorem all_canonical_split_drop (k n : Nat) {bs : List Body} {ids : List String}
+    (h1 : allCanonicalUnitMarkers ((bs.drop k).take n) ((ids.drop k).take n) = true)
+    (h2 : allCanonicalUnitMarkers (bs.drop (k + n)) (ids.drop (k + n)) = true) :
+    allCanonicalUnitMarkers (bs.drop k) (ids.drop k) = true := by
+  refine all_canonical_split n h1 ?_
+  rw [list_drop_drop, list_drop_drop]
+  exact h2
 
-private def idAt : Nat → List String → String
-  | _, [] => ""
-  | 0, s :: _ => s
-  | n + 1, _ :: rest => idAt n rest
+private theorem all_chunk_0 :
+    allCanonicalUnitMarkers (Captured.program.bodies.take 10)
+      (Spec.knownLayoutMarkerIdentities.take 10) = true := rfl
 
-private theorem m00 :
-    BodyVerified Captured.program 0 Captured.body_0
-      (Spec.specs.safety Captured.body_0.identity) ∧
-    Spec.UnitMarkerAt Captured.program 0
-      (idAt 0 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_0, Captured.Shard_000.body_0, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_chunk_1 :
+    allCanonicalUnitMarkers ((Captured.program.bodies.drop 10).take 10)
+      ((Spec.knownLayoutMarkerIdentities.drop 10).take 10) = true := rfl
 
-private theorem m01 :
-    BodyVerified Captured.program 1 Captured.body_1
-      (Spec.specs.safety Captured.body_1.identity) ∧
-    Spec.UnitMarkerAt Captured.program 1
-      (idAt 1 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_1, Captured.Shard_000.body_1, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_chunk_2 :
+    allCanonicalUnitMarkers ((Captured.program.bodies.drop 20).take 10)
+      ((Spec.knownLayoutMarkerIdentities.drop 20).take 10) = true := rfl
 
-private theorem m02 :
-    BodyVerified Captured.program 2 Captured.body_2
-      (Spec.specs.safety Captured.body_2.identity) ∧
-    Spec.UnitMarkerAt Captured.program 2
-      (idAt 2 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_2, Captured.Shard_000.body_2, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_chunk_3 :
+    allCanonicalUnitMarkers ((Captured.program.bodies.drop 30).take 10)
+      ((Spec.knownLayoutMarkerIdentities.drop 30).take 10) = true := rfl
 
-private theorem m03 :
-    BodyVerified Captured.program 3 Captured.body_3
-      (Spec.specs.safety Captured.body_3.identity) ∧
-    Spec.UnitMarkerAt Captured.program 3
-      (idAt 3 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_3, Captured.Shard_000.body_3, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
+private theorem all_chunk_4 :
+    allCanonicalUnitMarkers (Captured.program.bodies.drop 40)
+      (Spec.knownLayoutMarkerIdentities.drop 40) = true := rfl
 
-private theorem m04 :
-    BodyVerified Captured.program 4 Captured.body_4
-      (Spec.specs.safety Captured.body_4.identity) ∧
-    Spec.UnitMarkerAt Captured.program 4
-      (idAt 4 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_4, Captured.Shard_000.body_4, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m05 :
-    BodyVerified Captured.program 5 Captured.body_5
-      (Spec.specs.safety Captured.body_5.identity) ∧
-    Spec.UnitMarkerAt Captured.program 5
-      (idAt 5 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_5, Captured.Shard_000.body_5, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m06 :
-    BodyVerified Captured.program 6 Captured.body_6
-      (Spec.specs.safety Captured.body_6.identity) ∧
-    Spec.UnitMarkerAt Captured.program 6
-      (idAt 6 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_6, Captured.Shard_000.body_6, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m07 :
-    BodyVerified Captured.program 7 Captured.body_7
-      (Spec.specs.safety Captured.body_7.identity) ∧
-    Spec.UnitMarkerAt Captured.program 7
-      (idAt 7 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_7, Captured.Shard_000.body_7, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m08 :
-    BodyVerified Captured.program 8 Captured.body_8
-      (Spec.specs.safety Captured.body_8.identity) ∧
-    Spec.UnitMarkerAt Captured.program 8
-      (idAt 8 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_8, Captured.Shard_000.body_8, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m09 :
-    BodyVerified Captured.program 9 Captured.body_9
-      (Spec.specs.safety Captured.body_9.identity) ∧
-    Spec.UnitMarkerAt Captured.program 9
-      (idAt 9 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_9, Captured.Shard_000.body_9, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m10 :
-    BodyVerified Captured.program 10 Captured.body_10
-      (Spec.specs.safety Captured.body_10.identity) ∧
-    Spec.UnitMarkerAt Captured.program 10
-      (idAt 10 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_10, Captured.Shard_001.body_0, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m11 :
-    BodyVerified Captured.program 11 Captured.body_11
-      (Spec.specs.safety Captured.body_11.identity) ∧
-    Spec.UnitMarkerAt Captured.program 11
-      (idAt 11 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_11, Captured.Shard_001.body_1, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m12 :
-    BodyVerified Captured.program 12 Captured.body_12
-      (Spec.specs.safety Captured.body_12.identity) ∧
-    Spec.UnitMarkerAt Captured.program 12
-      (idAt 12 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_12, Captured.Shard_001.body_2, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m13 :
-    BodyVerified Captured.program 13 Captured.body_13
-      (Spec.specs.safety Captured.body_13.identity) ∧
-    Spec.UnitMarkerAt Captured.program 13
-      (idAt 13 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_13, Captured.Shard_001.body_3, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m14 :
-    BodyVerified Captured.program 14 Captured.body_14
-      (Spec.specs.safety Captured.body_14.identity) ∧
-    Spec.UnitMarkerAt Captured.program 14
-      (idAt 14 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_14, Captured.Shard_001.body_4, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m15 :
-    BodyVerified Captured.program 15 Captured.body_15
-      (Spec.specs.safety Captured.body_15.identity) ∧
-    Spec.UnitMarkerAt Captured.program 15
-      (idAt 15 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_15, Captured.Shard_001.body_5, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m16 :
-    BodyVerified Captured.program 16 Captured.body_16
-      (Spec.specs.safety Captured.body_16.identity) ∧
-    Spec.UnitMarkerAt Captured.program 16
-      (idAt 16 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_16, Captured.Shard_001.body_6, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m17 :
-    BodyVerified Captured.program 17 Captured.body_17
-      (Spec.specs.safety Captured.body_17.identity) ∧
-    Spec.UnitMarkerAt Captured.program 17
-      (idAt 17 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_17, Captured.Shard_001.body_7, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m18 :
-    BodyVerified Captured.program 18 Captured.body_18
-      (Spec.specs.safety Captured.body_18.identity) ∧
-    Spec.UnitMarkerAt Captured.program 18
-      (idAt 18 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_18, Captured.Shard_001.body_8, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m19 :
-    BodyVerified Captured.program 19 Captured.body_19
-      (Spec.specs.safety Captured.body_19.identity) ∧
-    Spec.UnitMarkerAt Captured.program 19
-      (idAt 19 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_19, Captured.Shard_001.body_9, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m20 :
-    BodyVerified Captured.program 20 Captured.body_20
-      (Spec.specs.safety Captured.body_20.identity) ∧
-    Spec.UnitMarkerAt Captured.program 20
-      (idAt 20 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_20, Captured.Shard_002.body_0, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m21 :
-    BodyVerified Captured.program 21 Captured.body_21
-      (Spec.specs.safety Captured.body_21.identity) ∧
-    Spec.UnitMarkerAt Captured.program 21
-      (idAt 21 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_21, Captured.Shard_002.body_1, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m22 :
-    BodyVerified Captured.program 22 Captured.body_22
-      (Spec.specs.safety Captured.body_22.identity) ∧
-    Spec.UnitMarkerAt Captured.program 22
-      (idAt 22 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_22, Captured.Shard_002.body_2, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m23 :
-    BodyVerified Captured.program 23 Captured.body_23
-      (Spec.specs.safety Captured.body_23.identity) ∧
-    Spec.UnitMarkerAt Captured.program 23
-      (idAt 23 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_23, Captured.Shard_002.body_3, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m24 :
-    BodyVerified Captured.program 24 Captured.body_24
-      (Spec.specs.safety Captured.body_24.identity) ∧
-    Spec.UnitMarkerAt Captured.program 24
-      (idAt 24 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_24, Captured.Shard_002.body_4, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m25 :
-    BodyVerified Captured.program 25 Captured.body_25
-      (Spec.specs.safety Captured.body_25.identity) ∧
-    Spec.UnitMarkerAt Captured.program 25
-      (idAt 25 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_25, Captured.Shard_002.body_5, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m26 :
-    BodyVerified Captured.program 26 Captured.body_26
-      (Spec.specs.safety Captured.body_26.identity) ∧
-    Spec.UnitMarkerAt Captured.program 26
-      (idAt 26 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_26, Captured.Shard_002.body_6, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m27 :
-    BodyVerified Captured.program 27 Captured.body_27
-      (Spec.specs.safety Captured.body_27.identity) ∧
-    Spec.UnitMarkerAt Captured.program 27
-      (idAt 27 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_27, Captured.Shard_002.body_7, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m28 :
-    BodyVerified Captured.program 28 Captured.body_28
-      (Spec.specs.safety Captured.body_28.identity) ∧
-    Spec.UnitMarkerAt Captured.program 28
-      (idAt 28 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_28, Captured.Shard_002.body_8, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m29 :
-    BodyVerified Captured.program 29 Captured.body_29
-      (Spec.specs.safety Captured.body_29.identity) ∧
-    Spec.UnitMarkerAt Captured.program 29
-      (idAt 29 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_29, Captured.Shard_002.body_9, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m30 :
-    BodyVerified Captured.program 30 Captured.body_30
-      (Spec.specs.safety Captured.body_30.identity) ∧
-    Spec.UnitMarkerAt Captured.program 30
-      (idAt 30 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_30, Captured.Shard_002.body_10, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m31 :
-    BodyVerified Captured.program 31 Captured.body_31
-      (Spec.specs.safety Captured.body_31.identity) ∧
-    Spec.UnitMarkerAt Captured.program 31
-      (idAt 31 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_31, Captured.Shard_003.body_0, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m32 :
-    BodyVerified Captured.program 32 Captured.body_32
-      (Spec.specs.safety Captured.body_32.identity) ∧
-    Spec.UnitMarkerAt Captured.program 32
-      (idAt 32 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_32, Captured.Shard_003.body_1, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m33 :
-    BodyVerified Captured.program 33 Captured.body_33
-      (Spec.specs.safety Captured.body_33.identity) ∧
-    Spec.UnitMarkerAt Captured.program 33
-      (idAt 33 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_33, Captured.Shard_003.body_2, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m34 :
-    BodyVerified Captured.program 34 Captured.body_34
-      (Spec.specs.safety Captured.body_34.identity) ∧
-    Spec.UnitMarkerAt Captured.program 34
-      (idAt 34 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_34, Captured.Shard_003.body_3, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m35 :
-    BodyVerified Captured.program 35 Captured.body_35
-      (Spec.specs.safety Captured.body_35.identity) ∧
-    Spec.UnitMarkerAt Captured.program 35
-      (idAt 35 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_35, Captured.Shard_003.body_4, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m36 :
-    BodyVerified Captured.program 36 Captured.body_36
-      (Spec.specs.safety Captured.body_36.identity) ∧
-    Spec.UnitMarkerAt Captured.program 36
-      (idAt 36 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_36, Captured.Shard_003.body_5, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m37 :
-    BodyVerified Captured.program 37 Captured.body_37
-      (Spec.specs.safety Captured.body_37.identity) ∧
-    Spec.UnitMarkerAt Captured.program 37
-      (idAt 37 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_37, Captured.Shard_003.body_6, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m38 :
-    BodyVerified Captured.program 38 Captured.body_38
-      (Spec.specs.safety Captured.body_38.identity) ∧
-    Spec.UnitMarkerAt Captured.program 38
-      (idAt 38 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_38, Captured.Shard_004.body_0, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m39 :
-    BodyVerified Captured.program 39 Captured.body_39
-      (Spec.specs.safety Captured.body_39.identity) ∧
-    Spec.UnitMarkerAt Captured.program 39
-      (idAt 39 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_39, Captured.Shard_004.body_1, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private theorem m40 :
-    BodyVerified Captured.program 40 Captured.body_40
-      (Spec.specs.safety Captured.body_40.identity) ∧
-    Spec.UnitMarkerAt Captured.program 40
-      (idAt 40 Spec.knownLayoutMarkerIdentities) :=
-  marker_safe_and_at rfl rfl
-    (by simp only [Captured.body_40, Captured.Shard_004.body_2, Spec.knownLayoutMarkerIdentities,
-      idAt, stringAppend_ofList, List.cons_append, List.nil_append])
-    rfl rfl rfl rfl rfl (fun _ => rfl) (fun _ => rfl)
-
-private noncomputable def BodiesVerifiedFrom (program : Program) :
-    Nat → List Body → Prop
-  | _, [] => True
-  | idx, body :: rest =>
-    BodyVerified program idx body (Spec.specs.safety body.identity) ∧
-      BodiesVerifiedFrom program (idx + 1) rest
-
-private theorem bodiesVerified_nil (idx : Nat) :
-    BodiesVerifiedFrom Captured.program idx [] := trivial
-
-private theorem bodiesVerified_cons {idx : Nat} {body : Body}
-    {rest : List Body}
-    (hHead :
-      BodyVerified Captured.program idx body
-        (Spec.specs.safety body.identity))
-    (hTail : BodiesVerifiedFrom Captured.program (idx + 1) rest) :
-    BodiesVerifiedFrom Captured.program idx (body :: rest) :=
-  ⟨hHead, hTail⟩
-
-private theorem bodiesVerified_getElem :
-    ∀ {bs : List Body} {base : Nat} (i : Nat) (body : Body),
-      BodiesVerifiedFrom Captured.program base bs →
-      Trusted.MirSemantics.getElem? bs i = some body →
-      BodyVerified Captured.program (base + i) body
-        (Spec.specs.safety body.identity)
-  | [], _, _, _, _, h => by cases h
-  | b :: _, base, 0, body, ⟨hHead, _⟩, h => by
-    injection h with hEq
-    subst hEq
-    rw [Nat.add_zero]
-    exact hHead
-  | _ :: rest, base, i + 1, body, ⟨_, hTail⟩, h => by
-    have hSub := bodiesVerified_getElem i body hTail h
-    have hIdx : (base + 1) + i = base + (i + 1) := by
-      rw [Nat.add_assoc, Nat.add_comm 1 i]
-    rw [hIdx] at hSub
-    exact hSub
-
-private noncomputable def AllMarkersAtFrom (program : Program) :
-    Nat → List String → Prop
-  | _, [] => True
-  | idx, identity :: rest =>
-    Spec.UnitMarkerAt program idx identity ∧
-      AllMarkersAtFrom program (idx + 1) rest
-
-private theorem allMarkersAt_nil (idx : Nat) :
-    AllMarkersAtFrom Captured.program idx [] := trivial
-
-private theorem allMarkersAt_cons {idx : Nat} {identity : String}
-    {rest : List String}
-    (hHead : Spec.UnitMarkerAt Captured.program idx identity)
-    (hTail : AllMarkersAtFrom Captured.program (idx + 1) rest) :
-    AllMarkersAtFrom Captured.program idx (identity :: rest) :=
-  ⟨hHead, hTail⟩
-
-private theorem allMarkersAt_getElem :
-    ∀ {ids : List String} {base : Nat} (i : Nat) (identity : String),
-      AllMarkersAtFrom Captured.program base ids →
-      Trusted.MirSemantics.getElem? ids i = some identity →
-      Spec.UnitMarkerAt Captured.program (base + i) identity
-  | [], _, _, _, _, h => by cases h
-  | id0 :: _, base, 0, identity, ⟨hHead, _⟩, h => by
-    injection h with hEq
-    subst hEq
-    rw [Nat.add_zero]
-    exact hHead
-  | _ :: rest, base, i + 1, identity, ⟨_, hTail⟩, h => by
-    have hSub := allMarkersAt_getElem i identity hTail h
-    have hIdx : (base + 1) + i = base + (i + 1) := by
-      rw [Nat.add_assoc, Nat.add_comm 1 i]
-    rw [hIdx] at hSub
-    exact hSub
-
-private theorem all_bodies_verified :
-    BodiesVerifiedFrom Captured.program 0 Captured.program.bodies := by
-  refine bodiesVerified_cons m00.1 ?_
-  refine bodiesVerified_cons m01.1 ?_
-  refine bodiesVerified_cons m02.1 ?_
-  refine bodiesVerified_cons m03.1 ?_
-  refine bodiesVerified_cons m04.1 ?_
-  refine bodiesVerified_cons m05.1 ?_
-  refine bodiesVerified_cons m06.1 ?_
-  refine bodiesVerified_cons m07.1 ?_
-  refine bodiesVerified_cons m08.1 ?_
-  refine bodiesVerified_cons m09.1 ?_
-  refine bodiesVerified_cons m10.1 ?_
-  refine bodiesVerified_cons m11.1 ?_
-  refine bodiesVerified_cons m12.1 ?_
-  refine bodiesVerified_cons m13.1 ?_
-  refine bodiesVerified_cons m14.1 ?_
-  refine bodiesVerified_cons m15.1 ?_
-  refine bodiesVerified_cons m16.1 ?_
-  refine bodiesVerified_cons m17.1 ?_
-  refine bodiesVerified_cons m18.1 ?_
-  refine bodiesVerified_cons m19.1 ?_
-  refine bodiesVerified_cons m20.1 ?_
-  refine bodiesVerified_cons m21.1 ?_
-  refine bodiesVerified_cons m22.1 ?_
-  refine bodiesVerified_cons m23.1 ?_
-  refine bodiesVerified_cons m24.1 ?_
-  refine bodiesVerified_cons m25.1 ?_
-  refine bodiesVerified_cons m26.1 ?_
-  refine bodiesVerified_cons m27.1 ?_
-  refine bodiesVerified_cons m28.1 ?_
-  refine bodiesVerified_cons m29.1 ?_
-  refine bodiesVerified_cons m30.1 ?_
-  refine bodiesVerified_cons m31.1 ?_
-  refine bodiesVerified_cons m32.1 ?_
-  refine bodiesVerified_cons m33.1 ?_
-  refine bodiesVerified_cons m34.1 ?_
-  refine bodiesVerified_cons m35.1 ?_
-  refine bodiesVerified_cons m36.1 ?_
-  refine bodiesVerified_cons m37.1 ?_
-  refine bodiesVerified_cons m38.1 ?_
-  refine bodiesVerified_cons m39.1 ?_
-  refine bodiesVerified_cons m40.1 ?_
-  exact bodiesVerified_nil _
-
-private theorem all_markers_at :
-    AllMarkersAtFrom Captured.program 0 Spec.knownLayoutMarkerIdentities := by
-  refine allMarkersAt_cons m00.2 ?_
-  refine allMarkersAt_cons m01.2 ?_
-  refine allMarkersAt_cons m02.2 ?_
-  refine allMarkersAt_cons m03.2 ?_
-  refine allMarkersAt_cons m04.2 ?_
-  refine allMarkersAt_cons m05.2 ?_
-  refine allMarkersAt_cons m06.2 ?_
-  refine allMarkersAt_cons m07.2 ?_
-  refine allMarkersAt_cons m08.2 ?_
-  refine allMarkersAt_cons m09.2 ?_
-  refine allMarkersAt_cons m10.2 ?_
-  refine allMarkersAt_cons m11.2 ?_
-  refine allMarkersAt_cons m12.2 ?_
-  refine allMarkersAt_cons m13.2 ?_
-  refine allMarkersAt_cons m14.2 ?_
-  refine allMarkersAt_cons m15.2 ?_
-  refine allMarkersAt_cons m16.2 ?_
-  refine allMarkersAt_cons m17.2 ?_
-  refine allMarkersAt_cons m18.2 ?_
-  refine allMarkersAt_cons m19.2 ?_
-  refine allMarkersAt_cons m20.2 ?_
-  refine allMarkersAt_cons m21.2 ?_
-  refine allMarkersAt_cons m22.2 ?_
-  refine allMarkersAt_cons m23.2 ?_
-  refine allMarkersAt_cons m24.2 ?_
-  refine allMarkersAt_cons m25.2 ?_
-  refine allMarkersAt_cons m26.2 ?_
-  refine allMarkersAt_cons m27.2 ?_
-  refine allMarkersAt_cons m28.2 ?_
-  refine allMarkersAt_cons m29.2 ?_
-  refine allMarkersAt_cons m30.2 ?_
-  refine allMarkersAt_cons m31.2 ?_
-  refine allMarkersAt_cons m32.2 ?_
-  refine allMarkersAt_cons m33.2 ?_
-  refine allMarkersAt_cons m34.2 ?_
-  refine allMarkersAt_cons m35.2 ?_
-  refine allMarkersAt_cons m36.2 ?_
-  refine allMarkersAt_cons m37.2 ?_
-  refine allMarkersAt_cons m38.2 ?_
-  refine allMarkersAt_cons m39.2 ?_
-  refine allMarkersAt_cons m40.2 ?_
-  exact allMarkersAt_nil _
+private theorem all_canonical_markers :
+    allCanonicalUnitMarkers Captured.program.bodies Spec.knownLayoutMarkerIdentities = true :=
+  all_canonical_split 10 all_chunk_0 <|
+  all_canonical_split_drop 10 10 all_chunk_1 <|
+  all_canonical_split_drop 20 10 all_chunk_2 <|
+  all_canonical_split_drop 30 10 all_chunk_3 all_chunk_4
 
 private theorem bodies_unique_identities :
     bodiesHaveUniqueIdentities Captured.program.bodies = true := rfl
@@ -3456,16 +2863,11 @@ private theorem dst_layout_spec : Spec.DstLayoutSpec :=
 
 /-! ## Top-Level Proof-Unit Theorem -/
 
-theorem verify : Expected.claim := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, bodies_unique_identities, ?_, ?_⟩
-  · intro defId body found
-    have hSub := bodiesVerified_getElem defId body all_bodies_verified found
-    rw [Nat.zero_add] at hSub
-    exact hSub
-  · refine ⟨⟨rfl, ?_⟩, dst_layout_spec⟩
-    intro defId identity found
-    have hSub := allMarkersAt_getElem defId identity all_markers_at found
-    rw [Nat.zero_add] at hSub
-    exact hSub
+theorem verify : Expected.claim :=
+  ⟨rfl, rfl, rfl, rfl, rfl, bodies_unique_identities,
+   bodiesVerified_of_allCanonicalUnitMarkers rfl rfl rfl all_canonical_markers,
+   ⟨⟨length_eq_of_allCanonicalUnitMarkers all_canonical_markers,
+     unitMarkerMemAt_of_allCanonicalUnitMarkers rfl rfl rfl all_canonical_markers⟩,
+    dst_layout_spec⟩⟩
 
 end Proof
