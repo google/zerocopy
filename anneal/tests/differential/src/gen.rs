@@ -2949,237 +2949,29 @@ mod tests {
 
     #[test]
     fn splitmix64_case_generation_is_deterministic_and_independent() {
-        let cfg = GenConfig { master_seed: 4242, max_stmts: 6, ub_ratio: 0.25, default_fuel: 500 };
-        let a = generate_case(&cfg, 17);
-        let b = generate_case(&cfg, 17);
-        assert_eq!(a, b);
-        assert_eq!(a.render_standalone(), b.render_standalone());
-
-        let c = generate_case(&cfg, 18);
-        assert_ne!(a.render_fn_item(), c.render_fn_item());
-
-        assert!(GenConfig { max_stmts: 0, ..cfg.clone() }.validate().is_err());
-        assert!(GenConfig { max_stmts: 21, ..cfg.clone() }.validate().is_err());
-        assert!(GenConfig { ub_ratio: 0.90, ..cfg.clone() }.validate().is_err());
-        assert!(GenConfig { default_fuel: 0, ..cfg }.validate().is_err());
-
-        // Find a ScopeControl loop-variant case and verify effective fuel
-        // is capped at `min(default_fuel, 40)` both above and below `40`.
-        let hi_cfg = GenConfig {
-            master_seed: 20_261_124,
-            max_stmts: 6,
-            ub_ratio: 0.20,
-            default_fuel: 1_500,
-        };
-        let lo_cfg = GenConfig { default_fuel: 12, ..hi_cfg };
-        let mut saw_loop_scope = false;
-        for idx in 0..64 {
-            let hi_p = generate_case(&hi_cfg, idx);
-            if hi_p.category == GenCategory::ScopeControl && hi_p.fuel != hi_cfg.default_fuel {
-                assert_eq!(hi_p.fuel, 40);
-                let lo_p = generate_case(&lo_cfg, idx);
-                assert_eq!(lo_p.fuel, 12);
-                saw_loop_scope = true;
-                break;
-            }
-        }
-        assert!(saw_loop_scope, "expected ScopeControl fuel-exhaustion case");
+        tests_determinism_and_liveness::splitmix64_case_generation_is_deterministic_and_independent(
+        );
     }
 
     #[test]
     fn campaign_covers_all_four_categories_and_renders_valid_rust_items() {
-        let cfg = GenConfig::default();
-        let progs = generate_campaign(&cfg, 64);
-        assert_eq!(progs.len(), 64);
-
-        let safe = progs.iter().filter(|p| p.category == GenCategory::SafeAdmitted).count();
-        let boundary = progs.iter().filter(|p| p.category == GenCategory::BoundaryEdgeCase).count();
-        let ub = progs.iter().filter(|p| p.category == GenCategory::TargetedUbProbe).count();
-        let scope = progs.iter().filter(|p| p.category == GenCategory::ScopeControl).count();
-
-        assert!(safe > 0, "expected SafeAdmitted cases");
-        assert!(boundary > 0, "expected BoundaryEdgeCase cases");
-        assert!(ub > 0, "expected TargetedUbProbe cases");
-        assert!(scope > 0, "expected ScopeControl cases");
-
-        let refs: Vec<&GenProgram> = progs.iter().collect();
-        let batch_src = render_batch_crate(&refs);
-        assert!(batch_src.contains("#![allow("));
-        assert!(!batch_src.contains("core_intrinsics"));
-        assert!(batch_src.contains("pub enum GenSignedTag"));
-        assert!(batch_src.contains("pub enum GenZstUnit"));
-        for p in &progs {
-            assert!(batch_src.contains(&format!("fn {}(", p.fn_name)));
-            assert!(p.node_count() >= 1);
-        }
+        tests_determinism_and_liveness::campaign_covers_all_four_categories_and_renders_valid_rust_items();
     }
 
     #[test]
     fn safe_admitted_programs_keep_locals_live_in_return_and_use_non_copy_move_reinit() {
-        let cfg = GenConfig {
-            master_seed: 20_261_124,
-            max_stmts: 8,
-            ub_ratio: 0.20,
-            default_fuel: 1_500,
-        };
-        let progs = generate_campaign(&cfg, 200);
-        let safe_progs: Vec<&GenProgram> =
-            progs.iter().filter(|p| p.category == GenCategory::SafeAdmitted).collect();
-        assert!(!safe_progs.is_empty());
-
-        let unit_returns = progs
-            .iter()
-            .filter(|p| p.category.counts_toward_admission() && p.ret_ty == GenType::Unit)
-            .count();
-        let eligible = progs.iter().filter(|p| p.category.counts_toward_admission()).count();
-        assert!(
-            (unit_returns as f64) <= (eligible as f64) * 0.02 + 1.0,
-            "unit return rate too high: {unit_returns}/{eligible}"
-        );
-
-        let mut saw_move_reinit = false;
-        for p in safe_progs {
-            assert_ne!(p.ret_ty, GenType::Unit, "SafeAdmitted must return a value");
-            let mix_idx = p.locals.len() - 1;
-            assert_eq!(p.locals[mix_idx].ty, GenType::Int(IntKind::U128));
-            let mut p_ret = BTreeSet::new();
-            let mut l_ret = BTreeSet::new();
-            p.ret_expr.collect_refs(&mut p_ret, &mut l_ret);
-            assert!(
-                l_ret.contains(&mix_idx),
-                "{}: return expression must consume u128 mixer local v{mix_idx}",
-                p.case_id
-            );
-
-            let mut p_body = BTreeSet::new();
-            let mut l_body = BTreeSet::new();
-            for s in &p.body {
-                s.collect_refs(&mut p_body, &mut l_body);
-            }
-            for idx in 0..mix_idx {
-                assert!(
-                    l_body.contains(&idx),
-                    "{}: local v{idx} missing from post-body u128 mixer fold",
-                    p.case_id
-                );
-            }
-            let rendered = p.render_fn_item();
-            assert!(
-                rendered.contains(">> (64u32)"),
-                "{}: expected u128 high-bit xor-fold in rendered function",
-                p.case_id
-            );
-            fn check_stmt_moves(s: &GenStmt, locals: &[GenLocal], saw: &mut bool) {
-                match s {
-                    GenStmt::MoveReinit { local, .. } => {
-                        *saw = true;
-                        assert!(
-                            matches!(
-                                locals[*local].ty,
-                                GenType::Enum(GenEnumKind::SignedTag | GenEnumKind::UnsignedTag)
-                            ),
-                            "MoveReinit must target a non-Copy, non-ZST multi-variant enum local"
-                        );
-                    }
-                    GenStmt::IfElse { then_body, else_body, .. } => {
-                        for inner in then_body.iter().chain(else_body.iter()) {
-                            check_stmt_moves(inner, locals, saw);
-                        }
-                    }
-                    GenStmt::WhileLoop { body, .. } => {
-                        for inner in body {
-                            check_stmt_moves(inner, locals, saw);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for s in &p.body {
-                check_stmt_moves(s, &p.locals, &mut saw_move_reinit);
-            }
-        }
-        assert!(saw_move_reinit, "expected SafeAdmitted campaign to emit MoveReinit");
+        tests_determinism_and_liveness::safe_admitted_programs_keep_locals_live_in_return_and_use_non_copy_move_reinit();
     }
 
     #[test]
     fn sub_percent_nonzero_ub_ratio_preserves_forced_and_sampled_probes() {
-        let sub_pct_cfg = GenConfig {
-            master_seed: 20_261_124,
-            max_stmts: 4,
-            ub_ratio: 0.001,
-            default_fuel: 1_500,
-        };
-        let small = generate_campaign(&sub_pct_cfg, 8);
-        assert_eq!(small[2].category, GenCategory::TargetedUbProbe);
-
-        let sampled_tail_probes = (4..5_000)
-            .filter(|&idx| {
-                let mut rng = SplitMix64::for_case(sub_pct_cfg.master_seed, idx);
-                choose_category(&mut rng, &sub_pct_cfg, idx) == GenCategory::TargetedUbProbe
-            })
-            .count();
-        assert!(
-            sampled_tail_probes > 0,
-            "expected random tail to sample TargetedUbProbe at ub_ratio=0.001"
+        tests_bounds_and_folding::sub_percent_nonzero_ub_ratio_preserves_forced_and_sampled_probes(
         );
-
-        let tiny_pos_cfg = GenConfig { ub_ratio: f64::MIN_POSITIVE, ..sub_pct_cfg };
-        assert_eq!(generate_case(&tiny_pos_cfg, 2).category, GenCategory::TargetedUbProbe);
-
-        let zero_cfg = GenConfig { ub_ratio: 0.0, ..sub_pct_cfg };
-        let zero_cases = generate_campaign(&zero_cfg, 64);
-        assert!(zero_cases.iter().all(|p| p.category != GenCategory::TargetedUbProbe));
     }
 
     #[test]
     fn max_stmts_bounds_total_nested_and_mixer_statements_across_all_categories() {
-        fn count_rendered_body_stmts(prog: &GenProgram) -> usize {
-            let mut out = String::new();
-            let mut loop_counter = 0usize;
-            for s in &prog.body {
-                s.render_into(&mut out, 0, &mut loop_counter);
-            }
-            let mut count = 0usize;
-            for raw in out.lines() {
-                let t = raw.trim();
-                if t.is_empty() || t == "{" || t == "}" || t == "} else {" {
-                    continue;
-                }
-                if t.ends_with("{ continue; }") || t.ends_with("{ break; }") {
-                    count += 2;
-                } else {
-                    count += 1;
-                }
-            }
-            count
-        }
-
-        assert_eq!(GenStmt::MoveReinit { local: 0, expr: GenExpr::Local(0) }.stmt_count(), 3);
-
-        for max_stmts in 1..=20 {
-            let cfg = GenConfig {
-                master_seed: 20_261_125,
-                max_stmts,
-                ub_ratio: 0.25,
-                default_fuel: 1_500,
-            };
-            let progs = generate_campaign(&cfg, 64);
-            for p in &progs {
-                let count = p.total_stmt_count();
-                let rendered = count_rendered_body_stmts(p);
-                assert_eq!(
-                    count, rendered,
-                    "{} stmt_count ({count}) != rendered body stmts ({rendered})",
-                    p.case_id
-                );
-                assert!(
-                    rendered <= max_stmts,
-                    "{} ({:?}) emitted {rendered} rendered body statements > max_stmts={max_stmts}",
-                    p.case_id,
-                    p.category
-                );
-            }
-        }
+        tests_bounds_and_folding::max_stmts_bounds_total_nested_and_mixer_statements_across_all_categories();
     }
 
     #[test]
@@ -3704,107 +3496,16 @@ mod tests {
 
     #[test]
     fn gen_range_reduces_full_u64_before_narrowing() {
-        // High 32 bits nonzero while low 32 bits are zero: truncating to u32
-        // before `% 3` returns 0, whereas full u64 modulo preserves 1 and 2.
-        let word = 0x0000_0001_0000_0000_u64;
-        assert_eq!(word % 3, 1);
-        assert_eq!(gen_range_from_word(word, 3), 1);
-        let word2 = 0x0000_0002_0000_0000_u64;
-        assert_eq!(word2 % 3, 2);
-        assert_eq!(gen_range_from_word(word2, 3), 2);
-        assert_eq!(gen_range_from_word(word2, 0), 0);
-        assert_eq!(gen_range_from_word(word2, 1), 0);
+        tests_bounds_and_folding::gen_range_reduces_full_u64_before_narrowing();
     }
 
     #[test]
     fn u128_mix_expr_folds_sign_extended_negative_locals_without_checked_add() {
-        // Negative signed locals and signed enums sign-extend near
-        // `u128::MAX`, so checked `+` in the epilogue accumulator would
-        // overflow and panic on otherwise returning `SafeAdmitted` cases.
-        fn eval_u128_checked_fold(expr: &GenExpr, vals: &[u128]) -> Result<u128, &'static str> {
-            match expr {
-                GenExpr::Lit(MirValue::Int { int_kind: IntKind::U128, bits }) => Ok(*bits),
-                GenExpr::Local(idx) => Ok(vals[*idx]),
-                GenExpr::Cast { expr, dst_ty: GenType::Int(IntKind::U128), .. } => {
-                    eval_u128_checked_fold(expr, vals)
-                }
-                GenExpr::BinArith { op, ty: IntKind::U128, lhs, rhs } => {
-                    let a = eval_u128_checked_fold(lhs, vals)?;
-                    let b = eval_u128_checked_fold(rhs, vals)?;
-                    match op {
-                        GenArithOp::Add => a.checked_add(b).ok_or("checked u128 add overflow"),
-                        GenArithOp::BitXor => Ok(a ^ b),
-                        _ => Err("unexpected mix op"),
-                    }
-                }
-                _ => Err("unexpected expr node in u128 mix fold"),
-            }
-        }
-
-        let locals = [
-            GenLocal {
-                ty: GenType::Int(IntKind::I64),
-                init: GenExpr::Lit(MirValue::Int {
-                    int_kind: IntKind::I64,
-                    bits: IntKind::I64.mask(),
-                }),
-            },
-            GenLocal {
-                ty: GenType::Int(IntKind::I128),
-                init: GenExpr::Lit(MirValue::Int { int_kind: IntKind::I128, bits: u128::MAX - 1 }),
-            },
-            GenLocal { ty: GenType::Bool, init: GenExpr::Lit(MirValue::Bool { value: true }) },
-            GenLocal {
-                ty: GenType::Int(IntKind::U16),
-                init: GenExpr::Lit(MirValue::Int { int_kind: IntKind::U16, bits: 7 }),
-            },
-            GenLocal {
-                ty: GenType::Enum(GenEnumKind::SignedTag),
-                init: GenExpr::Lit(MirValue::Enum {
-                    enum_type: "GenSignedTag".to_owned(),
-                    variant: "NegFive".to_owned(),
-                    variant_index: 0,
-                }),
-            },
-        ];
-        let mix_expr = build_initial_u128_mix_expr(&locals);
-        let rendered = mix_expr.render();
-        assert!(!rendered.contains(" + "), "mix expr must never use checked +: {rendered}");
-        assert!(rendered.contains(" ^ "), "mix expr must use bitwise ^: {rendered}");
-
-        // Indices 0..5 match:
-        // [i64(-1), i128(-2), bool(true), u16(7), SignedTag::NegFive(-5)].
-        let sign_ext_vals =
-            [(-1_i64 as i128) as u128, (-2_i128) as u128, 1_u128, 7_u128, (-5_i16 as i128) as u128];
-        let expected_xor = sign_ext_vals[0]
-            ^ sign_ext_vals[1]
-            ^ sign_ext_vals[2]
-            ^ sign_ext_vals[3]
-            ^ sign_ext_vals[4];
-        assert_eq!(eval_u128_checked_fold(&mix_expr, &sign_ext_vals), Ok(expected_xor));
-
-        // Check `materialize_u128_mix_expr` both inline and statement modes
-        // plus real generated `SafeAdmitted` programs never use `+` in mix.
-        let mut mat_locals = locals.to_vec();
-        let mut mat_body = Vec::new();
-        let mat_expr = materialize_u128_mix_expr(&mut mat_locals, &mut mat_body, true);
-        assert_eq!(mat_body.len(), 1);
-        match &mat_body[0] {
-            GenStmt::Assign { expr, .. } => assert_eq!(expr, &mix_expr),
-            other => panic!("expected Assign mixer stmt, got {other:?}"),
-        }
-        assert!(!mat_expr.render().contains(" + "));
-        for prog in generate_campaign(&GenConfig::default(), 64)
-            .into_iter()
-            .filter(|p| p.category == GenCategory::SafeAdmitted)
-        {
-            let fold = build_initial_u128_mix_expr(&prog.locals);
-            assert!(
-                !fold.render().contains(" + "),
-                "{}: build_initial_u128_mix_expr must not contain `+`: {}",
-                prog.case_id,
-                fold.render()
-            );
-        }
+        tests_bounds_and_folding::u128_mix_expr_folds_sign_extended_negative_locals_without_checked_add();
     }
 }
+
+#[cfg(test)]
+mod tests_bounds_and_folding;
+#[cfg(test)]
+mod tests_determinism_and_liveness;
