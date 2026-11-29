@@ -164,3 +164,112 @@ where
         .map(|slot| slot.expect("every work item produced a result"))
         .collect()
 }
+
+#[test]
+fn fixtures_and_sorted_entries_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let req = subcrate_request_json(Path::new("/r"), "lib.rs", "demo", Path::new("/p"));
+    assert_eq!(req["schema_version"], 1);
+    assert_eq!(req["compilation"]["crate_name"], "demo");
+    assert_eq!(req["scope"]["kind"], "crate");
+    assert_eq!(req["proof"]["sources"][1]["role"], "proof");
+
+    let nested = tmp.path().join("a/b/req.json");
+    assert_eq!(write_json_file(&nested, &req), nested);
+    let raw = fs::read_to_string(&nested).unwrap();
+    assert!(raw.contains('\n') && serde_json::from_str::<Value>(&raw).unwrap() == req);
+
+    let base_dir = tmp.path().join("scalar_base");
+    let base_req = write_scalar_baseline(&base_dir);
+    assert_eq!(base_req["compilation"]["crate_name"], "scalar");
+    assert_eq!(fs::read_to_string(base_dir.join("rust/lib.rs")).unwrap(), SCALAR_SOURCE);
+    assert_eq!(fs::read_to_string(base_dir.join("lean/Spec.lean")).unwrap(), SCALAR_SPEC);
+    assert_eq!(fs::read_to_string(base_dir.join("lean/Proof.lean")).unwrap(), SCALAR_PROOF);
+    assert_eq!(fs::read(base_dir.join("lean/Proof.olean")).unwrap(), b"not a Lean object file");
+
+    let dir = tmp.path().join("entries");
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["z.txt", "a.txt", "m.txt"] {
+        fs::write(dir.join(name), name).unwrap();
+    }
+    assert_eq!(sorted_dir_entries(&dir), ["a.txt", "m.txt", "z.txt"].map(|n| dir.join(n)));
+}
+
+#[test]
+fn run_parallel_preserves_order_across_workers() {
+    assert!(run_parallel(Vec::<usize>::new(), 0, |x| x).is_empty());
+    assert_eq!(run_parallel(vec![10, 20, 30], 0, |x| x + 1), [11, 21, 31]);
+    let out = run_parallel(vec![(0, 12u64), (1, 1), (2, 8), (3, 0), (4, 4)], 4, |(i, ms)| {
+        thread::sleep(std::time::Duration::from_millis(ms));
+        i * 2
+    });
+    assert_eq!(out, [0, 2, 4, 6, 8]);
+}
+
+#[cfg(unix)]
+#[test]
+fn expect_verified_and_expect_failed_enforce_contracts() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    use anneal_testkit::process::{Invocation, ProcessOutcome, Termination};
+
+    let mk_run = |code: i32, output: VerifyReceipt| ExecutedRun {
+        output,
+        process: ProcessOutcome {
+            invocation: Invocation::new("/bin/true", &[]),
+            working_directory: PathBuf::from("/"),
+            log_dir: PathBuf::from("/tmp"),
+            termination: Termination::Exited(std::process::ExitStatus::from_raw(code << 8)),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    };
+    let ok_json = json!({
+        "schema_version": 3, "status": "crate_verified", "taint_reasons": [],
+        "elaboration_sandbox": null, "experimental": false, "candidate_features": [],
+        "request_sha256": "a", "capture_sha256": "b", "capture_binary_sha256": "c",
+        "toolchain_identity": {}, "model_manifest_sha256": "d",
+        "specification_manifest_sha256": "e", "correspondence_provenance": {},
+        "scope": {}, "selected": {}, "census": {}, "sources": {}, "configuration": {},
+        "audit": { "replay": true },
+        "timing_ms": { "capture": 1, "proof_and_audit": 2, "total": 3 },
+        "assumptions": [], "deferred": []
+    });
+    let parse =
+        |v: &Value| VerifyReceipt::from_json_slice(&serde_json::to_vec(v).unwrap()).unwrap();
+    let ok_run = mk_run(0, parse(&ok_json));
+    assert_eq!(expect_verified(&ok_run, "crate_verified", true).status, "crate_verified");
+
+    let mut bad_schema = ok_json.clone();
+    bad_schema["schema_version"] = json!(2);
+    let bad_schema_run = mk_run(0, parse(&bad_schema));
+    let bad_code_run = mk_run(1, parse(&ok_json));
+    let fail_json = json!({
+        "schema_version": 3, "taint_reasons": [], "status": "unsupported",
+        "phase": "proof", "detail": "bad proof step"
+    });
+    let fail_run = mk_run(2, parse(&fail_json));
+    assert_eq!(expect_failed(&fail_run, 2, "unsupported", Some("proof"), "bad").phase, "proof");
+    let panics = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+    for (run, st, rep) in [
+        (&bad_code_run, "crate_verified", true),
+        (&ok_run, "other", true),
+        (&ok_run, "crate_verified", false),
+        (&bad_schema_run, "crate_verified", true),
+        (&fail_run, "crate_verified", true),
+    ] {
+        assert!(panics(&|| {
+            let _ = expect_verified(run, st, rep);
+        }));
+    }
+    for (c, st, ph, sub) in [
+        (3, "unsupported", Some("proof"), "bad"),
+        (2, "proof_failed", Some("proof"), "bad"),
+        (2, "unsupported", Some("capture"), "bad"),
+        (2, "unsupported", Some("proof"), "nope"),
+    ] {
+        assert!(panics(&|| {
+            let _ = expect_failed(&fail_run, c, st, ph, sub);
+        }));
+    }
+}
