@@ -31,48 +31,9 @@ use crate::helpers::{
     workspace_tools, write_json_file,
 };
 
-fn populate_symlink_join_lean(host_lean_root: &Path, pkg: &Path) -> Result<(), String> {
-    let bin_dir = pkg.join("bin");
-    let lib_dir = pkg.join("lib");
-    let lean_lib_dir = lib_dir.join("lean");
-    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
-    fs::create_dir_all(&lean_lib_dir).map_err(|e| e.to_string())?;
+mod fixture;
 
-    for entry in fs::read_dir(host_lean_root.join("bin")).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let target = Path::new("../../0001-lean-unwrapped/bin").join(&name);
-        symlink(&target, bin_dir.join(&name)).map_err(|e| e.to_string())?;
-    }
-
-    for entry in fs::read_dir(host_lean_root.join("lib")).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        if name == OsStr::new("lean") {
-            continue;
-        }
-        let target = Path::new("../../0001-lean-unwrapped/lib").join(&name);
-        symlink(&target, lib_dir.join(&name)).map_err(|e| e.to_string())?;
-    }
-
-    for entry in fs::read_dir(host_lean_root).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        if name == OsStr::new("bin") || name == OsStr::new("lib") {
-            continue;
-        }
-        let target = Path::new("../0001-lean-unwrapped").join(&name);
-        symlink(&target, pkg.join(&name)).map_err(|e| e.to_string())?;
-    }
-
-    for entry in fs::read_dir(host_lean_root.join("lib/lean")).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let target = Path::new("../../../0001-lean-unwrapped/lib/lean").join(&name);
-        symlink(&target, lean_lib_dir.join(&name)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
+use self::fixture::{make_verify_args, populate_symlink_join_lean};
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -147,32 +108,6 @@ fn simulated_nix_store_cross_package_symlink_join_verifies_and_escape_fails_clos
             ("LD_LIBRARY_PATH".into(), tools.sysroot.join("lib").to_string_lossy().into_owned()),
         ],
     };
-
-    fn make_verify_args<'a>(
-        allow_unpinned: bool,
-        lean_bin: &'a OsStr,
-        artifacts: &'a OsStr,
-        capture: &'a OsStr,
-        sysroot: &'a OsStr,
-    ) -> Vec<&'a OsStr> {
-        let mut args = vec![OsStr::new("verify"), OsStr::new("--format"), OsStr::new("json")];
-        if allow_unpinned {
-            args.push(OsStr::new("--allow-unpinned-lean"));
-        }
-        args.extend([
-            OsStr::new("--request"),
-            OsStr::new("/work/request.json"),
-            OsStr::new("--artifacts"),
-            artifacts,
-            OsStr::new("--capture"),
-            capture,
-            OsStr::new("--lean"),
-            lean_bin,
-            OsStr::new("--sysroot"),
-            sysroot,
-        ]);
-        args
-    }
 
     // 1. Pinned Nix-store package (`0001-lean-unwrapped`) verifies untainted.
     let pinned_args = make_verify_args(
