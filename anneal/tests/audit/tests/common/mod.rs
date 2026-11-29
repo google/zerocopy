@@ -227,3 +227,53 @@ pub fn run_lean_script(checker: &mut Checker, label: &str, script: &Path, source
         )
         .unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_dir_all_and_cargo_workspace_stage_expected_files() {
+        assert!(repo_root().join("trusted/root-manifest.sha256").is_file());
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("top.txt"), b"top").unwrap();
+        fs::write(src.join("sub/deep.txt"), b"deep").unwrap();
+        copy_dir_all(&src, &dst).unwrap();
+        assert_eq!(fs::read(dst.join("top.txt")).unwrap(), b"top");
+        assert_eq!(fs::read(dst.join("sub/deep.txt")).unwrap(), b"deep");
+        assert!(copy_dir_all(&tmp.path().join("missing"), &dst).is_err());
+        let ws = tmp.path().join("ws");
+        copy_cargo_workspace(&ws);
+        for rel in [
+            "Cargo.toml",
+            "trusted/root-manifest.sha256",
+            "tools/anneal-scaffold/scaffold/Cargo.toml",
+            "trusted/cargo-anneal/Cargo.toml",
+        ] {
+            assert!(ws.join(rel).is_file(), "missing {rel}");
+        }
+        assert!(!ws.join("target").exists());
+    }
+
+    #[test]
+    fn temp_fixture_respects_cache_policies_and_trusted_source() {
+        let shared = TempFixture::new(Some("-- custom\n"));
+        assert_eq!(shared.inner.cache_policy(), OleanCachePolicy::Shared);
+        assert_eq!(shared.root, shared.inner.root());
+        let custom = fs::read_to_string(shared.root.join("trusted/lean/Trusted.lean")).unwrap();
+        assert_eq!(custom, "-- custom\n");
+        assert!(shared.root.join("trusted/audit/TrustedBoundary.lean").is_file());
+
+        let iso = TempFixture::isolated(None);
+        assert_eq!(iso.inner.cache_policy(), OleanCachePolicy::Isolated);
+        let default_src = fs::read_to_string(iso.root.join("trusted/lean/Trusted.lean")).unwrap();
+        assert_eq!(default_src, HEADER);
+        assert_ne!(iso.inner.checker_env().unwrap(), shared.inner.checker_env().unwrap());
+
+        let explicit = TempFixture::with_cache_policy(None, OleanCachePolicy::Isolated);
+        assert_eq!(explicit.inner.cache_policy(), OleanCachePolicy::Isolated);
+        assert_ne!(explicit.root, iso.root);
+    }
+}
