@@ -2196,8 +2196,8 @@ theorem refute_step_v2_index_dead_local :
 
 /-- Guard `core_contracts_slice_split_at_in_mut`: `slice::split_at(1)` on a
 `&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
-though `reqMut = .shared`, because `execSliceSplitAt` validates the input at
-`inMut`. -/
+though `reqMut = .shared`, because `execSliceSplitAtOutcome` validates the
+input at `inMut`. -/
 theorem refute_core_contracts_slice_split_at_in_mut :
     (match execCoreContractOp sharedInit2Mem
         (.sliceSplitAt .shared (.int .i8 false))
@@ -4437,6 +4437,192 @@ theorem refute_core_contracts_is_multiple_of_unsigned_only :
       [(.int .i8 true, .scalar ⟨.i8, true, 4⟩),
        (.int .i8 true, .scalar ⟨.i8, true, 2⟩)] .bool =
       .error .unsupported :=
+  rfl
+
+private noncomputable def mutInit3Mem : MemoryState :=
+  { allocations := [{
+      allocId := 1, alignLog2 := 0, mutability := .mut,
+      bytes := [.init 10 none, .init 20 none, .init 30 none],
+      live := true
+    }], nextAllocId := 2 }
+
+/-- Guard `core_contracts_split_at_mut_bounds_panic`: `split_at_mut` with
+`mid > len` returns `.panicked` (which aborts under `--panic abort`). -/
+theorem refute_core_contracts_split_at_mut_bounds_panic :
+    execSliceSplitAtOutcome mutInit3Mem .mut .mut (.int .i8 false)
+      ⟨some 1, 0, .isize⟩ 3 4 = .panicked :=
+  rfl
+
+/-- Guard `core_contracts_split_at_mut_no_shared_upgrade`: `split_at_mut`
+forbids upgrading a `.shared` input slice reference to `.mut`. -/
+theorem refute_core_contracts_split_at_mut_no_shared_upgrade :
+    execSliceSplitAtOutcome mutInit3Mem .mut .shared (.int .i8 false)
+      ⟨some 1, 0, .isize⟩ 3 1 = .fault .undefined :=
+  rfl
+
+/-- Guard `core_contracts_split_at_mut_suffix_offset_disjoint`: `split_at_mut`
+advances the suffix pointer by `mid * size` so both returned `&mut` slices have
+disjoint spans. -/
+theorem refute_core_contracts_split_at_mut_suffix_offset_disjoint :
+    let pairTy : MirTy := .tuple [
+      .ref .mut (.slice (.int .i8 false)),
+      .ref .mut (.slice (.int .i8 false))
+    ]
+    match execSliceSplitAtOutcome mutInit3Mem .mut .mut (.int .i8 false)
+        ⟨some 1, 0, .isize⟩ 3 1 with
+    | .ok v _ => spansPairwiseDisjoint (refAccessSpans pairTy v) = true
+    | _ => False :=
+  rfl
+
+/-- Guard `core_contracts_split_at_mut_suffix_len_union`: `split_at_mut` sets
+the suffix slice length to `len - mid` so prefix and suffix partition the input
+span without exceeding allocation bounds. -/
+theorem refute_core_contracts_split_at_mut_suffix_len_union :
+    execSliceSplitAtOutcome mutInit3Mem .mut .mut (.int .i8 false)
+      ⟨some 1, 0, .isize⟩ 3 1 =
+      .ok (.tuple [
+        .slicePtr ⟨some 1, 0, .isize⟩ 1,
+        .slicePtr ⟨some 1, 1, .isize⟩ 2
+      ]) mutInit3Mem :=
+  rfl
+
+/-- Guard `step_v2_core_call_dead_destination`: a returning `.coreCall` whose
+destination local is `.dead` faults with `.undefined` even when the contract
+would panic (`split_at_mut` with `mid > len` under `--panic abort`). -/
+theorem refute_step_v2_core_call_dead_destination :
+    let mutSliceTy : MirTy := .ref .mut (.slice (.int .i8 false))
+    let pairTy : MirTy := .tuple [mutSliceTy, mutSliceTy]
+    let bb : BasicBlock := {
+      statements := []
+      terminator :=
+        .coreCall (.sliceSplitAt .mut (.int .i8 false))
+          [.copy { localId := 1, projection := [] },
+           .copy { localId := 2, projection := [] }]
+          { localId := 0, projection := [] } (some 1) .unreachable
+    }
+    let body : Body := {
+      argumentCount := 2
+      locals := [pairTy, mutSliceTy, .int .isize false]
+      basicBlocks := [bb, { statements := [], terminator := .return_ }]
+    }
+    let frame : FrameState := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [
+        .dead,
+        .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 3)),
+        .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 4⟩))
+      ]
+    }
+    evalTerminatorV2 body bb frame mutInit3Mem ⟨mutInit3Mem.allocations⟩
+      .abort false = .fault .undefined :=
+  rfl
+
+/-- Guard `step_v2_split_at_panic_dispatch`: `.sliceSplitAt` `.panicked`
+routes through `evalCorePanicAbort`, so `--panic unwind`, a crate-local
+`#[panic_handler]`, and `.cleanup` unwinds all stay `.fault .unsupported`. -/
+theorem refute_step_v2_split_at_panic_dispatch :
+    let mutSliceTy : MirTy := .ref .mut (.slice (.int .i8 false))
+    let pairTy : MirTy := .tuple [mutSliceTy, mutSliceTy]
+    let mkBb (uw : UnwindAction) : BasicBlock := {
+      statements := []
+      terminator :=
+        .coreCall (.sliceSplitAt .mut (.int .i8 false))
+          [.copy { localId := 1, projection := [] },
+           .copy { localId := 2, projection := [] }]
+          { localId := 0, projection := [] } (some 1) uw
+    }
+    let mkBody (uw : UnwindAction) : Body := {
+      argumentCount := 2
+      locals := [pairTy, mutSliceTy, .int .isize false]
+      basicBlocks := [mkBb uw, { statements := [], terminator := .return_ }]
+    }
+    let frame : FrameState := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [
+        .immediate none,
+        .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 3)),
+        .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 4⟩))
+      ]
+    }
+    evalTerminatorV2 (mkBody .unreachable) (mkBb .unreachable) frame
+        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .unwind false =
+      .fault .unsupported ∧
+    evalTerminatorV2 (mkBody .unreachable) (mkBb .unreachable) frame
+        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .abort true =
+      .fault .unsupported ∧
+    evalTerminatorV2 (mkBody (.cleanup 1)) (mkBb (.cleanup 1)) frame
+        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .abort false =
+      .fault .unsupported :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Profile v2 program under `--panic abort` writing `7 : u8` through `&mut u8`
+before executing an out-of-bounds `.coreCall (.sliceSplitAt .mut u8)`. -/
+private noncomputable def progMutBeforeSplitAtV2 : Program :=
+  let mutSliceTy : MirTy := .ref .mut (.slice u8Ty)
+  let pairTy : MirTy := .tuple [mutSliceTy, mutSliceTy]
+  {
+    scope := .unit
+    pointerWidthBits := 64
+    mirProfileVersion := 2
+    panicStrategy := .abort
+    hasLocalPanicHandler := false
+    bodies := [{
+      argumentCount := 2
+      locals := [pairTy, .ref .mut u8Ty, mutSliceTy]
+      basicBlocks := [{
+        statements := [
+          .assign { localId := 1, projection := [.deref] }
+            (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 7)⟩))
+        ]
+        terminator :=
+          .coreCall (.sliceSplitAt .mut u8Ty)
+            [.copy { localId := 2, projection := [] },
+             .constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 4)⟩]
+            { localId := 0, projection := [] } (some 1) .unreachable
+      }, {
+        statements := []
+        terminator := .return_
+      }]
+      isUnsafe := false
+      identity := "guard_mutation::mut_before_split_at_v2"
+    }]
+  }
+
+/-- Guard `step_v2_split_at_abort_extract_caller_mem`: pre-abort `&mut`
+mutations must survive in `.aborted (extractCallerMemory callerMem mem1)` when
+stepping an out-of-bounds `.coreCall (.sliceSplitAt ...)`. -/
+theorem refute_step_v2_split_at_abort_extract_caller_mem :
+    let cmBefore : CallerMemory := {
+      allocations := [
+        { allocId := 2, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 0 none], live := true },
+        { allocId := 3, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 10 none, .init 20 none, .init 30 none], live := true }
+      ]
+    }
+    let cmAfter : CallerMemory := {
+      allocations := [
+        { allocId := 2, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 7 none], live := true },
+        { allocId := 3, alignLog2 := 0, mutability := .mut,
+          bytes := [.init 10 none, .init 20 none, .init 30 none], live := true }
+      ]
+    }
+    (match initStateV2 progMutBeforeSplitAtV2
+        { args := [.ptr ⟨some 2, 0, .isize⟩, .slicePtr ⟨some 3, 0, .isize⟩ 3],
+          callerMem := cmBefore } with
+     | .ok s₀ =>
+       match evalStepV2 progMutBeforeSplitAtV2 s₀ with
+       | .step s₁ =>
+         match evalStepV2 progMutBeforeSplitAtV2 s₁ with
+         | .done (.aborted cm') => cm' = cmAfter
+         | _ => False
+       | _ => False
+     | .error _ => False) :=
   rfl
 
 end GuardMutation

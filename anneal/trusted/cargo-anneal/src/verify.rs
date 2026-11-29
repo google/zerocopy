@@ -4621,21 +4621,21 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         // optional overflow checks, so the receipt must say so.
         assumptions.push(if request.compilation.overflow_checks {
             "--panic abort models failed non-optional safe assertions, admitted \
-             core::panicking calls, and, under --overflow-checks, failed overflow \
-             checks as .aborted, meaning control entered the panic runtime and \
-             never returns to the caller; panic hooks and handlers (including \
-             downstream #![no_std] binary #[panic_handler]s) are unverified and \
-             may abort or diverge, and only caller-memory effects before the \
-             panic are modeled; a build that elides the overflow checks wraps \
-             instead of aborting"
+             core::panicking calls, out-of-bounds slice::{split_at, split_at_mut} \
+             calls, and, under --overflow-checks, failed overflow checks as .aborted, \
+             meaning control entered the panic runtime and never returns to the caller; \
+             panic hooks and handlers (including downstream #![no_std] binary \
+             #[panic_handler]s) are unverified and may abort or diverge, and only \
+             caller-memory effects before the panic are modeled; a build that elides \
+             the overflow checks wraps instead of aborting"
                 .to_owned()
         } else {
-            "--panic abort models failed non-optional safe assertions and admitted \
-             core::panicking calls as .aborted, meaning control entered the panic \
-             runtime and never returns to the caller; panic hooks and handlers \
-             (including downstream #![no_std] binary #[panic_handler]s) are \
-             unverified and may abort or diverge, and only caller-memory effects \
-             before the panic are modeled"
+            "--panic abort models failed non-optional safe assertions, admitted \
+             core::panicking calls, and out-of-bounds slice::{split_at, split_at_mut} \
+             calls as .aborted, meaning control entered the panic runtime and never \
+             returns to the caller; panic hooks and handlers (including downstream \
+             #![no_std] binary #[panic_handler]s) are unverified and may abort or \
+             diverge, and only caller-memory effects before the panic are modeled"
                 .to_owned()
         });
     }

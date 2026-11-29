@@ -68,10 +68,11 @@ the `UnwindTerminateReason`, which only selects the panic message. Capture
 refuses `Cleanup(_)` on `Assert` and `Call` terminators, so `.cleanup` never
 reaches $M_{\text{anneal}}$ from capture. Neither profile ever unwinds:
 non-optional failed `Assert`s, failed optional overflow `Assert`s when
-`overflowChecks = true`, and diverging `core::panicking::*` calls step to
-`.done (.aborted _)` only under `--panic abort` without a crate-local
-`#[panic_handler]` and with a non-cleanup unwind action; every other panic path
-faults with `.unsupported` or `.undefined`. -/
+`overflowChecks = true`, diverging `core::panicking::*` calls, and
+out-of-bounds `slice::{split_at, split_at_mut}` calls (`CoreCallOp.sliceSplitAt`
+with `mid > len`) step to `.done (.aborted _)` only under `--panic abort`
+without a crate-local `#[panic_handler]` and with a non-cleanup unwind action;
+every other panic path faults with `.unsupported` or `.undefined`. -/
 inductive UnwindAction where
   | continue_
   | unreachable
