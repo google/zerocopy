@@ -130,3 +130,55 @@ fn replay_keeps_ordinary_exit_codes() {
     assert_eq!(output.status.code(), Some(23), "{output:?}");
     assert_eq!(output.status.signal(), None, "{output:?}");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_resolves_executable_path() {
+        let py = python();
+        assert!(py.is_absolute(), "expected absolute python path: {}", py.display());
+        assert!(py.is_file(), "expected existing python file: {}", py.display());
+    }
+
+    #[test]
+    fn replay_captures_stdout_stderr_exit_code_and_closes_stdin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("io_probe.py");
+        fs::write(
+            &script,
+            "import sys\n\
+             data = sys.stdin.read()\n\
+             print(f'stdin={len(data)};argv0={sys.argv[0]}')\n\
+             print('err-marker', file=sys.stderr)\n\
+             sys.exit(7)\n",
+        )
+        .expect("write script");
+
+        let out = replay(&python(), &script, false);
+        assert_eq!(out.status.code(), Some(7), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stdout.contains(&format!("stdin=0;argv0={}", script.display())), "{stdout}");
+        assert!(stderr.contains("err-marker"), "{stderr}");
+    }
+
+    #[test]
+    fn replay_block_termination_masks_sigterm_and_runs_as_main() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("mask_probe.py");
+        fs::write(
+            &script,
+            "import signal, sys\n\
+             masked = signal.pthread_sigmask(signal.SIG_BLOCK, set())\n\
+             print(f'name={__name__};sigterm={signal.SIGTERM in masked};argv={len(sys.argv)}')\n",
+        )
+        .expect("write script");
+
+        let out = replay(&python(), &script, true);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("name=__main__;sigterm=True;argv=2"), "{stdout}");
+    }
+}
