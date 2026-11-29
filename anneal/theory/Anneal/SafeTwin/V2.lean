@@ -661,21 +661,66 @@ observations under `proj`. -/
 
 /-- In-place mutator observation witness (covers constant-output mutators such
 as `FromZeros::zero(&mut self)` whose return value is always `()` while
-`callerMem` changes from non-zero to zero). -/
-@[expose] def MutatorObsNonTrivial {ObsTy : Type}
+`callerMem` changes from non-zero to zero). Applies the same caller-memory
+projection `memProj` to both the entry `q.callerMem` and the normal-return
+`out.callerMem`, so no memory-preserving getter or no-op can satisfy it
+regardless of `memProj`. -/
+@[expose] def MutatorObsNonTrivial {MemObsTy : Type}
     (p : Program) (dom : Query → Prop)
-    (obsIn : Query → ObsTy) (proj : ObsProjection ObsTy) : Prop :=
-  ∃ q : Query, ∃ o : TerminalOut,
-    dom q ∧ BehaviorV2 p q o ∧ obsIn q ≠ proj.project o
+    (memProj : CallerMemory → MemObsTy) : Prop :=
+  ∃ q : Query, ∃ out : Out,
+    dom q ∧ BehaviorV2 p q (.returned out) ∧
+    memProj q.callerMem ≠ memProj out.callerMem
 
 /-- Fixed-polarity observation non-triviality: either two inputs produce
-distinct observations, or a mutator alters caller-visible state relative to its
-entry observation. Constant-output getters and no-op trait markers need not
-satisfy this and rely on concrete Pole-B mutation refutations instead. -/
-@[expose] def ObsNonTrivial {ObsTy : Type}
+distinct observations under `proj`, or a mutator alters caller-visible memory
+under `memProj` on a normal return. Constant-output getters and no-op trait
+markers need not satisfy this and rely on concrete Pole-B mutation refutations
+instead. -/
+@[expose] def ObsNonTrivial {ObsTy MemObsTy : Type}
     (p : Program) (dom : Query → Prop)
-    (obsIn : Query → ObsTy) (proj : ObsProjection ObsTy) : Prop :=
-  PairwiseObsNonTrivial p dom proj ∨ MutatorObsNonTrivial p dom obsIn proj
+    (proj : ObsProjection ObsTy)
+    (memProj : CallerMemory → MemObsTy) : Prop :=
+  PairwiseObsNonTrivial p dom proj ∨ MutatorObsNonTrivial p dom memProj
+
+/-- A program producing the same `TerminalOut` across all domain queries
+cannot satisfy `PairwiseObsNonTrivial` for any observation projection
+`proj`. -/
+theorem not_pairwiseObsNonTrivial_of_const_out {ObsTy : Type}
+    {p : Program} {dom : Query → Prop} {proj : ObsProjection ObsTy}
+    {oConst : TerminalOut}
+    (hConst : ∀ q o, dom q → BehaviorV2 p q o → o = oConst) :
+    ¬ PairwiseObsNonTrivial p dom proj := by
+  intro hP
+  cases hP with
+  | intro q₁ h1 =>
+    cases h1 with
+    | intro q₂ h2 =>
+      cases h2 with
+      | intro o₁ h3 =>
+        cases h3 with
+        | intro o₂ h4 =>
+          have hE₁ := hConst q₁ o₁ h4.1 h4.2.2.1
+          have hE₂ := hConst q₂ o₂ h4.2.1 h4.2.2.2.1
+          rw [hE₁, hE₂] at h4
+          exact h4.2.2.2.2 rfl
+
+/-- A memory-preserving program (such as a pure getter or no-op) cannot
+satisfy `MutatorObsNonTrivial` for any caller-memory projection `memProj`. -/
+theorem not_mutatorObsNonTrivial_of_preserves_callerMem {MemObsTy : Type}
+    {p : Program} {dom : Query → Prop}
+    {memProj : CallerMemory → MemObsTy}
+    (hPres : ∀ q out, dom q → BehaviorV2 p q (.returned out) →
+      out.callerMem = q.callerMem) :
+    ¬ MutatorObsNonTrivial p dom memProj := by
+  intro hM
+  cases hM with
+  | intro q h1 =>
+    cases h1 with
+    | intro out h2 =>
+      have hEq := hPres q out h2.1 h2.2.1
+      rw [hEq] at h2
+      exact h2.2.2 rfl
 
 /-- Construct `PairwiseObsNonTrivial` from two concrete `execProgV2` runs with
 distinct projected observations. -/
@@ -692,16 +737,16 @@ theorem pairwiseObsNonTrivial_of_execV2 {ObsTy : Type}
     (spec_and_behaviorV2_of_exec_eq h₂).2.1, hNe⟩
 
 /-- Construct `MutatorObsNonTrivial` from one concrete `execProgV2` run whose
-projected output differs from its entry observation (for example
-`FromZeros::zero(&mut self)` zeroing non-zero caller bytes). -/
-theorem mutatorObsNonTrivial_of_execV2 {ObsTy : Type}
+normal-return `callerMem` differs from entry `q.callerMem` under `memProj`
+(for example `FromZeros::zero(&mut self)` zeroing non-zero caller bytes). -/
+theorem mutatorObsNonTrivial_of_execV2 {MemObsTy : Type}
     {p : Program} {dom : Query → Prop}
-    {obsIn : Query → ObsTy} {proj : ObsProjection ObsTy}
-    {q : Query} {f : Nat} {out : TerminalOut}
+    {memProj : CallerMemory → MemObsTy}
+    {q : Query} {f : Nat} {out : Out}
     (hd : dom q)
-    (hExec : execProgV2 p f q (fun o => o = out))
-    (hNe : obsIn q ≠ proj.project out) :
-    MutatorObsNonTrivial p dom obsIn proj :=
+    (hExec : execProgV2 p f q (fun o => o = .returned out))
+    (hNe : memProj q.callerMem ≠ memProj out.callerMem) :
+    MutatorObsNonTrivial p dom memProj :=
   ⟨q, out, hd, (spec_and_behaviorV2_of_exec_eq hExec).2.1, hNe⟩
 
 /-- Concrete Pole-B refutation of `SafeTwinV2QueryEquiv` from `execProgV2` runs
