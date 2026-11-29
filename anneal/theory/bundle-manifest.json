@@ -138,6 +138,14 @@
       "sha256": "d773f5bf1ec6504651540e8ff4414aa30613991653dfa513b249685931809c72"
     },
     {
+      "path": "theory/Anneal/MirWp/LeBytesBridge.lean",
+      "sha256": "efa4509174926a759d6071cc6bbd1ad104aff83a1449daf2754abfafab3a95d9"
+    },
+    {
+      "path": "theory/Anneal/MirWp/MarkerCrate.lean",
+      "sha256": "25967a12a0fcf3f7a86aa5d3b2a0095532cb7509145306d53681a5e5c84fa11f"
+    },
+    {
       "path": "theory/Anneal/MirWp/Reflection.lean",
       "sha256": "39f6c6599aad797a7d1d93583a5b59809a20a9684d70d3b4fe46e51035fe5ab9"
     },
