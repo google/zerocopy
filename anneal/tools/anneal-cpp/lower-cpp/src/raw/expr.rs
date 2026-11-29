@@ -10,80 +10,12 @@
 
 use super::*;
 
+mod ops_and_casts;
+
+use self::ops_and_casts::{binary_op, cast_kind, unary_op};
+
 fn boxed_expr(o: &Map<String, Value>, key: &str, ctx: &str) -> Result<Box<RawExpr>> {
     Ok(Box::new(parse_expr(field(o, key, ctx)?)?))
-}
-
-fn unary_op(s: &str) -> Result<UnaryOp> {
-    Ok(match s {
-        "plus" => UnaryOp::Plus,
-        "minus" => UnaryOp::Minus,
-        "bit_not" => UnaryOp::BitNot,
-        "log_not" => UnaryOp::LogNot,
-        "addr_of" => UnaryOp::AddrOf,
-        "deref" => UnaryOp::Deref,
-        "pre_inc" => UnaryOp::PreInc,
-        "pre_dec" => UnaryOp::PreDec,
-        "post_inc" => UnaryOp::PostInc,
-        "post_dec" => UnaryOp::PostDec,
-        other => return schema(format!("unknown unary op `{other}`")),
-    })
-}
-
-fn binary_op(s: &str) -> Result<BinaryOp> {
-    use ArithOp as A;
-    Ok(match s {
-        "add" => BinaryOp::Add,
-        "sub" => BinaryOp::Sub,
-        "mul" => BinaryOp::Mul,
-        "div" => BinaryOp::Div,
-        "rem" => BinaryOp::Rem,
-        "shl" => BinaryOp::Shl,
-        "shr" => BinaryOp::Shr,
-        "bit_and" => BinaryOp::BitAnd,
-        "bit_or" => BinaryOp::BitOr,
-        "bit_xor" => BinaryOp::BitXor,
-        "eq" => BinaryOp::Eq,
-        "ne" => BinaryOp::Ne,
-        "lt" => BinaryOp::Lt,
-        "le" => BinaryOp::Le,
-        "gt" => BinaryOp::Gt,
-        "ge" => BinaryOp::Ge,
-        "log_and" => BinaryOp::LogAnd,
-        "log_or" => BinaryOp::LogOr,
-        "comma" => BinaryOp::Comma,
-        "assign" => BinaryOp::Assign,
-        "add_assign" => BinaryOp::CompoundAssign(A::Add),
-        "sub_assign" => BinaryOp::CompoundAssign(A::Sub),
-        "mul_assign" => BinaryOp::CompoundAssign(A::Mul),
-        "div_assign" => BinaryOp::CompoundAssign(A::Div),
-        "rem_assign" => BinaryOp::CompoundAssign(A::Rem),
-        "shl_assign" => BinaryOp::CompoundAssign(A::Shl),
-        "shr_assign" => BinaryOp::CompoundAssign(A::Shr),
-        "and_assign" => BinaryOp::CompoundAssign(A::BitAnd),
-        "or_assign" => BinaryOp::CompoundAssign(A::BitOr),
-        "xor_assign" => BinaryOp::CompoundAssign(A::BitXor),
-        other => return schema(format!("unknown binary op `{other}`")),
-    })
-}
-
-fn cast_kind(s: &str) -> Option<CastKind> {
-    Some(match s {
-        "lvalue_to_rvalue" => CastKind::LvalueToRvalue,
-        "integral_cast" => CastKind::IntegralCast,
-        "int_to_bool" => CastKind::IntToBool,
-        "bool_to_int" => CastKind::BoolToInt,
-        "bit_cast" => CastKind::BitCast,
-        "null_to_pointer" => CastKind::NullToPointer,
-        "array_to_pointer_decay" => CastKind::ArrayToPointerDecay,
-        "pointer_cast" => CastKind::PointerCast,
-        "noop" => CastKind::Noop,
-        "to_void" => CastKind::ToVoid,
-        "ptr_to_bool" => CastKind::PtrToBool,
-        "constructor_conversion" => CastKind::ConstructorConversion,
-        "user_defined_conversion" => CastKind::UserDefinedConversion,
-        _ => return None,
-    })
 }
 
 pub fn parse_expr(v: &Value) -> Result<RawExpr> {
