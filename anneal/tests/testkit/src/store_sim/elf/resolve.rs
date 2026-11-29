@@ -97,3 +97,81 @@ fn resolve_recursive(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{
+        super::{Elf64Spec, build_elf64_image},
+        *,
+    };
+
+    fn write_elf(path: &Path, needed: &[&str], runpath: Option<&str>, rpath: Option<&str>) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let spec = Elf64Spec {
+            is_shared_object: path.extension().is_some_and(|e| e == "so"),
+            pt_interp: None,
+            dt_needed: needed.iter().map(|s| (*s).to_string()).collect(),
+            dt_runpath: runpath.map(str::to_string),
+            dt_rpath: rpath.map(str::to_string),
+        };
+        fs::write(path, build_elf64_image(&spec)).expect("write elf");
+    }
+
+    #[test]
+    fn expand_origin_filters_empty_segments_and_expands_both_forms() {
+        let obj = Path::new("/tmp/pkg/bin/app");
+        assert_eq!(
+            expand_origin(":${ORIGIN}/a::$ORIGIN/b:", obj),
+            vec![PathBuf::from("/tmp/pkg/bin/a"), PathBuf::from("/tmp/pkg/bin/b")]
+        );
+    }
+
+    #[test]
+    fn resolve_closure_enforces_runpath_precedence_rpath_propagation_and_dedup() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root_dir = tmp.path();
+        let exe_runpath = root_dir.join("runpath/exe");
+        write_elf(
+            &exe_runpath,
+            &["libonly_rpath.so"],
+            Some("${ORIGIN}/empty"),
+            Some("${ORIGIN}/rpath_only"),
+        );
+        fs::create_dir_all(root_dir.join("runpath/empty")).expect("mkdir empty");
+        write_elf(&root_dir.join("runpath/rpath_only/libonly_rpath.so"), &[], None, None);
+        let err = resolve_elf64_dependency_closure(&exe_runpath).unwrap_err();
+        assert!(err.contains("ELF loader could not resolve libonly_rpath.so"), "{err}");
+
+        let exe = root_dir.join("exe");
+        write_elf(&exe, &["libmid.so", "libshared.so"], None, Some("${ORIGIN}/a"));
+        write_elf(
+            &root_dir.join("a/libmid.so"),
+            &["libshared.so", "libleaf.so"],
+            None,
+            Some("${ORIGIN}/b"),
+        );
+        write_elf(&root_dir.join("a/libshared.so"), &[], None, None);
+        write_elf(
+            &root_dir.join("a/b/libleaf.so"),
+            &["libanc_mid.so", "libanc_root.so"],
+            None,
+            None,
+        );
+        write_elf(&root_dir.join("a/b/libanc_mid.so"), &[], None, None);
+        write_elf(&root_dir.join("a/libanc_root.so"), &[], None, None);
+
+        let closure = resolve_elf64_dependency_closure(&exe).expect("resolve closure");
+        assert_eq!(
+            closure,
+            vec![
+                root_dir.join("a/libmid.so"),
+                root_dir.join("a/libshared.so"),
+                root_dir.join("a/b/libleaf.so"),
+                root_dir.join("a/b/libanc_mid.so"),
+                root_dir.join("a/libanc_root.so"),
+            ]
+        );
+    }
+}
