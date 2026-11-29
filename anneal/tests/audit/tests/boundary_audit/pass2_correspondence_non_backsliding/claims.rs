@@ -11,6 +11,11 @@
 
 use super::*;
 
+#[path = "claims/d11_to_d13_canaries.rs"]
+mod d11_to_d13_canaries;
+#[path = "claims/d14_to_d17_canaries.rs"]
+mod d14_to_d17_canaries;
+
 pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -> ProofsSpec {
     // 2a. Weakened `CorrespondenceClaim` (drops `WellFormed`).
     harness.compile_trusted(
@@ -90,204 +95,11 @@ pub(super) fn weakened_claims_fail_closed(harness: &mut CorrespondenceHarness) -
         harness.assert_default_rejected(expected);
     }
 
-    // Weakening D11–D13 canary claims by dropping required fixtures/predicates.
-    for (claim, valid_def, old_tok, replacement_tok, dropped) in [
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "Trusted.MirSemantics.progEnumExplicitReprU8",
-            "Trusted.MirSemantics.progEnumSignedTagIsize",
-            "Trusted.MirSemantics.progEnumExplicitReprU8",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "Trusted.MirSemantics.progEnumSignedTagIsize",
-            "Trusted.MirSemantics.progEnumExplicitReprU8",
-            "Trusted.MirSemantics.progEnumSignedTagIsize",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.Behavior",
-            "Trusted.MirSemantics.WellFormed",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "Trusted.MirSemantics.Behavior",
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.Behavior",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "RefWellFormed",
-            "RefBehavior",
-            "Trusted.Correspondence.RefWellFormed",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "RefBehavior",
-            "RefWellFormed",
-            "Trusted.Correspondence.RefBehavior",
-        ),
-        (
-            "CanaryD11EnumDiscriminantAndConstOkClaim",
-            VALID_D11_DEF,
-            "encodeProg = encodeProg",
-            "Trusted.MirSemantics.progEnumExplicitReprU8 = Trusted.MirSemantics.progEnumExplicitReprU8",
-            "Trusted.Correspondence.encodeProg",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "Trusted.MirSemantics.progZstSingleEnumImplicitRet",
-            "Trusted.MirSemantics.progZstSingleEnumMoveAndDiscr",
-            "Trusted.MirSemantics.progZstSingleEnumImplicitRet",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "Trusted.MirSemantics.progZstSingleEnumMoveAndDiscr",
-            "Trusted.MirSemantics.progZstSingleEnumImplicitRet",
-            "Trusted.MirSemantics.progZstSingleEnumMoveAndDiscr",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.Behavior",
-            "Trusted.MirSemantics.WellFormed",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "Trusted.MirSemantics.Behavior",
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.Behavior",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "RefWellFormed",
-            "RefBehavior",
-            "Trusted.Correspondence.RefWellFormed",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "RefBehavior",
-            "RefWellFormed",
-            "Trusted.Correspondence.RefBehavior",
-        ),
-        (
-            "CanaryD12ZstEnumMoveAndDiscrOkClaim",
-            VALID_D12_DEF,
-            "encodeProg = encodeProg",
-            "Trusted.MirSemantics.progZstSingleEnumImplicitRet = Trusted.MirSemantics.progZstSingleEnumImplicitRet",
-            "Trusted.Correspondence.encodeProg",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "Trusted.MirSemantics.progEnumInvalidTagConstUb",
-            "Trusted.MirSemantics.progEnumUninitDiscrUb",
-            "Trusted.MirSemantics.progEnumInvalidTagConstUb",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "Trusted.MirSemantics.progEnumUninitDiscrUb",
-            "Trusted.MirSemantics.progEnumInvalidTagConstUb",
-            "Trusted.MirSemantics.progEnumUninitDiscrUb",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "Trusted.MirSemantics.ReachesResult",
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.ReachesResult",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.MirSemantics.ReachesResult",
-            "Trusted.MirSemantics.WellFormed",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "RefReachesOutcome",
-            "Trusted.MirSemantics.WellFormed",
-            "Trusted.Correspondence.RefReachesOutcome",
-        ),
-        (
-            "CanaryD13EnumInvalidTagAndUninitUbClaim",
-            VALID_D13_DEF,
-            "encodeProg = encodeProg",
-            "Trusted.MirSemantics.progEnumInvalidTagConstUb = Trusted.MirSemantics.progEnumInvalidTagConstUb",
-            "Trusted.Correspondence.encodeProg",
-        ),
-    ] {
-        assert_eq!(valid_claims_text.matches(valid_def).count(), 1, "synthetic {claim} drifted");
-        assert_eq!(valid_def.matches(old_tok).count(), 1, "expected unique {old_tok} in {claim}");
-        let weakened_def = valid_def.replace(old_tok, replacement_tok);
-        harness.publish(&ClaimsSpec::valid().with_replace(valid_def, weakened_def), &valid_proofs);
-        harness.assert_default_rejected(&format!(
-            "claim Trusted.Correspondence.{claim} body must reference {dropped}"
-        ));
-    }
-
-    // Weakening D14–D17 canary claims fails closed.
-    for (claim, valid_conjunct, weakened_conjunct, dropped) in [
-        (
-            "CanaryD14CharCmpAndSwitchOkClaim",
-            "Trusted.MirAst.BinOp.cmp = Trusted.MirAst.MirTy.char ∧",
-            "Trusted.MirAst.MirTy.char = Trusted.MirAst.MirTy.char ∧",
-            "Trusted.MirAst.BinOp.cmp",
-        ),
-        (
-            "CanaryD15IntToIntCastClaim",
-            "Trusted.MirSemantics.mkIntToIntCastProg = Trusted.MirAst.MirTy.char ∧",
-            "Trusted.MirAst.MirTy.char = Trusted.MirAst.MirTy.char ∧",
-            "Trusted.MirSemantics.mkIntToIntCastProg",
-        ),
-        (
-            "CanaryD16WithOverflowOkClaim",
-            "Trusted.MirAst.BinOp.addWithOverflow = Trusted.MirAst.BinOp.subWithOverflow ∧",
-            "Trusted.MirAst.BinOp.subWithOverflow = Trusted.MirAst.BinOp.subWithOverflow ∧",
-            "Trusted.MirAst.BinOp.addWithOverflow",
-        ),
-        (
-            "CanaryD17CallAndSysrootCallClaim",
-            "progDirectCallD17 = progSysrootUncheckedAddOkD17 ∧",
-            "progSysrootUncheckedAddOkD17 = progSysrootUncheckedAddOkD17 ∧",
-            "Trusted.Correspondence.progDirectCallD17",
-        ),
-        (
-            "CanaryD17CallAndSysrootCallClaim",
-            "queryU16_19 = Trusted.MirSemantics.queryEmpty ∧",
-            "queryU16_19 = queryU16_19 ∧",
-            "Trusted.MirSemantics.queryEmpty",
-        ),
-        (
-            "CanaryD17AssertPanicAbortClaim",
-            "Trusted.MirAst.PanicStrategy.abort = Trusted.MirAst.PanicStrategy.unwind ∧",
-            "Trusted.MirAst.PanicStrategy.unwind = Trusted.MirAst.PanicStrategy.unwind ∧",
-            "Trusted.MirAst.PanicStrategy.abort",
-        ),
-    ] {
-        harness.publish(
-            &ClaimsSpec::valid().with_replace(valid_conjunct, weakened_conjunct),
-            &valid_proofs,
-        );
-        harness.assert_default_rejected(&format!(
-            "claim Trusted.Correspondence.{claim} body must reference {dropped}"
-        ));
-    }
+    d11_to_d13_canaries::weakened_d11_to_d13_fail_closed(
+        harness,
+        &valid_claims_text,
+        &valid_proofs,
+    );
+    d14_to_d17_canaries::weakened_d14_to_d17_fail_closed(harness, &valid_proofs);
     valid_proofs
 }
