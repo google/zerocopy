@@ -173,3 +173,76 @@ fn write_le_some(dst: &mut [Option<u8>], bytes: &[u8]) {
         *slot = Some(b);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[repr(C)]
+    struct PaddedPair {
+        a: u8,
+        b: u16,
+    }
+
+    impl TraceCapture for PaddedPair {
+        fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+            self.a.write_captured_bytes(&mut dst[mem::offset_of!(Self, a)..]);
+            self.b.write_captured_bytes(&mut dst[mem::offset_of!(Self, b)..]);
+        }
+
+        fn trace_repr(&self) -> String {
+            format!("PaddedPair({}, {})", self.a, self.b)
+        }
+    }
+
+    #[test]
+    fn schedule_error_display_and_check_exact_schedule_len() {
+        let mismatch =
+            ScheduleError::PayloadSizeMismatch { context: "u32".into(), expected: 4, actual: 2 };
+        assert_eq!(
+            mismatch.to_string(),
+            "schedule payload size mismatch for `u32`: expected 4 bytes, got 2"
+        );
+        let invalid =
+            ScheduleError::InvalidBitPattern { context: "bool".into(), reason: "bad".into() };
+        assert_eq!(invalid.to_string(), "invalid bit pattern in schedule payload for `bool`: bad");
+        assert_eq!(
+            ScheduleError::UnconsumedActions { remaining: 3 }.to_string(),
+            "3 scheduled environment action(s) remained unconsumed at termination"
+        );
+
+        assert_eq!(check_exact_schedule_len("u16", 2, 2), Ok(()));
+        assert_eq!(
+            check_exact_schedule_len("u16", 2, 1),
+            Err(ScheduleError::PayloadSizeMismatch {
+                context: "u16".into(),
+                expected: 2,
+                actual: 1
+            })
+        );
+    }
+
+    #[test]
+    fn masked_byte_and_padded_struct_capture_preserve_padding_vs_init() {
+        assert_eq!(MaskedByte::from_opt(Some(0x2a)), MaskedByte::Init(0x2a));
+        assert_eq!(MaskedByte::Init(0x2a).to_opt(), Some(0x2a));
+        assert_eq!(MaskedByte::from_opt(None), MaskedByte::Pad);
+        assert_eq!(MaskedByte::Pad.to_opt(), None);
+
+        let pair = PaddedPair { a: 0x12, b: 0x3456 };
+        assert_eq!(capture_value_bytes(&pair), [Some(0x12), None, Some(0x56), Some(0x34)]);
+        assert_eq!(
+            capture_masked_bytes(&pair),
+            [
+                MaskedByte::Init(0x12),
+                MaskedByte::Pad,
+                MaskedByte::Init(0x56),
+                MaskedByte::Init(0x34)
+            ]
+        );
+        assert_eq!(value_as_raw_bytes(&pair), [0x12, 0, 0x56, 0x34]);
+        assert_eq!(capture_padding_mask(&pair), [true, false, true, true]);
+        assert_eq!(capture_padding_mask(&PaddedPair { a: 0, b: 1 }), [true, false, true, true]);
+        assert_eq!(pair.trace_repr(), "PaddedPair(18, 13398)");
+    }
+}
