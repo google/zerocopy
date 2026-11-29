@@ -204,3 +204,76 @@ fn find_captured_suffix<'a>(
         .map(|(_, c)| c)
         .ok_or_else(|| format!("missing captured module for {suffix} in mutant self-check"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, ffi::OsString, path::Path};
+
+    use super::*;
+
+    fn dummy_cap(tag: usize) -> CapturedModule {
+        CapturedModule {
+            capture_dir: PathBuf::new(),
+            capture_json: PathBuf::new(),
+            captured_lean: PathBuf::new(),
+            olean_dir: PathBuf::new(),
+            body_ids_by_fn: BTreeMap::from([("f".into(), tag)]),
+            kernel_whnf_eligible_by_fn: BTreeMap::new(),
+            kernel_whnf_ub_sysroot_by_fn: BTreeMap::new(),
+            move_reinit_fns: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn find_captured_suffix_and_mutant_specs_invariants() {
+        let map = BTreeMap::from([(PathBuf::from("/src/arith_pass.rs"), dummy_cap(7))]);
+        assert_eq!(find_captured_suffix(&map, "arith_pass.rs").unwrap().body_ids_by_fn["f"], 7);
+        assert!(find_captured_suffix(&map, "pass.rs").unwrap_err().contains("for pass.rs"));
+        let ids: BTreeSet<_> = MUTANT_SPECS.iter().map(|s| s.id).collect();
+        assert_eq!((MUTANT_SPECS.len(), ids.len()), (5, 5));
+        for s in MUTANT_SPECS {
+            assert!(!s.id.is_empty() && !s.target_case_id.is_empty() && !s.description.is_empty());
+            assert!(matches!(s.expected_kill, "UnsoundMissedFault" | "ValueMismatch"));
+        }
+    }
+
+    #[test]
+    fn run_self_check_mutants_requires_all_captured_modules() {
+        let lean = LeanSession {
+            anneal_root: PathBuf::new(),
+            capture_bin: PathBuf::new(),
+            rust_sysroot: PathBuf::new(),
+            lean_bin: PathBuf::new(),
+            olean_paths: Vec::new(),
+            prebuilt_overlay: String::new(),
+            ld_library_path: String::new(),
+            child_path: OsString::new(),
+            lean_ld_library_path: String::new(),
+            lean_child_path: OsString::new(),
+            validated_tmpdir: None,
+            _rust_sysroot_staging: None,
+            _capture_staging: None,
+            _lean_lib_staging: None,
+            _lean_stdlib_staging: None,
+            _lean_dag_staging: None,
+        };
+        let mut map = BTreeMap::new();
+        for suffix in ["arith_pass.rs", "control_enum_pass.rs", "ub_corpus.rs"] {
+            let err = run_self_check_mutants(&lean, &map, &[], &BTreeMap::new()).unwrap_err();
+            assert!(err.contains(&format!("missing captured module for {suffix}")), "{err}");
+            map.insert(Path::new("/src").join(suffix), dummy_cap(1));
+        }
+    }
+
+    #[test]
+    fn report_types_round_trip_through_serde_json() {
+        let raw = r#"{"total_mutants":5,"killed_mutants":5,"killed_pct":100.0,
+"results":[{"mutant_id":"m","target_case_id":"c","description":"d","killed":true,
+"expected_kill_verdict":"ValueMismatch","actual_verdict":"ValueMismatch"}],
+"synthetic_lean_probes":[{"probe_id":"p","description":"dp","passed":true,
+"expected_kill_verdict":"UnsoundMissedFault","actual_verdict":"UnsoundMissedFault"}]}"#;
+        let report: MutantSuiteReport = serde_json::from_str(raw).unwrap();
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(serde_json::from_str::<MutantSuiteReport>(&json).unwrap(), report);
+    }
+}
