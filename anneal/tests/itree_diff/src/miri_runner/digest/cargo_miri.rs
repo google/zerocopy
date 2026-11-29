@@ -106,3 +106,71 @@ pub fn resolve_cargo_miri_binary_with_path_and_suffix(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miri_setup_search_dirs_dedups_and_gates_ambient_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let sr = sysroot.join("bin");
+        let cg = tmp.path().join("cargo-dir");
+        let ea = tmp.path().join("extra-a");
+        let eb = tmp.path().join("extra-b");
+        let cargo_bin = cg.join("cargo");
+        let miri_bin = cg.join("miri");
+        let paths = [&cg, &ea, &sr, &ea, &eb];
+        let path_val = env::join_paths(paths).unwrap();
+        let pv = Some(path_val.as_os_str());
+        let cb = Some(cargo_bin.as_path());
+
+        // When `cargo_bin` is `None`, ambient `PATH` must not be appended.
+        let no_cargo = miri_setup_search_dirs(&sysroot, &miri_bin, None, pv);
+        assert_eq!(no_cargo, vec![cg.clone(), sr.clone()]);
+
+        // Deduplicates `miri_bin` / `sr` / `PATH` repeats in order.
+        let (sr_m, sr_c) = (sr.join("miri"), sr.join("cargo"));
+        let same_dir = miri_setup_search_dirs(&sysroot, &sr_m, Some(&sr_c), pv);
+        let exp = [sr.clone(), cg.clone(), ea.clone(), eb.clone()];
+        assert_eq!(same_dir, exp);
+
+        let distinct = miri_setup_search_dirs(&sysroot, &miri_bin, cb, pv);
+        assert_eq!(distinct, vec![cg, sr, ea, eb]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_cargo_miri_binary_skips_dirs_and_non_executables() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = fs::Permissions::from_mode;
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        let sr_bin = sysroot.join("bin");
+        let cargo_dir = tmp.path().join("cargo-dir");
+        let extra_dir = tmp.path().join("extra-dir");
+        fs::create_dir_all(cargo_dir.join("cargo-miri")).unwrap();
+        fs::create_dir_all(&sr_bin).unwrap();
+        fs::create_dir_all(&extra_dir).unwrap();
+
+        let non_exec = sr_bin.join("cargo-miri");
+        fs::write(&non_exec, b"not-executable").unwrap();
+        fs::set_permissions(&non_exec, mode(0o644)).unwrap();
+
+        let real_bin = extra_dir.join("cargo-miri");
+        fs::write(&real_bin, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&real_bin, mode(0o755)).unwrap();
+
+        let path_val = env::join_paths([extra_dir.as_path()]).unwrap();
+        let cargo_bin = cargo_dir.join("cargo");
+        let miri_bin = cargo_dir.join("miri");
+        let lookup = resolve_cargo_miri_binary_with_path_and_suffix;
+        let resolve = |cb, pv| lookup(&sysroot, &miri_bin, cb, pv, "");
+        assert!(resolve(None, Some(&path_val)).is_none());
+        let resolved = resolve(Some(&cargo_bin), Some(&path_val))
+            .expect("should resolve executable cargo-miri in extra_dir");
+        assert_eq!(resolved, fs::canonicalize(&real_bin).unwrap());
+    }
+}
