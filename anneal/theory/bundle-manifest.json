@@ -46,6 +46,10 @@
       "sha256": "dc805f9e4f6a318d3de7dd0da7090f98725e9792f77fe106f7516ba9a4e2fdc6"
     },
     {
+      "path": "theory/Anneal/CallSummaryV2.lean",
+      "sha256": "9f9363168cf61db571d8a348e203e333dd91b0664fa04bce547751401725616f"
+    },
+    {
       "path": "theory/Anneal/ClassicalEm.lean",
       "sha256": "8e8822f0a680590c229fdb36ca348c7df269eb7d1f4a4ba111bb7193d0d6a78f"
     },
@@ -84,6 +88,10 @@
     {
       "path": "theory/Anneal/LoopInv.lean",
       "sha256": "eb994633e7e8b07456299cbd8c4290a697e032508cb0be781b7335a3c032d7e0"
+    },
+    {
+      "path": "theory/Anneal/LoopInvV2.lean",
+      "sha256": "259017790fef7ab96a0751e3896558f96a3fa557e05a3f290df4038e7fe7cba4"
     },
     {
       "path": "theory/Anneal/MirSymExec.lean",
@@ -164,6 +172,10 @@
     {
       "path": "theory/Anneal/SpineForce.lean",
       "sha256": "77bb30c2c8873ac358c1751c721380d340114ad67c8d7fd5f76478192d54c535"
+    },
+    {
+      "path": "theory/Anneal/WlpStepV2.lean",
+      "sha256": "82d9253e7a99fad94aa77b22b4b7235c95469fdba51b5c9b542a1736720daeff"
     },
     {
       "path": "theory/Anneal/Wp.lean",
