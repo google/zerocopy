@@ -8,6 +8,10 @@
 
 //! Unit tests and live end-to-end differential tests for `anneal-itree-diff`.
 
+#[path = "itree_differential/capture_and_schedule.rs"]
+mod capture_and_schedule;
+#[path = "itree_differential/provenance_and_miri_framing.rs"]
+mod provenance_and_miri_framing;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::BTreeMap, env, fs, num::NonZeroU32, path::PathBuf, time::Duration};
@@ -136,325 +140,27 @@ traced_external_fn! {
 
 #[test]
 fn padding_safe_offset_of_capture_and_poisoned_padding() {
-    let rec = TestPaddedRecord { tag: 0xAB, value: 0x1122_3344, flag: true };
-    let captured = capture_value_bytes(&rec);
-    assert_eq!(captured.len(), core::mem::size_of::<TestPaddedRecord>());
-    assert_eq!(captured.len(), 12);
-    assert_eq!(captured[0], Some(0xAB));
-    assert_eq!(&captured[4..8], &[Some(0x44), Some(0x33), Some(0x22), Some(0x11)]);
-    assert_eq!(captured[8], Some(1));
-    assert_eq!(&captured[1..4], &[None, None, None]);
-    assert_eq!(&captured[9..12], &[None, None, None]);
-
-    // Poisoned-padding test: construct two instances backed by raw aligned
-    // buffers whose padding slots hold 0xAA vs 0x55, and verify `TraceCapture`
-    // never reads or leaks the poisoned padding bytes (`Pad` vs `Init(0)`).
-    #[repr(C, align(4))]
-    struct AlignedBuf([u8; 12]);
-    let mut raw_a = AlignedBuf([0xAAu8; 12]);
-    let mut raw_b = AlignedBuf([0x55u8; 12]);
-    for buf in [&mut raw_a.0, &mut raw_b.0] {
-        buf[0] = 0x00; // tag = 0 (must stay Init(0), distinct from Pad!)
-        buf[4..8].copy_from_slice(&0x1122_3344u32.to_le_bytes());
-        buf[8] = 1;
-    }
-    let ptr_a = raw_a.0.as_ptr().cast::<TestPaddedRecord>();
-    let ptr_b = raw_b.0.as_ptr().cast::<TestPaddedRecord>();
-    let masked_a = unsafe { capture_masked_bytes(&*ptr_a) };
-    let masked_b = unsafe { capture_masked_bytes(&*ptr_b) };
-    assert_eq!(masked_a, masked_b);
-    assert_eq!(masked_a[0], MaskedByte::Init(0));
-    assert_eq!(masked_a[1], MaskedByte::Pad);
-    assert_eq!(masked_a[2], MaskedByte::Pad);
-    assert_eq!(masked_a[3], MaskedByte::Pad);
-    assert_eq!(masked_a[9], MaskedByte::Pad);
-
-    let mask = capture_padding_mask(&rec);
-    assert_eq!(
-        mask,
-        vec![true, false, false, false, true, true, true, true, true, false, false, false]
-    );
-
-    let raw = value_as_raw_bytes(&rec);
-    assert_eq!(raw, vec![0xAB, 0, 0, 0, 0x44, 0x33, 0x22, 0x11, 1, 0, 0, 0]);
-
-    let mut noisy = raw.clone();
-    noisy[1] = 0xFF;
-    noisy[2] = 0xEE;
-    noisy[3] = 0xDD;
-    noisy[9] = 0xCC;
-    let decoded = TestPaddedRecord::from_schedule_bytes(&noisy).expect("valid padded decode");
-    assert_eq!(decoded, rec);
-
-    let mut bad_bool = raw.clone();
-    bad_bool[8] = 2;
-    assert!(matches!(
-        TestPaddedRecord::from_schedule_bytes(&bad_bool),
-        Err(ScheduleError::InvalidBitPattern { .. })
-    ));
-    assert!(matches!(
-        TestPaddedRecord::from_schedule_bytes(&raw[..8]),
-        Err(ScheduleError::PayloadSizeMismatch { expected: 12, actual: 8, .. })
-    ));
-    assert!(matches!(
-        bool::from_schedule_bytes(&[2]),
-        Err(ScheduleError::InvalidBitPattern { .. })
-    ));
-    assert!(matches!(
-        char::from_schedule_bytes(&0xD800u32.to_le_bytes()),
-        Err(ScheduleError::InvalidBitPattern { .. })
-    ));
-    assert_eq!(char::from_schedule_bytes(&('Z' as u32).to_le_bytes()).unwrap(), 'Z');
-    assert!(matches!(
-        NonZeroU32::from_schedule_bytes(&0u32.to_le_bytes()),
-        Err(ScheduleError::InvalidBitPattern { .. })
-    ));
-    assert_eq!(NonZeroU32::from_schedule_bytes(&42u32.to_le_bytes()).unwrap().get(), 42);
-    assert_eq!(TestOpCode::from_schedule_bytes(&[2]).unwrap(), TestOpCode::Beta);
-    assert!(matches!(
-        TestOpCode::from_schedule_bytes(&[5]),
-        Err(ScheduleError::InvalidBitPattern { .. })
-    ));
+    capture_and_schedule::padding_safe_offset_of_capture_and_poisoned_padding();
 }
 
 #[test]
 fn traced_external_fn_schedule_return_unwind_abort_and_invalid_bytes() {
-    // 1. Default body + scheduled ReturnBytes.
-    let mut sched = EnvSchedule::default();
-    sched
-        .push_callee("sample_traced_callee", EnvAction::ReturnBytes(999u32.to_le_bytes().to_vec()));
-    let (res, rec) = run_with_trace_recorder(sched, || {
-        let a = sample_traced_callee(10, TestOpCode::Alpha);
-        let b = sample_traced_callee(10, TestOpCode::Beta);
-        a + b
-    });
-    assert_eq!(res, TraceRunDisposition::Returned(1019));
-    let calls = rec.spine.erased_call_spine();
-    assert_eq!(calls.len(), 4);
-    assert!(
-        matches!(&calls[0], ObservableEvent::CallEnter { callee, .. } if callee == "sample_traced_callee")
-    );
-    assert!(matches!(&calls[1], ObservableEvent::CallReturn { ret_repr, .. } if ret_repr == "999"));
-    assert!(matches!(&calls[3], ObservableEvent::CallReturn { ret_repr, .. } if ret_repr == "20"));
-
-    // 2. Scheduled Unwind.
-    let mut unwind_sched = EnvSchedule::default();
-    unwind_sched
-        .push_callee("sample_traced_callee", EnvAction::Unwind { message: "boom".to_string() });
-    let (res_u, rec_u) =
-        run_with_trace_recorder(unwind_sched, || sample_traced_callee(5, TestOpCode::Gamma));
-    assert_eq!(res_u, TraceRunDisposition::Unwound { message: "boom".to_string() });
-    assert!(rec_u.spine.events.iter().any(|e| matches!(
-        e,
-        ObservableEvent::CallUnwind { callee, reason } if callee == "sample_traced_callee" && reason == "boom"
-    )));
-
-    // 3. Scheduled Abort.
-    let mut abort_sched = EnvSchedule::default();
-    abort_sched
-        .push_callee("sample_traced_callee", EnvAction::Abort { reason: "fatal_stop".to_string() });
-    let (res_a, rec_a) =
-        run_with_trace_recorder(abort_sched, || sample_traced_callee(5, TestOpCode::Alpha));
-    assert!(
-        matches!(res_a, TraceRunDisposition::ScheduledAbort(ref p) if p.reason == "fatal_stop")
-    );
-    assert!(rec_a.spine.events.iter().any(|e| matches!(
-        e,
-        ObservableEvent::CallUnwind { reason, .. } if reason == "abort:fatal_stop"
-    )));
-
-    // 4. Invalid scheduled ReturnBytes MUST surface as InvalidSchedule, NEVER
-    //    masquerading as a normal callee Unwound!
-    let mut bad_sched = EnvSchedule::default();
-    bad_sched.push_callee("sample_bool_callee", EnvAction::ReturnBytes(vec![2u8]));
-    let (res_bad, rec_bad) = run_with_trace_recorder(bad_sched, || sample_bool_callee(7));
-    assert!(matches!(res_bad, TraceRunDisposition::InvalidSchedule(_)), "got {res_bad:?}");
-    assert!(rec_bad.schedule_error.is_some());
-
-    // 5. Fallback body panics (`&'static str` and `String`) MUST dereference
-    //    `Box<dyn Any + Send>` (`&*__payload`) and preserve exact panic text in
-    //    both `ObservableEvent::CallUnwind` and `TraceRunDisposition::Unwound`.
-    let (res_p0, rec_p0) =
-        run_with_trace_recorder(EnvSchedule::default(), || sample_panicking_callee(0));
-    assert_eq!(res_p0, TraceRunDisposition::Unwound { message: "static body panic".to_string() });
-    assert!(rec_p0.spine.events.iter().any(|e| matches!(
-        e,
-        ObservableEvent::CallUnwind { callee, reason }
-            if callee == "sample_panicking_callee" && reason == "static body panic"
-    )));
-
-    let (res_p1, rec_p1) =
-        run_with_trace_recorder(EnvSchedule::default(), || sample_panicking_callee(42));
-    assert_eq!(
-        res_p1,
-        TraceRunDisposition::Unwound { message: "formatted body panic 42".to_string() }
-    );
-    assert!(rec_p1.spine.events.iter().any(|e| matches!(
-        e,
-        ObservableEvent::CallUnwind { callee, reason }
-            if callee == "sample_panicking_callee" && reason == "formatted body panic 42"
-    )));
+    capture_and_schedule::traced_external_fn_schedule_return_unwind_abort_and_invalid_bytes();
 }
 
 #[test]
 fn shadow_provenance_table_resolves_and_unregisters_via_raii_guard() {
-    let mut table = ShadowProvenanceTable::new();
-    let buf: [u32; 4] = [10, 20, 30, 40];
-    let base = core::ptr::from_ref(&buf).addr();
-
-    let alloc_id = {
-        let guard = table.register_scoped_ref("stack_buf", &buf, false);
-        let id = guard.alloc_id();
-        let elem2 = guard.table().resolve_addr(base + 8, false).expect("interior offset");
-        assert_eq!(elem2.alloc_id, id);
-        assert_eq!(elem2.offset, 8);
-        assert_eq!(elem2.tag, "stack_buf");
-
-        assert!(guard.table().resolve_addr(base + 16, false).is_none());
-        let end = guard.table().resolve_addr(base + 16, true).expect("one-past-end");
-        assert_eq!(end.offset, 16);
-
-        let ptr: *const u32 = core::ptr::from_ref(&buf[1]);
-        let ptr_bytes = capture_value_bytes(&ptr);
-        let decoded =
-            guard.table().decode_pointer_bytes(&ptr_bytes, false).expect("decode pointer");
-        assert_eq!(decoded.alloc_id, id);
-        assert_eq!(decoded.offset, 4);
-        id
-    };
-
-    // Dropping `ScopedAllocationGuard` unregisters `alloc_id` so popped stack
-    // frames never leave stale provenance.
-    assert!(table.resolve_addr(base + 8, false).is_none());
-    assert!(!table.unregister_allocation(alloc_id));
+    provenance_and_miri_framing::shadow_provenance_table_resolves_and_unregisters_via_raii_guard();
 }
 
 #[test]
 fn caller_frame_law_detects_local_alloc_and_padding_violations() {
-    let before = CallerFrameSnapshot {
-        locals: BTreeMap::from([
-            ("_1".to_string(), vec![Some(1), None, None, None, Some(2)]),
-            ("_dst".to_string(), vec![Some(0)]),
-        ]),
-        allocs: BTreeMap::from([(1u64, vec![Some(0xAA), None, Some(0xBB)])]),
-    };
-
-    let mut ok_after = before.clone();
-    ok_after.locals.insert("_dst".to_string(), vec![Some(99)]);
-    let law_ok = CallerFrameLaw::verify(&before, &ok_after, &["_dst"], &[]);
-    assert!(law_ok.is_satisfied(), "{law_ok:?}");
-
-    let mut bad_local = ok_after.clone();
-    bad_local.locals.insert("_1".to_string(), vec![Some(9), None, None, None, Some(2)]);
-    let law_local = CallerFrameLaw::verify(&before, &bad_local, &["_dst"], &[]);
-    assert!(!law_local.caller_locals_preserved);
-    assert!(!law_local.is_satisfied());
-
-    let mut bad_pad = ok_after.clone();
-    bad_pad.locals.insert("_1".to_string(), vec![Some(1), Some(0xEE), None, None, Some(2)]);
-    let law_pad = CallerFrameLaw::verify(&before, &bad_pad, &["_dst"], &[]);
-    assert!(!law_pad.padding_mask_respected);
-    assert!(!law_pad.is_satisfied());
-
-    let mut bad_alloc = ok_after;
-    bad_alloc.allocs.insert(1u64, vec![Some(0xFF), None, Some(0xBB)]);
-    let law_alloc = CallerFrameLaw::verify(&before, &bad_alloc, &["_dst"], &[]);
-    assert!(!law_alloc.untouched_alloc_bytes_preserved);
-    assert!(!law_alloc.is_satisfied());
+    provenance_and_miri_framing::caller_frame_law_detects_local_alloc_and_padding_violations();
 }
 
 #[test]
 fn miri_ub_anchoring_exit_mapping_and_unique_json_framing() {
-    // User panic text or guest plain-text `error: Undefined Behavior:` stderr
-    // followed by `exit(1)` must NEVER trigger `FaultUb`.
-    let user_panic_stderr = "thread 'main' panicked at harness.rs:12:\nuser message: undefined behavior in prose\nnote: run with `RUST_BACKTRACE=1`";
-    assert_eq!(detect_miri_ub_line(user_panic_stderr), None);
-    let spoofed_plain_ub = "error: Undefined Behavior: guest eprintln spoof\n";
-    assert_eq!(detect_miri_ub_line(spoofed_plain_ub), None);
-    let spoof_res = parse_miri_run_output("miri", Some(1), None, "", spoofed_plain_ub, 5);
-    assert!(spoof_res.tool_error.is_some(), "plain-text UB spoof must fail closed");
-    assert!(!matches!(spoof_res.outcome, TerminalOutcome::FaultUb { .. }));
-
-    let auth_tok = "__anneal_miri_auth_aabbccddeeff001122334455__";
-    let real_miri_ub_stderr = format!(
-        concat!(
-            r#"{{"$message_type":"diagnostic","message":"Undefined Behavior: overflowing shift by 32 in `unchecked_shl`","level":"error","spans":[{{"file_name":"{tok}/harness.rs"}}],"children":[{{"level":"help","message":"this indicates a bug in the program: it performed an invalid operation, and caused Undefined Behavior","spans":[]}}]}}"#,
-            "\n",
-            r#"{{"$message_type":"diagnostic","message":"aborting due to 1 previous error","level":"error","spans":[],"children":[]}}"#,
-            "\n"
-        ),
-        tok = auth_tok
-    );
-    assert!(detect_authenticated_miri_ub_line(&real_miri_ub_stderr, Some(auth_tok)).is_some());
-    assert!(
-        detect_authenticated_miri_ub_line(
-            &real_miri_ub_stderr,
-            Some("__anneal_miri_auth_wrong_token__")
-        )
-        .is_none()
-    );
-    let miri_ub_res = parse_miri_run_output_authenticated(
-        "miri",
-        Some(1),
-        None,
-        "",
-        &real_miri_ub_stderr,
-        5,
-        None,
-        Some(auth_tok),
-    );
-    assert!(matches!(miri_ub_res.outcome, TerminalOutcome::FaultUb { .. }));
-    assert!(miri_ub_res.tool_error.is_none());
-
-    let wrong_tok_res = parse_miri_run_output_authenticated(
-        "miri",
-        Some(1),
-        None,
-        "",
-        &real_miri_ub_stderr,
-        5,
-        None,
-        Some("__anneal_miri_auth_wrong_token__"),
-    );
-    assert!(wrong_tok_res.tool_error.is_some());
-    assert!(!matches!(wrong_tok_res.outcome, TerminalOutcome::FaultUb { .. }));
-
-    // exit(101), SIGKILL(9), SIGSEGV(11), SIGBUS(7), and unmarked SIGABRT(6)
-    // must map to ToolError, never Aborted or FaultUb.
-    for (code, sig) in
-        [(Some(101), None), (None, Some(9)), (None, Some(11)), (None, Some(7)), (None, Some(6))]
-    {
-        let r_host = parse_rustc_run_output("rustc-O0", code, sig, "", "crash", 1);
-        assert!(r_host.tool_error.is_some(), "expected ToolError for ({code:?}, {sig:?})");
-        let r_miri = parse_miri_run_output("miri", code, sig, "", user_panic_stderr, 1);
-        assert!(r_miri.tool_error.is_some(), "expected Miri ToolError for ({code:?}, {sig:?})");
-    }
-
-    // SIGABRT(6) + unique ANNEAL_ITREE_PRE_ABORT: line maps to Aborted.
-    let pre_abort_stdout = "ANNEAL_ITREE_PRE_ABORT:{\"outcome_kind\":\"aborted\",\"ret\":null,\"detail\":\"abort:halt\",\"boundary_slots\":[[48]],\"caller_locals_preserved\":true,\"untouched_alloc_bytes_preserved\":true,\"padding_mask_respected\":true,\"violations\":[],\"events\":[]}\n";
-    let r_abort = parse_rustc_run_output("rustc-O0", None, Some(6), pre_abort_stdout, "", 2);
-    assert!(r_abort.tool_error.is_none());
-    assert!(matches!(r_abort.outcome, TerminalOutcome::Aborted { .. }));
-
-    // 0 or >= 2 prefixed JSON lines must fail closed as framing errors.
-    assert!(parse_trace_json_stdout("rustc-O0", "plain stdout\n", "", 1).is_err());
-    let dup_trace = "ANNEAL_ITREE_TRACE_JSON:{\"outcome_kind\":\"unwound\",\"ret\":null}\nANNEAL_ITREE_TRACE_JSON:{\"outcome_kind\":\"unwound\",\"ret\":null}\n";
-    assert!(parse_trace_json_stdout("rustc-O0", dup_trace, "", 1).is_err());
-
-    let dup_lean = "ANNEAL_LEAN_ITREE_JSON:{\"outcome_kind\":\"unwound\"}\nANNEAL_LEAN_ITREE_JSON:{\"outcome_kind\":\"unwound\"}\n";
-    assert!(parse_lean_trace_output("lean", dup_lean, "", 1).tool_error.is_some());
-
-    // Symlinked or incomplete ANNEAL_ITREE_MIRI_SYSROOT rejected.
-    let tmp = tempfile::tempdir().unwrap();
-    let bad_sr = tmp.path().join("empty_sr");
-    fs::create_dir_all(&bad_sr).unwrap();
-    assert!(validate_explicit_miri_sysroot(&bad_sr).is_err());
-    #[cfg(unix)]
-    {
-        let link_sr = tmp.path().join("symlink_sr");
-        std::os::unix::fs::symlink(&bad_sr, &link_sr).unwrap();
-        assert!(validate_explicit_miri_sysroot(&link_sr).is_err());
-    }
+    provenance_and_miri_framing::miri_ub_anchoring_exit_mapping_and_unique_json_framing();
 }
 
 #[test]
