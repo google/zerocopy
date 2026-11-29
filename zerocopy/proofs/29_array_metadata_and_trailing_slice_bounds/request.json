@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "()",
+          "3usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[error::AllocError; 2]",
+          "3usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[u8; 2]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "bool",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "byteorder::Order",
+          "0usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "byteorder::Order",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "char",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "core::cmp::Ordering",
+          "0usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "core::cmp::Ordering",
+          "3usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i32",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "layout::CastType",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "usize",
+          "4usize"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "*const u8"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(byteorder::Order, u32)]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(error::AllocError, u8)]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[byteorder::Order; 2]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[byteorder::Order]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::cmp::Ordering]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[error::AllocError]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[i32]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[isize]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[layout::CastType]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[pointer::cast::IdCast]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[usize]"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
