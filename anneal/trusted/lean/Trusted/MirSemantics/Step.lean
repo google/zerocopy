@@ -1717,7 +1717,14 @@ noncomputable def readPlaceV2 (bodyLocals : List MirTy) (locals : List LocalSlot
                 | some aid =>
                   match loadIndirectV2 mem pt ⟨aid, pv.offsetBytes.toNat⟩ with
                   | .error k => .error k
-                  | .ok optVal => .ok (pt, optVal, locals, mem)
+                  | .ok optVal =>
+                    match pt, optVal with
+                    | .ref _ _, some v =>
+                      if !refsValidInMem mem pt v then
+                        .error .undefined
+                      else
+                        .ok (pt, some v, locals, mem)
+                    | _, _ => .ok (pt, optVal, locals, mem)
               | .ok (some _) => .error .unsupported
         | _ => .error .unsupported
     | .field idx fTy :: rest =>
@@ -2408,9 +2415,16 @@ The Profile v2 arms correspond to rustc as follows (`rust-lang/rust`
 - `.ref`, `.addressOf`, and `.fakeAddressOf` are `Rvalue::Ref` and
   `Rvalue::RawPtr` (see `evalRefRvalueV2`, `evalAddressOfRvalueV2`, and
   `evalFakeAddressOfRvalueV2`).
+- `.aggregateTuple []` into `.unit` evaluates to `Val.unit`; as a ZST
+  aggregate write it stores zero bytes (no memory write).
 - `.aggregateRangeTo` and `.aggregateRangeFrom` construct the one-field
   `core::ops::RangeTo { end }` and `RangeFrom { start }` with `Idx = usize`
-  (field layout quoted at `MirTy.rangeTo`). -/
+  (field layout quoted at `MirTy.rangeTo`).
+- `.aggregateOrdering tagBits` constructs `core::cmp::Ordering` from its
+  `#[repr(i8)]` discriminant bit pattern (`255` = `Less`, `0` = `Equal`,
+  `1` = `Greater`, matching `library/core/src/cmp.rs:400-415`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`); any other bit pattern fails
+  closed with `.unsupported`. -/
 noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlot)
     (mem : MemoryState) (dstTy : MirTy) :
     Rvalue → Except FaultKind (Val × List LocalSlot × MemoryState)
@@ -2679,6 +2693,11 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
     evalFakeAddressOfRvalueV2 bodyLocals locals mem dstTy place
   | .aggregateTuple fields =>
     match dstTy with
+    | .unit =>
+      if fields.isEmpty then
+        .ok (.unit, locals, mem)
+      else
+        .error .unsupported
     | .tuple fieldTys =>
       match evalArgOperandsV2 bodyLocals locals mem fields with
       | .error k => .error k
@@ -2802,6 +2821,13 @@ noncomputable def evalRvalueV2 (bodyLocals : List MirTy) (locals : List LocalSlo
           else
             .ok (.tuple vs, locals1, mem1)
     | _ => .error .unsupported
+  | .aggregateOrdering tagBits =>
+    if !MirTy.beq dstTy .ordering then
+      .error .unsupported
+    else
+      match orderingOfTagBits tagBits with
+      | some ord => .ok (.ordering ord, locals, mem)
+      | none => .error .unsupported
   | .cast .unsupported _ _ | .unsupported => .error .unsupported
 
 /-- Update an immediate `Val` along a non-empty `.field` / `.constantIndex`
@@ -3734,7 +3760,7 @@ noncomputable def checkAssignCopyHazardV2 (bodyLocals : List MirTy)
   | .use (.constant _) | .useRetag (.constant _)
   | .binaryOp _ _ _ | .unaryOp _ _ | .cast _ _ _ | .discriminant _
   | .ref _ _ | .addressOf _ _ | .fakeAddressOf _ | .aggregateRangeTo _ _
-  | .aggregateRangeFrom _ _ | .unsupported => .ok ()
+  | .aggregateRangeFrom _ _ | .aggregateOrdering _ | .unsupported => .ok ()
   | .aggregateRange elemTy startOp endOp =>
     match copyReprOfTyV2 dstTy with
     | .zst _ => .ok ()
@@ -4050,12 +4076,13 @@ noncomputable def execCoreCallWithMem (m : MemoryState) (op : CoreCallOp)
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numCheckedAdd _ _
   | .numCheckedMul _ _ | .numCheckedSub _ _ | .numSaturatingAdd _ _
   | .numWrappingShl _ _ | .numWrappingShr _ _ | .numLeadingZeros _ _
-  | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .cmpMin _ _
-  | .cmpMax _ _ | .memReplace _ | .optionIsSome _ | .optionIsNone _
-  | .optionTake _ | .optionUnwrap _ | .vecNew _ | .vecWithCapacity _
-  | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice | .vecIndex
-  | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve | .boxFromVec
-  | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
+  | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .cmpMin _ _ | .cmpMax _ _
+  | .memReplace _ | .optionIsSome _ | .optionIsNone _ | .optionTake _
+  | .optionUnwrap _ | .defaultVal _ | .refIntPartialEq _ _ _ | .unitPartialEq _
+  | .vecNew _ | .vecWithCapacity _ | .vecLen | .vecPush
+  | .vecResize | .vecExtendFromSlice | .vecIndex | .vecIndexMut | .vecDeref
+  | .vecDerefMut | .vecReserve | .boxFromVec | .boxDeref | .boxDerefMut
+  | .boxClone | .boxNew _ =>
     execCoreContractOp m op args dstTy
   | .panicAbort => .error .unsupported
 
@@ -4216,7 +4243,14 @@ slot liveness on sized locals (`MirTy.never` is sized `⟨0, 0⟩`), and a
 diverging call never writes `destPlace`, so Miri aborts rather than raising UB
 on a `.dead` destination. Rejecting `none` or `some .dead` on `dst` as
 `.fault .unsupported` here is stricter than Miri and fail-closed (`rustc` never
-emits a dead destination on a call). -/
+emits a dead destination on a call).
+
+`.sysrootCall` executes `sysrootNumBody op` atomically, which is equivalent to
+pushing and returning a frame because `sysrootNumBody` has no memory effects
+and `callTargetAdmitted` requires unprojected arguments and destination.
+Arguments are evaluated left-to-right before writing the destination, matching
+`rustc`; unchecked arithmetic overflow faults `.undefined`, and diverging
+(`target = none`) or cleanup calls fault `.unsupported`. -/
 noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
     (frame : FrameState) (mem : MemoryState) (callerMem : CallerMemory)
     (panicStrategy : PanicStrategy := .unwind)
@@ -4325,46 +4359,151 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
               (extractCallerMemory callerMem mem1) hasLocalPanicHandler
       | _, _ => .fault .unsupported
   | .drop place target _ =>
-    -- `Drop` of an unprojected local whose type has no drop glue (capture
-    -- refuses every other `Drop`). Upstream MIR documents it as a no-op
-    -- ("After drop elaboration: `Drop` terminators are a complete nop for
-    -- types that have no drop glue."), and `rustc`'s `eval_terminator` jumps
-    -- straight to `target` ("This is the branch we enter if and only if the
-    -- dropped type has no drop glue whatsoever. ... we do nothing here."). As
-    -- with `Operand.move`, Profile v2 conservatively deinitializes the
-    -- dropped value, which can only make later reads fault.
-    if !place.projection.isEmpty then
-      .fault .unsupported
-    else
+    -- A `Drop` of a type without drop glue is a no-op upstream ("After drop
+    -- elaboration: `Drop` terminators are a complete nop for types that have
+    -- no drop glue."), and `rustc`'s `eval_terminator` jumps straight to
+    -- `target` ("This is the branch we enter if and only if the dropped type
+    -- has no drop glue whatsoever. ... we do nothing here."). For other types
+    -- it runs the drop glue ("`Drop` terminators behave exactly like a call
+    -- to `core::mem::drop_glue` with a reference to the given place"), which
+    -- `dropGlueV2` models (`compiler/rustc_middle/src/mir/syntax.rs:744-746`,
+    -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). In both
+    -- cases, as with `Operand.move`, Profile v2 then conservatively
+    -- deinitializes the dropped place, which can only make later reads fault.
+    --
+    -- Drop elaboration never leaves a `Drop` on a place that may be
+    -- uninitialized: `ElaborateDropsCtxt::drop_style` returns
+    -- `(false, _, _) => DropStyle::Dead` for a place that is not maybe-init,
+    -- and `elaborate_drop` replaces that `Drop` with a `Goto`; a maybe-init,
+    -- maybe-uninit place is guarded by a drop flag
+    -- (`compiler/rustc_mir_transform/src/elaborate_drops.rs:187-192` and
+    -- `compiler/rustc_mir_transform/src/elaborate_drops.rs:500-506`, same
+    -- pin). Dropping an uninitialized value with drop glue therefore cannot
+    -- happen in captured MIR and faults with `.unsupported` instead of
+    -- silently succeeding.
+    --
+    -- The admitted places are an unprojected local of a supported local type
+    -- (`isSupportedV2LocalTy`, which bounds the owned types `dropGlueV2` can
+    -- reach) and, for types with drop glue, `(*r)` with `r : &mut Vec<T>` or
+    -- `r : &mut Box<P>` (the drop half of `*r = new`). Every other place
+    -- faults with `.unsupported`.
+    match place.projection with
+    | [] =>
       match getElem? body.locals place.localId,
           getElem? frame.locals place.localId with
-      | some ty, some (.immediate _) =>
+      | some ty, some (.immediate optVal) =>
         if !isSupportedV2LocalTy ty then
           .fault .unsupported
         else
-          match setElem? frame.locals place.localId (liveUninitSlot ty) with
-          | some locals1 =>
-            jumpToBlock { frame with locals := locals1 } mem callerMem target
-          | none => .fault .unsupported
+          let glueRes : Except FaultKind MemoryState :=
+            if !tyNeedsDropV2 ty then
+              .ok mem
+            else
+              match optVal with
+              | none => .error .unsupported
+              | some v => dropGlueV2 mem ty v
+          match glueRes with
+          | .error k => .fault k
+          | .ok mem1 =>
+            match setElem? frame.locals place.localId (liveUninitSlot ty) with
+            | some locals1 =>
+              jumpToBlock { frame with locals := locals1 } mem1 callerMem
+                target
+            | none => .fault .unsupported
       | some ty, some (.indirect mplace) =>
         if !isSupportedV2LocalTy ty then
           .fault .unsupported
         else
-          match deinitIndirectV2 mem ty mplace with
-          | .ok mem1 => jumpToBlock frame mem1 callerMem target
+          let glueRes : Except FaultKind MemoryState :=
+            if !tyNeedsDropV2 ty then
+              .ok mem
+            else
+              match loadIndirectV2 mem ty mplace with
+              | .error k => .error k
+              | .ok none => .error .unsupported
+              | .ok (some v) => dropGlueV2 mem ty v
+          match glueRes with
           | .error k => .fault k
+          | .ok mem1 =>
+            match deinitIndirectV2 mem1 ty mplace with
+            | .ok mem2 => jumpToBlock frame mem2 callerMem target
+            | .error k => .fault k
       | _, _ => .fault .unsupported
-  | .coreCall _ _ _ none _ | .unwindResume | .call _ _ _ _ _
-  | .callNe _ _ _ _ _ | .sysrootCall _ _ _ _ _ | .unsupported =>
+    | [.deref] =>
+      match getElem? body.locals place.localId,
+          getElem? frame.locals place.localId with
+      | some (.ref .mut pt), some slot =>
+        -- Only `Vec` and `Box` pointees are dropped through a reference; every
+        -- other pointee faults with `.unsupported` (`handleRes`). The
+        -- reference's own type was admitted with the body
+        -- (`isSupportedV2LocalTy`), and `readVecFromRef`/`readBoxFromRef`
+        -- check the element or pointee type again.
+        let ptrRes : Except FaultKind (Option Val) :=
+          match slot with
+          | .dead | .partialTuple _ => .error .undefined
+          | .immediate optVal => .ok optVal
+          | .indirect mplace => loadIndirectV2 mem (.ref .mut pt) mplace
+        match ptrRes with
+        | .error k => .fault k
+        | .ok (some (.ptr selfPtr)) =>
+          let handleRes : Except FaultKind Val :=
+            match pt with
+            | .vec elem =>
+              match readVecFromRef mem true elem selfPtr with
+              | .error k => .error k
+              | .ok v => .ok v.toVal
+            | .box pointee =>
+              match readBoxFromRef mem true pointee selfPtr with
+              | .error k => .error k
+              | .ok b => .ok (.boxPtr b.ptr b.len)
+            | _ => .error .unsupported
+          match handleRes, selfPtr.allocId with
+          | .error k, _ => .fault k
+          | _, none => .fault .undefined
+          | .ok v, some aid =>
+            match dropGlueV2 mem pt v with
+            | .error k => .fault k
+            | .ok mem1 =>
+              match deinitIndirectV2 mem1 pt
+                  ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+              | .ok mem2 => jumpToBlock frame mem2 callerMem target
+              | .error k => .fault k
+        | .ok _ => .fault .undefined
+      | _, _ => .fault .unsupported
+    | _ => .fault .unsupported
+  | .sysrootCall op args dst (some target) unwind =>
+    if !callTargetAdmitted body bb (sysrootNumBody op) args dst
+        (some target) unwind then
+      .fault .unsupported
+    else
+      let expectedTy : MirTy := .int op.width op.signed
+      match evalArgOperandsV2 body.locals frame.locals mem args with
+      | .error k => .fault k
+      | .ok (typedArgs, locals1, mem1) =>
+        match typedArgs with
+        | [(_, v1), (_, v2)] =>
+          match evalBinOp (sysrootNumBinOp op.kind) v1 v2 with
+          | .error k => .fault k
+          | .ok resVal =>
+            match writePlaceV2 body.locals locals1 mem1 dst expectedTy
+                resVal with
+            | .error k => .fault k
+            | .ok (locals2, mem2) =>
+              jumpToBlock { frame with locals := locals2 } mem2 callerMem
+                target
+        | _ => .fault .unsupported
+  | .coreCall _ _ _ none _ | .sysrootCall _ _ _ none _
+  | .unwindResume | .call _ _ _ _ _ | .callNe _ _ _ _ _ | .unsupported =>
     .fault .unsupported
 
 /-- Static admission of a callee body for a Profile v2 intra-crate call:
 the per-body checks of `initStateV2` (non-empty blocks, in-bounds argument
 count and storage annotations, well-typed `Discriminant` and `Cast`
 destinations and `Assert` conditions, and supported local types) and the
-reference/raw-pointer separation and `.fakeAddressOf` discipline of
-`Trusted.MirSemantics.BodyStaticAdmittedV2` (`bodyMixesRefsAndRawPtrsV2`,
-`bodyFakeAddressOfValidV2`), so every frame on the stack satisfies the same
+reference/raw-pointer separation, `.fakeAddressOf` discipline, and
+`&&int`-free signatures of `Trusted.MirSemantics.BodyStaticAdmittedV2`
+(`bodyMixesRefsAndRawPtrsV2`, `bodyFakeAddressOfValidV2`,
+`bodyHasNestedRefSignatureV2`), so every frame on the stack satisfies the same
 static invariants as an entry body.
 
 The callee must also be safe (`isUnsafe = false`). An `unsafe` callee may
@@ -4382,7 +4521,8 @@ noncomputable def bodyCallAdmittedV2 (callee : Body) : Bool :=
     assertConditionTypesValid callee &&
     callee.locals.all isSupportedV2LocalTy &&
     !bodyMixesRefsAndRawPtrsV2 callee &&
-    bodyFakeAddressOfValidV2 callee
+    bodyFakeAddressOfValidV2 callee &&
+    !bodyHasNestedRefSignatureV2 callee
 
 /-- Lift a single-frame `StepResult` onto an ambient `callers` tail stack.
 When `callers = []`, return `res` directly so single-frame steps reduce

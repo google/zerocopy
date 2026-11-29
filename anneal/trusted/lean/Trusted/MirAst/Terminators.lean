@@ -155,9 +155,10 @@ Every other external `Call` remains `.unsupported`.
   `.numIsMultipleOf`, `.numCheckedAdd`, `.numCheckedMul`, `.numCheckedSub`,
   `.numSaturatingAdd`, `.numWrappingShl`, `.numWrappingShr`, `.numLeadingZeros`,
   `.numOverflowingAdd`, `.numOverflowingSub`, `.cmpMin`, `.cmpMax`,
-  `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`, and
-  `.optionUnwrap` model the corresponding `core` slice, scalar, `cmp`, `mem`,
-  and `Option` operations (`Trusted.MirSemantics.CoreContracts`).
+  `.memReplace`, `.optionIsSome`, `.optionIsNone`, `.optionTake`,
+  `.optionUnwrap`, `.defaultVal`, `.refIntPartialEq`, and `.unitPartialEq`
+  model the corresponding `core` slice, scalar, `cmp`, `default`, `mem`, and
+  `Option` operations (`Trusted.MirSemantics.CoreContracts`).
 - `.partialEqNe ty` is the provided `core::cmp::PartialEq::ne` method
   (`!self.eq(other)`, quoted at `TerminatorKind.callNe`) on `T = ty`, a
   primitive type or a fixed array thereof, whose `eq` is structural.
@@ -197,6 +198,9 @@ inductive CoreCallOp where
   | optionIsNone (inner : MirTy)
   | optionTake (inner : MirTy)
   | optionUnwrap (inner : MirTy)
+  | defaultVal (ty : MirTy)
+  | refIntPartialEq (width : IntWidth) (signed : Bool) (isNe : Bool)
+  | unitPartialEq (isNe : Bool)
   | ptrAdd (mutability : Mutability) (pointee : MirTy)
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
@@ -225,9 +229,9 @@ pinned sysroot-body lowering (verified at capture time against `core`'s
 `tcx.instance_mir`): checked-UB (`unchecked_{add,sub,mul}`) and wrapping
 (`wrapping_{add,sub,mul}`) integer arithmetic.
 
-This is the Profile v1 call path (`TerminatorKind.sysrootCall`). Profile v2
-models its `core` calls atomically through `CoreCallOp` instead, and each
-profile refuses the other's terminator. -/
+This terminator (`TerminatorKind.sysrootCall`) executes in both Profile v1
+(by pushing `sysrootNumBody`) and Profile v2 (atomically via `evalBinOp` in
+`evalTerminatorV2`). -/
 inductive SysrootNumKind where
   | uncheckedAdd
   | uncheckedSub
@@ -290,7 +294,7 @@ Constructor correspondence:
   `op` names (Profile v2).
 - `.sysrootCall op args dst target unwind` corresponds to a pinned `core::num`
   `FnDef` `TerminatorKind::Call` verified against `core`'s `tcx.instance_mir`
-  (Profile v1).
+  (Profile v1 and Profile v2).
 - `.callNe eqCallee args dst target unwind` corresponds to a direct `FnDef`
   `TerminatorKind::Call` of the provided `core::cmp::PartialEq::ne` method,
   executed as a call to the captured `PartialEq::eq` body
@@ -302,12 +306,18 @@ Constructor correspondence:
   >     !self.eq(other)
   > }"
 - `.drop place target unwind` corresponds to
-  `TerminatorKind::Drop { place, target, unwind, .. }` on a place whose type
-  has no drop glue (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs`,
+  `TerminatorKind::Drop { place, target, unwind, .. }` after drop elaboration
+  (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs:744-746`,
   `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
   > "After drop elaboration: `Drop` terminators are a complete nop for types
-  > that have no drop glue."
+  > that have no drop glue. For other types, `Drop` terminators behave exactly
+  > like a call to `core::mem::drop_glue` with a reference to the given
+  > place."
+
+  The place is an unprojected local, or `*r` with `r : &mut Vec<T>` or
+  `r : &mut Box<P>`; `Trusted.MirSemantics.dropGlueV2` models the drop
+  glue.
 - `.unsupported` represents all other `TerminatorKind` variants
   (`UnwindTerminate`, other `Drop`s, indirect or unverified external `Call`,
   `TailCall`, `Yield`, `CoroutineDrop`, `FalseEdge`, `FalseUnwind`, and

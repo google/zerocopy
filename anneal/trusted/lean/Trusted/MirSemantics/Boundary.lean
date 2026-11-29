@@ -403,8 +403,10 @@ noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
 
 /-- Unconditional static admission predicate for Profile v2
 (`p.mirProfileVersion = 2`) and `(p, body)`, which also rejects bodies that mix
-reference and non-fake raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`) or
-misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`). -/
+reference and non-fake raw-pointer locals (`bodyMixesRefsAndRawPtrsV2`),
+misuse `Rvalue.fakeAddressOf` (`bodyFakeAddressOfValidV2`), or expose
+two-level `&&int` references in function signatures
+(`bodyHasNestedRefSignatureV2`). -/
 noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
   Nat.beq p.pointerWidthBits 64 &&
     Nat.beq p.mirProfileVersion 2 &&
@@ -417,6 +419,7 @@ noncomputable def BodyStaticAdmittedV2 (p : Program) (body : Body) : Bool :=
     assertConditionTypesValid body &&
     !bodyMixesRefsAndRawPtrsV2 body &&
     bodyFakeAddressOfValidV2 body &&
+    !bodyHasNestedRefSignatureV2 body &&
     body.locals.all isSupportedV2LocalTy
 
 /-- Profile v2 verification judgment for a single body `body` at index `defId`

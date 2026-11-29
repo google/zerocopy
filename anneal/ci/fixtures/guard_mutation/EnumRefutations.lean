@@ -276,4 +276,28 @@ theorem refute_enum_live_uninit_scalar_enum_uninit :
     ¬ WellFormed progReadUninitScalarEnum queryEmpty :=
   refutes_wf_of_execFault (fuel := 2) rfl
 
+/-- Guard `enum_v2_option_nested_ref_rejected`: `Option<&&int>` stays excluded
+from Profile v2 even though intra-body `&&int` locals are admitted. -/
+theorem refute_enum_v2_option_nested_ref_rejected :
+    isSupportedV2LocalTy
+        (.option (.ref .shared (.ref .shared (.int .i32 false)))) = false :=
+  rfl
+
+/-- Anti-overreach canary: intra-body `&&int` and `Option<&int>` remain
+admitted while `&mut &int`, `&&mut int`, `&&bool`, and `&&&int` stay
+rejected. -/
+theorem positive_enum_v2_nested_shared_int_ref :
+    isSupportedV2LocalTy (.ref .shared (.ref .shared (.int .i32 false))) =
+      true ∧
+    isSupportedV2LocalTy (.option (.ref .shared (.int .i32 false))) = true ∧
+    isSupportedV2LocalTy (.ref .mut (.ref .shared (.int .i32 false))) =
+      false ∧
+    isSupportedV2LocalTy (.ref .shared (.ref .mut (.int .i32 false))) =
+      false ∧
+    isSupportedV2LocalTy (.ref .shared (.ref .shared .bool)) = false ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.ref .shared (.ref .shared (.int .i32 false)))) =
+      false :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

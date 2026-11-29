@@ -1014,10 +1014,10 @@ fn retag_flags_are_recorded_on_scalar_use_and_reference_assignments_are_refused(
 fn tuple_aggregate_empty() {
     let fixture = Capture::new(b"pub fn selected() -> () { let x = (); x }\n");
     let output = fixture.selected_command().output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(status(&output)["status"], "unsupported", "{output:?}");
-    assert!(stdout(&output).contains("unsupported rvalue"), "{output:?}");
-    fixture.assert_no_capture_artifacts();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2);
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("(Trusted.MirAst.Rvalue.aggregateTuple [])"), "{lean}");
 }
 
 #[test]
@@ -1236,7 +1236,8 @@ fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_refuses_adt_
     assert!(lean.contains("EnumTagRepr.zeroSized"), "{lean}");
     assert!(lean.contains("[42]"), "{lean}");
 
-    // Enum `AggregateKind::Adt` aggregates, including direct fieldless enum
+    // Aggregates other than `()`, `core::cmp::Ordering`, and admitted structs
+    // (`AggregateKind::Adt`), including direct local fieldless enum
     // construction, payload-enum unit variants, and non-local enums, must all
     // fail closed.
     let refused_cases: &[(&str, &[u8], &[&str], &str)] = &[
@@ -1261,12 +1262,6 @@ fn selected_unit_captures_explicit_fieldless_enum_discriminants_and_refuses_adt_
               pub fn f() -> Payload { Payload::None }\n",
             &["--select=f"],
             "enum payloads are unsupported",
-        ),
-        (
-            "ordering_adt_aggregate",
-            b"pub fn f() -> core::cmp::Ordering { core::cmp::Ordering::Less }\n",
-            &["--scope=crate"],
-            "unsupported rvalue",
         ),
         (
             "non_local_enum",
@@ -2903,19 +2898,21 @@ fn profile_v1_calls_and_profile_v2_core_calls_stay_disjoint() {
     assert_eq!(v2_call.manifest()["program"]["mir_profile_version"], 2);
     assert!(v2_call.lean_source().contains("Trusted.MirAst.TerminatorKind.call\n"));
 
-    // Profile v2 still refuses the Profile v1 `core::num` sysroot path.
+    // Profile v2 also admits the `core::num` sysroot path, which stays a
+    // `sysrootCall` rather than a `coreCall`.
     let mixed = Capture::new(
         b"fn helper(a: u32, b: u32) -> u32 { assert!(b != 0); a / b }\n\
           pub fn selected(a: u32, b: u32) -> u32 { helper(a, b).wrapping_add(1) }\n",
     );
     let output = mixed.selected_command().arg("--panic=abort").output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let failure = status(&output);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(mixed.manifest()["program"]["mir_profile_version"], 2);
+    let mixed_lean = mixed.lean_source();
     assert!(
-        failure.to_string().contains("makes a Profile v1 call in a Profile v2 program"),
-        "{failure}"
+        mixed_lean.contains("Trusted.MirAst.TerminatorKind.sysrootCall")
+            && mixed_lean.contains("Trusted.MirAst.SysrootNumKind.wrappingAdd"),
+        "{mixed_lean}"
     );
-    mixed.assert_no_capture_artifacts();
 }
 
 /// A single body whose blocks carry several thousand numeric literals exceeds
@@ -2959,56 +2956,38 @@ fn many_block_body_compiles_in_lean_under_default_max_rec_depth() {
 }
 
 #[test]
-fn profile_v1_call_refusal_names_the_profile_v2_trigger() {
-    // Each case pairs a Profile v1 call with a construct that selects Profile
-    // v2. The refusal must name the calling body, the refused call, and the
-    // body and construct that selected Profile v2, even when they differ.
-    // (name, source, extra flags, diagnostic substrings)
-    type Case<'a> = (&'a str, &'a [u8], &'a [&'a str], &'a [&'a str]);
+fn core_num_calls_beside_a_profile_v2_trigger_capture_under_profile_v2() {
+    // Each case pairs a `core::num` sysroot call with a construct that selects
+    // Profile v2, in another body or the same one. Profile v2 admits the
+    // sysroot call, so the crate captures under Profile v2.
+    // (name, source, extra flags)
+    type Case<'a> = (&'a str, &'a [u8], &'a [&'a str]);
     let cases: [Case<'_>; 2] = [
         (
             // `--overflow-checks` gives `helper` an optional `Add` overflow
-            // `Assert`, which selects Profile v2. Profile v2 admits `caller`'s
-            // intra-crate call but refuses its `wrapping_add` sysroot call.
+            // `Assert`, which selects Profile v2 for `caller`'s intra-crate
+            // call and `wrapping_add` sysroot call too.
             "overflow_checks",
             b"pub fn helper(x: u32) -> u32 { x + 1 }\n\
               pub fn caller(x: u32) -> u32 { helper(x).wrapping_add(1) }\n",
             &["--overflow-checks"],
-            &[
-                "rust-path-v1::caller makes a Profile v1 call in a Profile v2 program",
-                "terminator: `core::num` call SysrootNumOp { kind: WrappingAdd,",
-                "Profile v2 was selected by rust-path-v1::helper (",
-                "terminator: `Assert` (Overflow { op: Add })",
-            ],
         ),
         (
             // Building the `(u64, bool)` return value with a tuple aggregate
-            // selects Profile v2, which refuses the body's own `wrapping_sub`
-            // sysroot call.
+            // selects Profile v2 for the body's own `wrapping_sub` call.
             "tuple_return",
             b"pub fn sub_borrow(a: u64, b: u32) -> (u64, bool) {\n\
                   let c = b as u64;\n\
                   (a.wrapping_sub(c), a < c)\n\
               }\n",
             &[],
-            &[
-                "rust-path-v1::sub_borrow makes a Profile v1 call in a Profile v2 program",
-                "terminator: `core::num` call SysrootNumOp { kind: WrappingSub,",
-                "Profile v2 was selected by rust-path-v1::sub_borrow (",
-                ": rvalue AggregateTuple {",
-            ],
         ),
     ];
-    for (name, source, flags, needles) in cases {
+    for (name, source, flags) in cases {
         let fixture = Capture::new(source);
         let output = fixture.command().arg("--scope=crate").args(flags).output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
-        let failure = status(&output);
-        let diagnostic = failure["diagnostics"][0].as_str().unwrap();
-        for needle in needles {
-            assert!(diagnostic.contains(needle), "{name}: missing {needle:?} in {diagnostic}");
-        }
-        fixture.assert_no_capture_artifacts();
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2, "{name}");
     }
 }
 
@@ -8360,4 +8339,456 @@ fn exclude_trait_refuses_nonlocal_callee_predicates_and_promoted_mir() {
         .unwrap();
     assert_refused("promoted MIR excluded item", &promoted_const, &out, "promoted");
     assert!(status(&out).to_string().contains("excluded"), "{out:?}");
+}
+
+#[test]
+fn profile_v2_captures_unit_tuple_aggregate() {
+    let fixture = Capture::new(
+        b"pub fn make_unit() -> () {\n\
+              let x: () = ();\n\
+              x\n\
+          }\n\
+          pub fn write_unit(p: &mut ()) {\n\
+              *p = ();\n\
+          }\n\
+          pub fn tuple_with_unit(x: u32) -> (u32, ()) {\n\
+              (x, ())\n\
+          }\n\
+          pub fn option_unit(b: bool) -> Option<()> {\n\
+              if b { Some(()) } else { None }\n\
+          }\n\
+          pub fn array_unit() -> [(); 2] {\n\
+              [(), ()]\n\
+          }\n",
+    );
+    let out = fixture
+        .command()
+        .args(["--scope=crate", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fixture.manifest()["program"]["mir_profile_version"], 2);
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    assert!(lean.contains("(Trusted.MirAst.Rvalue.aggregateTuple [])"), "{lean}");
+}
+
+#[test]
+fn profile_v2_admits_sysroot_wrapping_and_unchecked_arith_while_preserving_v1() {
+    // Pure scalar `wrapping_add` remains Profile v1 with `sysrootCall`.
+    let v1_fixture = Capture::new(
+        b"pub fn selected(a: u64, b: u64) -> u64 { a.wrapping_add(b) }\n",
+    );
+    let v1_out = v1_fixture.selected_command().output().unwrap();
+    assert!(v1_out.status.success(), "{v1_out:?}");
+    assert_eq!(v1_fixture.manifest()["program"]["mir_profile_version"], 1);
+    let v1_lean = v1_fixture.lean_source();
+    assert!(
+        v1_lean.contains("Trusted.MirAst.TerminatorKind.sysrootCall")
+            && v1_lean.contains("Trusted.MirAst.SysrootNumKind.wrappingAdd"),
+        "{v1_lean}"
+    );
+
+    // Profile v2 bodies (references + multi-element tuples) calling
+    // `wrapping_{add,sub,mul}` and `unchecked_{add,sub,mul}` across widths
+    // capture as Profile v2 using `sysrootCall` (preserving `instance_mir`
+    // shape verification).
+    let v2_fixture = Capture::new(
+        b"pub fn wrapping_ops(a: &u64, b: &u64) -> (u64, u64, u64) {\n\
+              ((*a).wrapping_add(*b), (*a).wrapping_sub(*b), (*a).wrapping_mul(*b))\n\
+          }\n\
+          pub fn wrapping_i32_u8(a: &i32, b: &i32, c: &u8, d: &u8) -> (i32, u8) {\n\
+              ((*a).wrapping_add(*b), (*c).wrapping_mul(*d))\n\
+          }\n\
+          pub unsafe fn unchecked_ops(a: &u64, b: &u64) -> (u64, u64, u64) {\n\
+              unsafe {\n\
+                  ((*a).unchecked_add(*b), (*a).unchecked_sub(*b), (*a).unchecked_mul(*b))\n\
+              }\n\
+          }\n",
+    );
+    let v2_out = v2_fixture
+        .command()
+        .args(["--scope=crate", "--panic=abort"])
+        .output()
+        .unwrap();
+    assert!(v2_out.status.success(), "{v2_out:?}");
+    assert_eq!(v2_fixture.manifest()["program"]["mir_profile_version"], 2);
+    let v2_lean = v2_fixture.lean_source();
+    for needle in [
+        "Trusted.MirAst.TerminatorKind.sysrootCall",
+        "Trusted.MirAst.SysrootNumKind.wrappingAdd",
+        "Trusted.MirAst.SysrootNumKind.wrappingSub",
+        "Trusted.MirAst.SysrootNumKind.wrappingMul",
+        "Trusted.MirAst.SysrootNumKind.uncheckedAdd",
+        "Trusted.MirAst.SysrootNumKind.uncheckedSub",
+        "Trusted.MirAst.SysrootNumKind.uncheckedMul",
+    ] {
+        assert!(v2_lean.contains(needle), "missing {needle} in:\n{v2_lean}");
+    }
+}
+
+#[test]
+fn profile_v2_captures_default_ref_int_unit_partial_eq_and_ordering_aggregates() {
+    let fixture = Capture::new(
+        b"pub fn defaults() -> (u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, bool) {\n\
+              (\n\
+                  u8::default(), u16::default(), u32::default(), u64::default(),\n\
+                  u128::default(), usize::default(), i8::default(), i16::default(),\n\
+                  i32::default(), i64::default(), i128::default(), isize::default(),\n\
+                  bool::default(),\n\
+              )\n\
+          }\n\
+          pub fn ref_int_eq_ne(a: &u32, b: &u32, c: &i16, d: &i16) -> (bool, bool) {\n\
+              (a == b, c != d)\n\
+          }\n\
+          pub fn unit_eq_ne(a: (), b: ()) -> (bool, bool) {\n\
+              (a == b, a != b)\n\
+          }\n\
+          pub fn make_ordering(x: u8, y: u8) -> core::cmp::Ordering {\n\
+              if x < y {\n\
+                  core::cmp::Ordering::Less\n\
+              } else if x > y {\n\
+                  core::cmp::Ordering::Greater\n\
+              } else {\n\
+                  core::cmp::Ordering::Equal\n\
+              }\n\
+          }\n",
+    );
+    let out = fixture.command().args(["--scope=crate"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "Core calls and Ordering aggregates should capture:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let lean = std::fs::read_to_string(fixture.output.join("Captured.lean")).unwrap();
+    for needle in [
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i8 false)",
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.i64 false)",
+        "Trusted.MirAst.CoreCallOp.defaultVal (Trusted.MirAst.MirTy.int Trusted.MirAst.IntWidth.isize true)",
+        "Trusted.MirAst.CoreCallOp.defaultVal Trusted.MirAst.MirTy.bool",
+        "Trusted.MirAst.CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i32 false false",
+        "Trusted.MirAst.CoreCallOp.refIntPartialEq Trusted.MirAst.IntWidth.i16 true true",
+        "Trusted.MirAst.CoreCallOp.unitPartialEq false",
+        "Trusted.MirAst.CoreCallOp.unitPartialEq true",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 255",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 0",
+        "Trusted.MirAst.Rvalue.aggregateOrdering 1",
+    ] {
+        assert!(lean.contains(needle), "missing {needle:?} in:\n{lean}");
+    }
+}
+
+#[test]
+fn profile_v2_refuses_unmodeled_default_partial_eq_nested_refs_and_local_ordering() {
+    let refused_cases: &[(&str, &[u8], &str)] = &[
+        (
+            "user_impl_default",
+            b"#[repr(u8)]\n\
+              #[derive(Copy, Clone)]\n\
+              pub enum Mode { Zero = 0, One = 1 }\n\
+              impl Default for Mode { fn default() -> Self { Mode::Zero } }\n\
+              pub fn selected() -> Mode { Mode::default() }\n",
+            "unsupported",
+        ),
+        (
+            "char_default",
+            b"pub fn selected() -> char { char::default() }\n",
+            "unsupported Default type Char",
+        ),
+        (
+            "ref_bool_partial_eq",
+            b"pub fn selected(a: &bool, b: &bool) -> bool { a == b }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "ref_unit_partial_eq",
+            b"pub fn selected(a: &(), b: &()) -> bool { a == b }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "mut_ref_int_partial_eq",
+            b"pub fn selected(a: &mut u32, b: &mut u32) -> bool { a == b }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "mixed_ref_int_partial_eq",
+            b"pub fn selected(a: &u32, b: &mut u32) -> bool { a == b }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "nested_ref_signature_param",
+            b"pub fn selected(a: &&u32) -> u32 { **a }\n",
+            "nested `&&int` reference",
+        ),
+        (
+            "nested_ref_signature_return",
+            b"pub fn selected<'a>(a: &'a &'a u32) -> &'a &'a u32 { a }\n",
+            "nested `&&int` reference",
+        ),
+        (
+            "option_nested_ref",
+            b"pub fn selected(a: &u32) -> bool {\n\
+                  let o: Option<&&u32> = Some(&a);\n\
+                  o.is_some()\n\
+              }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "triple_ref_int",
+            b"pub fn selected(a: &u32) -> u32 {\n\
+                  let r: &&u32 = &a;\n\
+                  let rr: &&&u32 = &r;\n\
+                  ***rr\n\
+              }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "local_ordering_lookalike_aggregate",
+            b"#[repr(i8)]\n\
+              pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }\n\
+              pub fn selected() -> Ordering { Ordering::Less }\n",
+            "unsupported rvalue",
+        ),
+        (
+            "local_enum_partial_eq",
+            b"#[repr(u8)]\n\
+              #[derive(Copy, Clone, PartialEq)]\n\
+              pub enum Tag { A = 0, B = 1 }\n\
+              pub fn selected(a: &Tag, b: &Tag) -> bool { a == b }\n",
+            "outside the Profile v2 type fragment",
+        ),
+    ];
+    for (name, source, expected) in refused_cases {
+        let fixture = Capture::new(source);
+        let output = fixture.selected_command().output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(
+            failure.to_string().contains(expected),
+            "{name}: expected {expected:?}, got {failure}"
+        );
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn whole_crate_admits_struct_typed_consts_and_refuses_interior_mutable_ref_and_payload_consts() {
+    // Struct-typed `AssocConst` / `Const` items, shaped like ebpf_core's
+    // `#[repr(transparent)] MapFlags(u32)` bitflags, a struct-of-struct
+    // const, and an array-of-struct const are all admitted in crate scope.
+    let fixture = Capture::new(
+        b"#[repr(transparent)]\n\
+          pub struct Flags(u32);\n\
+          impl Flags {\n\
+              pub const A: Self = Self(1 << 0);\n\
+              pub const B: Self = Self(1 << 1);\n\
+              const ALL: u32 = Self::A.0 | Self::B.0;\n\
+              pub const fn all() -> Self { Self(Self::ALL) }\n\
+              pub const fn bits(&self) -> u32 { self.0 }\n\
+          }\n\
+          pub struct Pair { pub lo: Flags, pub hi: Flags }\n\
+          pub const PAIR: Pair = Pair { lo: Flags::A, hi: Flags::B };\n\
+          pub const TABLE: [Flags; 2] = [Flags::A, Flags::B];\n\
+          pub fn table_bits(i: usize) -> u32 { if i < 2 { TABLE[i].0 } else { 0 } }\n",
+    );
+    let output = fixture.command().arg("--scope=crate").output().unwrap();
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    let manifest = fixture.manifest();
+    let census = manifest["census"].as_array().unwrap();
+    for (path, kind) in [
+        ("Flags::A", "AssocConst"),
+        ("Flags::B", "AssocConst"),
+        ("Flags::ALL", "AssocConst"),
+        ("PAIR", "Const"),
+        ("TABLE", "Const"),
+    ] {
+        let item = census
+            .iter()
+            .find(|item| item["path"] == path)
+            .unwrap_or_else(|| panic!("{path} missing from census: {manifest}"));
+        assert!(item["kind"].as_str().unwrap().starts_with(kind), "{item}");
+        assert_eq!(item["required"], true, "{item}");
+        assert_eq!(item["selected"], true, "{item}");
+    }
+    assert!(manifest["unsupported"].as_array().unwrap().is_empty(), "{manifest}");
+
+    // Negatives stay fail-closed: an interior-mutable (`Cell`) struct const,
+    // a `&'static` const whose value carries provenance, and an enum-payload
+    // const (refused until enum payloads are modeled).
+    for (name, source, expected) in [
+        (
+            "interior_mutable_const",
+            b"use core::cell::Cell;\n\
+              pub struct Counter { pub n: Cell<u32> }\n\
+              pub const COUNTER: Counter = Counter { n: Cell::new(0) };\n"
+                .as_slice(),
+            "interior-mutable or unsafe-field constant type Counter is unsupported",
+        ),
+        (
+            "static_ref_const",
+            b"pub struct Wrap(pub u32);\n\
+              pub const REF: &'static Wrap = &Wrap(7);\n"
+                .as_slice(),
+            "unsupported constant type &'{erased} Wrap",
+        ),
+        (
+            "enum_payload_const",
+            b"pub enum Kind { Unknown, Known(u64) }\n\
+              pub const UNKNOWN: Kind = Kind::Unknown;\n"
+                .as_slice(),
+            "enum payloads are unsupported: Kind",
+        ),
+    ] {
+        let fixture = Capture::new(source);
+        let output = fixture.command().arg("--scope=crate").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        let const_path = match name {
+            "interior_mutable_const" => "COUNTER",
+            "static_ref_const" => "REF",
+            _ => "UNKNOWN",
+        };
+        let entry = failure["unsupported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == const_path)
+            .unwrap_or_else(|| panic!("{name}: {const_path} not refused: {failure}"));
+        assert!(entry["reason"].as_str().unwrap().contains(expected), "{name}: {entry}");
+        fixture.assert_no_capture_artifacts();
+    }
+}
+
+/// `Drop` of heap-owning places runs the modeled drop glue: `Vec` and `Box`
+/// locals, a tuple holding a `Vec`, and `*v = ...` through `&mut Vec<u8>`
+/// (whose old value is dropped through the reference). A conditional drop
+/// after a possible move is already lowered by drop elaboration to an
+/// explicit boolean flag local and `SwitchInt`, and a moved-out local is never
+/// dropped again.
+#[test]
+fn profile_v2_captures_heap_owning_drop_glue() {
+    let src = b"\
+        pub fn vec_build_and_drop() -> usize {\n\
+            let mut v: Vec<u8> = Vec::with_capacity(4);\n\
+            v.push(1);\n\
+            v.len()\n\
+        }\n\
+        pub fn consume(v: Vec<u8>) -> usize { v.len() }\n\
+        pub fn maybe_consume(b: bool) -> usize {\n\
+            let v: Vec<u8> = Vec::new();\n\
+            if b { consume(v); }\n\
+            0\n\
+        }\n\
+        pub fn moved_out() -> usize {\n\
+            let v: Vec<u8> = Vec::new();\n\
+            let w = v;\n\
+            w.len()\n\
+        }\n\
+        pub fn reassign(v: &mut Vec<u8>) { *v = Vec::new(); }\n\
+        pub fn box_drop() -> u8 { let b = Box::new(1u8); *b }\n\
+        pub fn box_slice_drop(b: Box<[u8]>) -> usize { b.len() }\n\
+        pub fn tuple_with_vec() -> u8 {\n\
+            let t: (Vec<u8>, u8) = (Vec::new(), 1);\n\
+            t.1\n\
+        }\n";
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args(["--panic=abort", "--scope=crate"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "heap-owning Drop capture should succeed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    let drops = |identity: &str| {
+        body_terminator_kinds(&manifest, identity)
+            .iter()
+            .filter(|kind| *kind == "drop")
+            .count()
+    };
+    for identity in [
+        "rust-path-v1::vec_build_and_drop",
+        "rust-path-v1::consume",
+        "rust-path-v1::maybe_consume",
+        "rust-path-v1::reassign",
+        "rust-path-v1::box_drop",
+        "rust-path-v1::box_slice_drop",
+        "rust-path-v1::tuple_with_vec",
+    ] {
+        assert_eq!(drops(identity), 1, "{identity}: {manifest}");
+    }
+    // `v` is moved into `w`, so only `w` is dropped.
+    assert_eq!(drops("rust-path-v1::moved_out"), 1, "{manifest}");
+    // The drop of `v` after `if b { consume(v) }` is guarded by a drop flag.
+    let maybe = body_terminator_kinds(&manifest, "rust-path-v1::maybe_consume");
+    assert!(
+        maybe.iter().filter(|kind| *kind == "switch_int").count() >= 2,
+        "{maybe:?}"
+    );
+    let lean = cap.lean_source();
+    assert!(
+        lean.contains(
+            "Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+             [Trusted.MirAst.ProjectionElem.deref])"
+        ),
+        "{lean}"
+    );
+}
+
+/// Drop glue the model does not run is refused: a `Drop` impl on a type that
+/// the type fragment otherwise admits (a fieldless enum), an `Option` whose
+/// payload has drop glue, and owned handles outside the Profile v2 owned-type
+/// fragment (`Vec<Vec<u8>>` and a struct with a `Vec` field).
+#[test]
+fn profile_v2_refuses_unmodeled_drop_glue() {
+    for (name, source, needle) in [
+        (
+            "enum-drop-impl",
+            "pub enum E { A }\n\
+             impl Drop for E { fn drop(&mut self) {} }\n\
+             pub fn selected(_e: E) {}\n",
+            "Drop of a type with a Drop impl",
+        ),
+        (
+            "tuple-enum-drop-impl",
+            "pub enum E { A }\n\
+             impl Drop for E { fn drop(&mut self) {} }\n\
+             pub fn selected(t: (E, u8)) -> u8 { t.1 }\n",
+            "Drop of a type with a Drop impl",
+        ),
+        (
+            "option-vec",
+            "pub fn selected() { let _o: Option<Vec<u8>> = None; }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "nested-vec",
+            "pub fn selected() { let _v: Vec<Vec<u8>> = Vec::new(); }\n",
+            "outside the Profile v2 type fragment",
+        ),
+        (
+            "struct-with-vec",
+            "pub struct S { pub v: Vec<u8> }\n\
+             pub fn selected() { let _s = S { v: Vec::new() }; }\n",
+            "outside the Profile v2 data fragment",
+        ),
+    ] {
+        let fixture = Capture::new(source.as_bytes());
+        let output = fixture
+            .selected_command()
+            .arg("--panic=abort")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {output:?}");
+        let failure = status(&output);
+        assert_eq!(failure["status"], "unsupported", "{name}: {failure}");
+        assert!(failure.to_string().contains(needle), "{name}: {failure}");
+        fixture.assert_no_capture_artifacts();
+    }
 }

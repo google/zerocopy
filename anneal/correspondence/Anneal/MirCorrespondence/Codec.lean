@@ -452,7 +452,7 @@ theorem encodeRvalue_binaryOp_iff_base : EncodeRvalueBinaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | unsupported | aggregateStruct _ _ =>
+  | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
     · intro h
@@ -481,7 +481,7 @@ theorem encodeRvalue_unaryOp_iff_base : EncodeRvalueUnaryOpIffClaim := by
   | aggregateTuple _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRangeTo _ _
   | aggregateRangeFrom _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | unsupported | aggregateStruct _ _ =>
+  | unsupported | aggregateStruct _ _ | aggregateOrdering _ =>
     constructor
     · intro h; cases h
     · intro h
@@ -1103,6 +1103,7 @@ theorem collectRvalue_spec (acc : List MirTy) (rv : Rvalue) :
     dsimp only [encodeRvalue, decodeRvalue]
     rw [h_dec₂ ts h_s, h_dec₁ ts (SubTable.trans h_sub₂ h_s)]
     rfl
+  | aggregateOrdering _ => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
   | unsupported => exact ⟨SubTable.refl acc, fun _ _ => rfl⟩
 
 theorem collectStmt_spec (acc : List MirTy) (s : StatementKind) :
@@ -1388,6 +1389,7 @@ theorem collectRvalue_canonical (acc : List MirTy) (rv : Rvalue)
     exact collectTy_canonical (ops.foldl collectOperand acc) ty
       (foldl_preserve (fun ts => typesAreCanonical ts = true) collectOperand
         collectOperand_canonical ops h)
+  | aggregateOrdering _ => exact h
   | unsupported => exact h
 
 theorem collectStmt_canonical (acc : List MirTy) (s : StatementKind)

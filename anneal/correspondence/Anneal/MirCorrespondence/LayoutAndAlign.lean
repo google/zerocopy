@@ -3066,19 +3066,30 @@ theorem evalPtrToPtrCastV2_rejects_unsized_thin_and_preserves_shape
   | _ => dsimp only [isConstRawPtrTy] at h_c; cases h_c
 
 /-- Tuple aggregation in `evalRvalueV2` enforces `checkValV2` on its result at
-`dstTy`. -/
+`dstTy`. The empty aggregate `()` into `.unit` evaluates to `Val.unit`. -/
 theorem aggregateTuple_evalRvalueV2_preserves_checkValV2
     (bodyLocals : List MirTy) (locals : List LocalSlot)
     (m : MirSemantics.MemoryState) (dstTy : MirTy) (fields : List Operand)
     (v : Val) (locals' : List LocalSlot) (m' : MirSemantics.MemoryState)
     (h_ev : evalRvalueV2 bodyLocals locals m dstTy (.aggregateTuple fields) =
       .ok (v, locals', m')) :
-    ∃ fieldTys vs,
+    (∃ fieldTys vs,
       dstTy = .tuple fieldTys ∧
       v = .tuple vs ∧
-      checkValV2 v dstTy = true := by
+      checkValV2 v dstTy = true) ∨
+    (fields = [] ∧ dstTy = .unit ∧ v = .unit ∧
+      checkValV2 v dstTy = true) := by
   dsimp only [evalRvalueV2] at h_ev
   cases dstTy with
+  | unit =>
+    cases fields with
+    | nil =>
+      change Except.ok (Val.unit, locals, m) = _ at h_ev
+      injection h_ev with h_eq
+      have h_veq : v = .unit := (congrArg Prod.fst h_eq).symm
+      rw [h_veq]
+      exact Or.inr ⟨rfl, rfl, rfl, rfl⟩
+    | cons _ _ => cases h_ev
   | tuple fieldTys =>
     dsimp only at h_ev
     cases h_args : evalArgOperandsV2 bodyLocals locals m fields with
@@ -3096,8 +3107,8 @@ theorem aggregateTuple_evalRvalueV2_preserves_checkValV2
         have h_veq : v = .tuple (argValues typedVals) :=
           (congrArg Prod.fst h_eq).symm
         rw [h_veq]
-        exact ⟨fieldTys, argValues typedVals, rfl, rfl, h_cv⟩
-  | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
+        exact Or.inl ⟨fieldTys, argValues typedVals, rfl, rfl, h_cv⟩
+  | bool | int _ _ | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
   | struct_ _ _ =>
@@ -3549,16 +3560,15 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 cases res2 with | mk locals2 mem2 =>
                 rw [h_wp] at h_t
                 cases h_t
-  | unwindResume | call _ _ _ _ _ | sysrootCall _ _ _ _ _ | unsupported
-  | callNe _ _ _ _ _ =>
+  | unwindResume | call _ _ _ _ _ | unsupported | callNe _ _ _ _ _ =>
     rw [h_term] at h_t; cases h_t
   | drop place target _ =>
     rw [h_term] at h_t
     dsimp only at h_t
-    cases h_e : place.projection.isEmpty with
-    | false => rw [h_e] at h_t; cases h_t
-    | true =>
-      rw [h_e] at h_t
+    cases h_p : place.projection with
+    | nil =>
+      rw [h_p] at h_t
+      dsimp only at h_t
       cases h_ty : MirSemantics.getElem? body.locals place.localId with
       | none => rw [h_ty] at h_t; cases h_t
       | some ty =>
@@ -3570,25 +3580,251 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
           cases sl with
           | dead => cases h_t
           | partialTuple _ => cases h_t
-          | immediate _ =>
+          | immediate optVal =>
             dsimp only at h_t
             cases h_s : isSupportedV2LocalTy ty with
             | false => rw [h_s] at h_t; cases h_t
             | true =>
-              rw [h_s] at h_t
-              cases h_set :
-                  setElem? frame.locals place.localId (liveUninitSlot ty) with
-              | none => rw [h_set] at h_t; cases h_t
-              | some _ => rw [h_set] at h_t; cases h_t
+              rw [h_s, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
+              cases h_nd : tyNeedsDropV2 ty with
+              | false =>
+                rw [h_nd] at h_t
+                cases h_set :
+                    setElem? frame.locals place.localId (liveUninitSlot ty) with
+                | none => rw [h_set] at h_t; cases h_t
+                | some _ => rw [h_set] at h_t; cases h_t
+              | true =>
+                rw [h_nd, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
+                cases optVal with
+                | none => cases h_t
+                | some v =>
+                  dsimp only at h_t
+                  cases h_g : dropGlueV2 m ty v with
+                  | error _ => rw [h_g] at h_t; cases h_t
+                  | ok mem1 =>
+                    rw [h_g] at h_t
+                    cases h_set :
+                        setElem? frame.locals place.localId
+                          (liveUninitSlot ty) with
+                    | none => rw [h_set] at h_t; cases h_t
+                    | some _ => rw [h_set] at h_t; cases h_t
           | indirect mplace =>
             dsimp only at h_t
             cases h_s : isSupportedV2LocalTy ty with
             | false => rw [h_s] at h_t; cases h_t
             | true =>
-              rw [h_s] at h_t
-              cases h_d : deinitIndirectV2 m ty mplace with
-              | error _ => rw [h_d] at h_t; cases h_t
-              | ok _ => rw [h_d] at h_t; cases h_t
+              rw [h_s, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
+              cases h_nd : tyNeedsDropV2 ty with
+              | false =>
+                rw [h_nd, ite_pos_eq (c := (!false) = true) rfl] at h_t
+                dsimp only at h_t
+                cases h_d : deinitIndirectV2 m ty mplace with
+                | error _ => rw [h_d] at h_t; cases h_t
+                | ok _ => rw [h_d] at h_t; cases h_t
+              | true =>
+                rw [h_nd, ite_neg_eq (by decide : ¬ ((!true) = true))] at h_t
+                cases h_ld : loadIndirectV2 m ty mplace with
+                | error _ => rw [h_ld] at h_t; cases h_t
+                | ok o =>
+                  rw [h_ld] at h_t
+                  cases o with
+                  | none => cases h_t
+                  | some v =>
+                    dsimp only at h_t
+                    cases h_g : dropGlueV2 m ty v with
+                    | error _ => rw [h_g] at h_t; cases h_t
+                    | ok mem1 =>
+                      rw [h_g] at h_t
+                      dsimp only at h_t
+                      cases h_d : deinitIndirectV2 mem1 ty mplace with
+                      | error _ => rw [h_d] at h_t; cases h_t
+                      | ok _ => rw [h_d] at h_t; cases h_t
+    | cons hd tl =>
+      cases hd with
+      | deref =>
+        cases tl with
+        | cons _ _ => rw [h_p] at h_t; cases h_t
+        | nil =>
+          rw [h_p] at h_t
+          dsimp only at h_t
+          cases h_ty : MirSemantics.getElem? body.locals place.localId with
+          | none => rw [h_ty] at h_t; cases h_t
+          | some bty =>
+            rw [h_ty] at h_t
+            cases bty with
+            | ref rm pt =>
+              cases rm with
+              | shared => cases h_t
+              | «mut» =>
+                cases h_sl :
+                    MirSemantics.getElem? frame.locals place.localId with
+                | none => rw [h_sl] at h_t; cases h_t
+                | some slot =>
+                  rw [h_sl] at h_t
+                  cases slot with
+                  | dead => cases h_t
+                  | partialTuple _ => cases h_t
+                  | immediate optVal =>
+                    dsimp only at h_t
+                    cases optVal with
+                    | none => cases h_t
+                    | some pv =>
+                      cases pv with
+                      | ptr selfPtr =>
+                        dsimp only at h_t
+                        cases pt with
+                        | vec elem =>
+                          dsimp only at h_t
+                          cases h_rd : readVecFromRef m true elem selfPtr with
+                          | error _ => rw [h_rd] at h_t; cases h_t
+                          | ok vv =>
+                            rw [h_rd] at h_t
+                            dsimp only at h_t
+                            cases h_aid : selfPtr.allocId with
+                            | none => rw [h_aid] at h_t; cases h_t
+                            | some aid =>
+                              rw [h_aid] at h_t
+                              dsimp only at h_t
+                              cases h_g : dropGlueV2 m (.vec elem) vv.toVal with
+                              | error _ => rw [h_g] at h_t; cases h_t
+                              | ok mem1 =>
+                                rw [h_g] at h_t
+                                dsimp only at h_t
+                                cases h_d : deinitIndirectV2 mem1 (.vec elem)
+                                    ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                | error _ => rw [h_d] at h_t; cases h_t
+                                | ok _ => rw [h_d] at h_t; cases h_t
+                        | box pointee =>
+                          dsimp only at h_t
+                          cases h_rd :
+                              readBoxFromRef m true pointee selfPtr with
+                          | error _ => rw [h_rd] at h_t; cases h_t
+                          | ok bx =>
+                            rw [h_rd] at h_t
+                            dsimp only at h_t
+                            cases h_aid : selfPtr.allocId with
+                            | none => rw [h_aid] at h_t; cases h_t
+                            | some aid =>
+                              rw [h_aid] at h_t
+                              dsimp only at h_t
+                              cases h_g :
+                                  dropGlueV2 m (.box pointee)
+                                    (.boxPtr bx.ptr bx.len) with
+                              | error _ => rw [h_g] at h_t; cases h_t
+                              | ok mem1 =>
+                                rw [h_g] at h_t
+                                dsimp only at h_t
+                                cases h_d : deinitIndirectV2 mem1 (.box pointee)
+                                    ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                | error _ => rw [h_d] at h_t; cases h_t
+                                | ok _ => rw [h_d] at h_t; cases h_t
+                        | _ => cases h_t
+                      | _ => cases h_t
+                  | indirect mplace =>
+                    dsimp only at h_t
+                    cases h_ld : loadIndirectV2 m (.ref .mut pt) mplace with
+                    | error _ => rw [h_ld] at h_t; cases h_t
+                    | ok optVal =>
+                      rw [h_ld] at h_t
+                      cases optVal with
+                      | none => cases h_t
+                      | some pv =>
+                        cases pv with
+                        | ptr selfPtr =>
+                          dsimp only at h_t
+                          cases pt with
+                          | vec elem =>
+                            dsimp only at h_t
+                            cases h_rd : readVecFromRef m true elem selfPtr with
+                            | error _ => rw [h_rd] at h_t; cases h_t
+                            | ok vv =>
+                              rw [h_rd] at h_t
+                              dsimp only at h_t
+                              cases h_aid : selfPtr.allocId with
+                              | none => rw [h_aid] at h_t; cases h_t
+                              | some aid =>
+                                rw [h_aid] at h_t
+                                dsimp only at h_t
+                                cases h_g :
+                                    dropGlueV2 m (.vec elem) vv.toVal with
+                                | error _ => rw [h_g] at h_t; cases h_t
+                                | ok mem1 =>
+                                  rw [h_g] at h_t
+                                  dsimp only at h_t
+                                  cases h_d : deinitIndirectV2 mem1 (.vec elem)
+                                      ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                  | error _ => rw [h_d] at h_t; cases h_t
+                                  | ok _ => rw [h_d] at h_t; cases h_t
+                          | box pointee =>
+                            dsimp only at h_t
+                            cases h_rd :
+                                readBoxFromRef m true pointee selfPtr with
+                            | error _ => rw [h_rd] at h_t; cases h_t
+                            | ok bx =>
+                              rw [h_rd] at h_t
+                              dsimp only at h_t
+                              cases h_aid : selfPtr.allocId with
+                              | none => rw [h_aid] at h_t; cases h_t
+                              | some aid =>
+                                rw [h_aid] at h_t
+                                dsimp only at h_t
+                                cases h_g :
+                                    dropGlueV2 m (.box pointee)
+                                      (.boxPtr bx.ptr bx.len) with
+                                | error _ => rw [h_g] at h_t; cases h_t
+                                | ok mem1 =>
+                                  rw [h_g] at h_t
+                                  dsimp only at h_t
+                                  cases h_d :
+                                      deinitIndirectV2 mem1 (.box pointee)
+                                      ⟨aid, selfPtr.offsetBytes.toNat⟩ with
+                                  | error _ => rw [h_d] at h_t; cases h_t
+                                  | ok _ => rw [h_d] at h_t; cases h_t
+                          | _ => cases h_t
+                        | _ => cases h_t
+            | _ => cases h_t
+      | field _ _ | constantIndex _ _ _ | downcast _ | index _
+      | unsupported =>
+        rw [h_p] at h_t; cases h_t
+  | sysrootCall op args dst target unw =>
+    rw [h_term] at h_t
+    cases target with
+    | none => cases h_t
+    | some tgt =>
+      dsimp only at h_t
+      cases h_adm : callTargetAdmitted body bb (sysrootNumBody op) args dst
+          (some tgt) unw with
+      | false => rw [h_adm] at h_t; cases h_t
+      | true =>
+        rw [h_adm] at h_t
+        cases h_args : evalArgOperandsV2 body.locals frame.locals m args with
+        | error _ => rw [h_args] at h_t; cases h_t
+        | ok res =>
+          cases res with | mk typedArgs res =>
+          cases res with | mk locals1 mem1 =>
+          rw [h_args] at h_t
+          dsimp only at h_t
+          cases typedArgs with
+          | nil => cases h_t
+          | cons a1 rest =>
+            cases rest with
+            | nil => cases a1; cases h_t
+            | cons a2 rest2 =>
+              cases rest2 with
+              | cons _ _ => cases a1; cases a2; cases h_t
+              | nil =>
+                cases a1 with | mk _ v1 =>
+                cases a2 with | mk _ v2 =>
+                dsimp only at h_t
+                cases h_bin : evalBinOp (sysrootNumBinOp op.kind) v1 v2 with
+                | error _ => rw [h_bin] at h_t; cases h_t
+                | ok resVal =>
+                  rw [h_bin] at h_t
+                  dsimp only at h_t
+                  cases h_wp : writePlaceV2 body.locals locals1 mem1 dst
+                      (.int op.width op.signed) resVal with
+                  | error _ => rw [h_wp] at h_t; cases h_t
+                  | ok r2 => rw [h_wp] at h_t; cases h_t
   | return_ =>
     rw [h_term] at h_t
     dsimp only at h_t

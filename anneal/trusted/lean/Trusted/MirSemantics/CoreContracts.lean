@@ -38,7 +38,8 @@ aligned with pinned `rustc` (`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 - `core::num` scalar methods (`is_multiple_of`, `checked_{add,mul,sub}`,
   `saturating_add`, `wrapping_{shl,shr}`, `leading_zeros`,
   `overflowing_{add,sub}`)
-- `core::cmp::{min, max}`
+- `core::cmp::{min, max}` and `PartialEq::{eq, ne}` on `()` and `&int`
+- `core::default::Default::default` on primitive integers and `bool`
 - `core::slice::{is_empty, split_at, split_at_mut}`
 - `core::mem::replace`
 - `core::option::Option::{is_some, is_none, take, unwrap}`
@@ -304,8 +305,55 @@ noncomputable def loadOptionRefV2 (m : MemoryState) (reqMut : Mutability)
         | .ok (some (.optionVal v)) => .ok v
         | .ok _ => .error .undefined
 
+/-- Validate a `&&int(w, s)` reference `p` (both outer and inner indirections
+via `refValidInMem`) and load the pointed-to integer scalar from `m`, matching
+`core`'s forwarding `impl<A, B> PartialEq<&B> for &A`
+(`library/core/src/cmp.rs:2117-2129`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "impl<A: PointeeSized, B: PointeeSized> const PartialEq<&B> for &A
+> where
+>     A: [const] PartialEq<B>,
+> {
+>     #[inline]
+>     fn eq(&self, other: &&B) -> bool {
+>         PartialEq::eq(*self, *other)
+>     }
+>     #[inline]
+>     fn ne(&self, other: &&B) -> bool {
+>         PartialEq::ne(*self, *other)
+>     }
+> }"
+
+and primitive `impl PartialEq for $t` (`library/core/src/cmp.rs:1876-1881`,
+same pin):
+
+> "fn eq(&self, other: &Self) -> bool { *self == *other }
+> fn ne(&self, other: &Self) -> bool { *self != *other }" -/
+noncomputable def loadRefIntV2 (m : MemoryState) (w : IntWidth) (s : Bool)
+    (p : PtrVal) : Except FaultKind Val :=
+  let innerRefTy := MirTy.ref .shared (.int w s)
+  match refValidInMem m .shared innerRefTy (.ptr p) with
+  | .error k => .error k
+  | .ok () =>
+    match p.allocId with
+    | none => .error .undefined
+    | some outerAid =>
+      match loadIndirectV2 m innerRefTy ⟨outerAid, p.offsetBytes.toNat⟩ with
+      | .error k => .error k
+      | .ok (some (.ptr innerP)) =>
+        match innerP.allocId with
+        | none => .error .undefined
+        | some innerAid =>
+          match loadIndirectV2 m (.int w s)
+              ⟨innerAid, innerP.offsetBytes.toNat⟩ with
+          | .error k => .error k
+          | .ok (some (.scalar sv)) => .ok (.scalar sv)
+          | .ok _ => .error .undefined
+      | .ok _ => .error .undefined
+
 /-- Execute `CoreCallOp` contract calls added for `core` scalars, slices,
-`mem::replace`, `Range`, and `Option` (`rust-lang/rust`
+`mem::replace`, `Range`, `Option`, `Default`, and `PartialEq` (`rust-lang/rust`
 `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Existing Profile v2 slice and raw
 pointer ops are handled in `execCoreCallOp` and wrapped via
 `execCoreCallWithMem`.
@@ -327,7 +375,14 @@ Upstream implementations for non-helper arms:
 - `Option::take` (`library/core/src/option.rs:1900-1903`):
   `mem::replace(self, None)`
 - `Option::unwrap` (`library/core/src/option.rs:1010-1015,2251-2253`):
-  `match self { Some(val) => val, None => unwrap_failed() }` -/
+  `match self { Some(val) => val, None => unwrap_failed() }`
+- `<T as Default>::default` (`library/core/src/default.rs:165,169-181`):
+  `default_impl! { bool, false, ... }`, `default_impl! { usize..i128, 0, ... }`
+- `<() as PartialEq>::{eq, ne}` (`library/core/src/cmp.rs:1887-1896`):
+  `fn eq(&self, _other: &()) -> bool { true }` and
+  `fn ne(&self, _other: &()) -> bool { false }`, after validating both `&()`
+  references via `refValidInMem` (`src/behavior-considered-undefined.md:44-45`,
+  `rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`). -/
 noncomputable def execCoreContractOp (m : MemoryState) (op : CoreCallOp)
     (args : List (MirTy × Val)) (dstTy : MirTy) :
     Except FaultKind (Val × MemoryState) :=
@@ -508,6 +563,40 @@ noncomputable def execCoreContractOp (m : MemoryState) (op : CoreCallOp)
         else
           .ok (v, m)
       | none => .error corePanicTrap
+  | .defaultVal (.int w s), [] =>
+    if !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      .ok (.scalar ⟨w, s, BitVec.ofNat 128 0⟩, m)
+  | .defaultVal .bool, [] =>
+    if !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      .ok (.bool false, m)
+  | .refIntPartialEq w s isNe,
+      [(.ref .shared (.ref .shared (.int lw ls)), .ptr p1),
+       (.ref .shared (.ref .shared (.int rw rs)), .ptr p2)] =>
+    if !IntWidth.beq w lw || !IntWidth.beq w rw || !(s == ls) ||
+        !(s == rs) || !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match loadRefIntV2 m w s p1, loadRefIntV2 m w s p2 with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok v1, .ok v2 =>
+        match evalBinOp (if isNe then .ne else .eq) v1 v2 with
+        | .error k => .error k
+        | .ok res => .ok (res, m)
+  | .unitPartialEq isNe,
+      [(.ref m1 .unit, .ptr p1), (.ref m2 .unit, .ptr p2)] =>
+    if !MirTy.beq dstTy .bool then
+      .error .unsupported
+    else
+      match refValidInMem m m1 .unit (.ptr p1),
+          refValidInMem m m2 .unit (.ptr p2) with
+      | .error k, _ => .error k
+      | _, .error k => .error k
+      | .ok (), .ok () => .ok (.bool (!isNe), m)
   | _, _ => .error .unsupported
 
 end Trusted.MirSemantics

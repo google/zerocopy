@@ -803,6 +803,7 @@ theorem evalRvalueBy_eq (tyEq : MirTy → MirTy → Bool)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _ | aggregateTuple _
   | aggregateArray _ _ | repeat_ _ _ _ | aggregateRangeTo _
   | aggregateRangeFrom _ | aggregateRange _ _ _ | aggregateOption _ _ _
+  | aggregateOrdering _
   | unsupported | aggregateStruct _ _ => rfl
 
 /-- Computable mirror of `Trusted.MirSemantics.writePlace` parameterized by
@@ -1869,6 +1870,7 @@ theorem discriminantTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | aggregateArray _ _
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
+    | aggregateOrdering _
     | aggregateStruct _ _ => rfl
     | discriminant src =>
       dsimp only
@@ -1930,6 +1932,7 @@ theorem castTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
     | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | aggregateArray _ _
     | repeat_ _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
     | aggregateRange _ _ _ | aggregateOption _ _ _ | unsupported
+    | aggregateOrdering _
     | aggregateStruct _ _ => rfl
     | cast ck _ castTy =>
       cases ck with
@@ -2082,6 +2085,7 @@ theorem assignTypesValidBy_eq (tyEq : MirTy → MirTy → Bool)
         | aggregateTuple _ | unsupported | useRetag _ | aggregateRangeTo _ _
         | aggregateRangeFrom _ _ | aggregateArray _ _ | repeat_ _ _ _
         | aggregateOption _ _ _ | aggregateRange _ _ _
+        | aggregateOrdering _
         | aggregateStruct _ _ => rfl
         | use opnd => exact localOperandMatchesTyBy_eq tyEq hTyEq body.locals opnd dstTy
         | binaryOp op lhs rhs =>

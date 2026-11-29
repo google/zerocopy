@@ -410,7 +410,7 @@ theorem rvalueCacheTouch_length (dstId : LocalId) (rv : Rvalue)
   | useRetag _
   | aggregateRangeTo _ _ | aggregateRangeFrom _ _ | aggregateArray _ _
   | repeat_ _ _ _ | aggregateRange _ _ _ | aggregateOption _ _ _
-  | aggregateStruct _ _ =>
+  | aggregateStruct _ _ | aggregateOrdering _ =>
     exact cacheTouch_length _ _
 
 theorem getElem?_cacheTouch_self {cache : List Bool} {id : Nat} {b : Bool}
@@ -6151,6 +6151,9 @@ theorem evalRvalueIntoPlace_ref_eq (rp : RefProg) (c : Choice)
           | some _ =>
             rw [h_ty, h_ops] at h_rv; injection h_rv with h_eq; subst h_eq
             exact ⟨_, _, h_copy_for_deref_err, rfl⟩
+      | aggregateOrdering _ =>
+        injection h_rv with h_eq; subst h_eq
+        exact ⟨_, _, h_copy_for_deref_err, rfl⟩
       | unsupported =>
         injection h_rv with h_eq; subst h_eq
         exact ⟨_, _, h_copy_for_deref_err, rfl⟩

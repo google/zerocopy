@@ -1035,6 +1035,29 @@ noncomputable def boxPointeeValidInMem (m : MemoryState) (isMut : Bool)
       ownedHeapBufValidInMem m isMut pt p 1 1
   | _, _ => .error .unsupported
 
+/-- Validate an inner shared integer reference `&int(w, s)` stored behind
+`&&int(w, s)` (`library/core/src/cmp.rs:2117-2129`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): non-null, live provenance in `m`,
+in-bounds, naturally aligned, and initialized (`intLayout w`). -/
+noncomputable def sharedIntRefValidInMem (m : MemoryState) (w : IntWidth)
+    (s : Bool) (p : PtrVal) : Except FaultKind Unit :=
+  let lay := intLayout w
+  match p.allocId with
+  | none => .error .undefined
+  | some aid =>
+    match findAllocation aid m.allocations with
+    | none => .error .undefined
+    | some a =>
+      if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
+          !isAligned a p.offsetBytes.toNat lay.alignLog2 then
+        .error .undefined
+      else
+        let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
+        match decodeValV2 profileV2TargetEndian (.int w s) sliceBytes with
+        | .ok (some _) => .ok ()
+        | .ok none => .error .undefined
+        | .error k => .error k
+
 /-- UTF-8 validation state machine over `bs`, structurally recursive on the
 byte list. `need` counts the continuation bytes still expected for the current
 code point, and `lo`/`hi` bound the next continuation byte (the second byte of
@@ -1191,6 +1214,28 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                   validateSliceElemsV2 elem a.bytes lay.size
                     p.offsetBytes.toNat len.toNat
   | .str, _ => .error .unsupported
+  | .ref .shared (.int w s), .ptr p =>
+    if !Mutability.beq reqMut .shared then
+      .error .unsupported
+    else
+      match p.allocId with
+      | none => .error .undefined
+      | some aid =>
+        match findAllocation aid m.allocations with
+        | none => .error .undefined
+        | some a =>
+          if !a.live || !isInBounds a p.offsetBytes.toNat 8 ||
+              !isAligned a p.offsetBytes.toNat 3 then
+            .error .undefined
+          else
+            let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take 8
+            match decodeValV2 profileV2TargetEndian
+                (.ref .shared (.int w s)) sliceBytes with
+            | .ok (some (.ptr innerP)) =>
+              sharedIntRefValidInMem m w s innerP
+            | .ok (some _) => .error .unsupported
+            | .ok none => .error .undefined
+            | .error k => .error k
   | _, .ptr p =>
     if !isSupportedV2PointeeTy pointee && !isHeapHandleTyV2 pointee then
       .error .unsupported

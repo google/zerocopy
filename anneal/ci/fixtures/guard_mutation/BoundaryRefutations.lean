@@ -867,4 +867,29 @@ theorem refute_boundary_unit_theorem_requires_unit_scope :
     ¬ UnitTheorem ⟨okCrateScopeProg, trivialSpecs⟩ :=
   fun hUnit => by cases hUnit.1
 
+/-- Profile v2 body with a two-level `&&u32` parameter local, which must fail
+`BodyStaticAdmittedV2` (`bodyHasNestedRefSignatureV2`). -/
+noncomputable def nestedRefSigBodyV2 : Body := {
+  argumentCount := 1
+  locals := [.unit, .ref .shared (.ref .shared (.int .i32 false))]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  isUnsafe := true
+  identity := "guard_mutation::nested_ref_sig_v2"
+}
+
+/-- Profile v2 program wrapping `nestedRefSigBodyV2`. -/
+noncomputable def nestedRefSigProgV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [nestedRefSigBodyV2]
+}
+
+/-- Guard `boundary_v2_rejects_nested_ref_signature`: Profile v2 admits `&&int`
+only as an intra-body local, so a body taking `&&u32` in its signature must
+refute `BodyVerifiedV2`. -/
+theorem refute_boundary_v2_rejects_nested_ref_signature :
+    ¬ BodyVerifiedV2 nestedRefSigProgV2 0 nestedRefSigBodyV2 (fun _ => False) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
 end GuardMutation

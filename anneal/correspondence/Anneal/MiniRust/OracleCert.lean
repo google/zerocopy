@@ -1396,7 +1396,8 @@ private theorem evalRvalue_mrWF (bodyLocals : List MirTy) (dstTy : MirTy)
   | useRetag _ | ref _ _ | addressOf _ _ | fakeAddressOf _
   | aggregateTuple _ | aggregateArray _ _ | repeat_ _ _ _
   | aggregateRange _ _ _ | aggregateRangeTo _ _ | aggregateRangeFrom _ _
-  | aggregateOption _ _ _ | unsupported | aggregateStruct _ _ => cases hadm
+  | aggregateOption _ _ _ | unsupported | aggregateStruct _ _
+  | aggregateOrdering _ => cases hadm
 
 private theorem storageDeadFrame_mrWF (frame : StackFrame) (mem : MrMemory)
     (id : LocalName) (hid : id < frame.func.locals.length)

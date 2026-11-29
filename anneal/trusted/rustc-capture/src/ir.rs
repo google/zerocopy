@@ -720,10 +720,14 @@ impl Ty {
     }
 
     /// Whether `self` has a modeled `Option<self>` layout in Profile v2
-    /// (matching `Trusted.MirSemantics.isOptionPayloadSupportedV2`).
+    /// (matching `Trusted.MirSemantics.isOptionPayloadSupportedV2`). Nested
+    /// references `&&T` stay excluded from `Option`.
     pub fn is_option_payload_supported_v2(&self) -> bool {
-        matches!(self, Self::Unit | Self::Bool | Self::Ref { .. })
-            || self.is_niche_free_option_payload()
+        match self {
+            Self::Unit | Self::Bool => true,
+            Self::Ref { pointee, .. } => !matches!(&**pointee, Self::Ref { .. }),
+            _ => self.is_niche_free_option_payload(),
+        }
     }
 
     /// Whether this type may sit behind a pointer, `Vec`, `Box`, or slice: a
@@ -789,6 +793,15 @@ impl Ty {
                     Self::Slice { elem } => elem.is_supported_pointee(),
                     other => other.is_supported_pointee(),
                 },
+                Self::Ref {
+                    mutability: inner_mut,
+                    pointee: inner_pt,
+                } if *mutability == Mutability::Shared
+                    && *inner_mut == Mutability::Shared
+                    && matches!(&**inner_pt, Self::Int(_)) =>
+                {
+                    true
+                }
                 other => other.is_supported_v2_pointee(),
             },
             Self::RawPtr { pointee, .. } => match &**pointee {
@@ -802,6 +815,39 @@ impl Ty {
                 elem.is_supported_v2_local() && elem.is_option_payload_supported_v2()
             }
             Self::Slice { .. } | Self::Str => false,
+        }
+    }
+
+    /// Whether a value of this type has drop glue, mirroring
+    /// `Trusted.MirSemantics.tyNeedsDropV2`: `Vec` and `Box` always do (they
+    /// implement `Drop`); tuples, structs, `Option`, ranges, and slices do when
+    /// a component does; arrays do when their length is nonzero and their
+    /// element does; every other type does not. Capture compares this with
+    /// `rustc`'s `Ty::needs_drop` for every `Drop` terminator and refuses on
+    /// disagreement, so a type with drop glue the model does not see (such as a
+    /// `Drop` impl on a fieldless enum) fails closed.
+    pub fn needs_drop_v2(&self) -> bool {
+        match self {
+            Self::Vec { .. } | Self::Box { .. } => true,
+            Self::Tuple { fields } => fields.iter().any(Self::needs_drop_v2),
+            Self::Struct(sty) => sty.fields().iter().any(Self::needs_drop_v2),
+            Self::Array { elem, len } => *len != 0 && elem.needs_drop_v2(),
+            Self::Slice { elem }
+            | Self::Option { elem }
+            | Self::RangeTo { elem }
+            | Self::RangeFrom { elem }
+            | Self::Range { elem } => elem.needs_drop_v2(),
+            Self::Bool
+            | Self::Char
+            | Self::Str
+            | Self::Ordering
+            | Self::Unit
+            | Self::Never
+            | Self::Int(_)
+            | Self::Enum(_)
+            | Self::OverflowPair(_)
+            | Self::Ref { .. }
+            | Self::RawPtr { .. } => false,
         }
     }
 
@@ -860,6 +906,26 @@ impl Ty {
             | Self::Ref { .. }
             | Self::Slice { .. }
             | Self::Str => false,
+        }
+    }
+
+    /// Whether this type is or contains a two-level shared `&&int` reference,
+    /// mirroring `Trusted.MirSemantics.tyHasNestedSharedIntRefV2`.
+    pub fn has_nested_shared_int_ref_v2(&self) -> bool {
+        match self {
+            Self::Ref {
+                mutability: Mutability::Shared,
+                pointee,
+            } => matches!(
+                pointee.as_ref(),
+                Self::Ref {
+                    mutability: Mutability::Shared,
+                    pointee: inner,
+                } if matches!(inner.as_ref(), Self::Int(_))
+            ),
+            Self::Tuple { fields } => fields.iter().any(Self::has_nested_shared_int_ref_v2),
+            Self::Option { elem } => elem.has_nested_shared_int_ref_v2(),
+            _ => false,
         }
     }
 
@@ -1515,6 +1581,9 @@ pub enum Rvalue {
         inner_ty: Ty,
         payload: Option<Box<Operand>>,
     },
+    AggregateOrdering {
+        tag_bits: u8,
+    },
 }
 
 impl Rvalue {
@@ -1543,6 +1612,7 @@ impl Rvalue {
             Self::AggregateRange { elem_ty, start, end } => {
                 1 + elem_ty.ast_nodes() + start.ast_nodes() + end.ast_nodes()
             }
+            Self::AggregateOrdering { .. } => 1,
             Self::AggregateStruct { ty, fields } => {
                 1 + ty.ast_nodes() + fields.iter().map(Operand::ast_nodes).sum::<usize>()
             }
@@ -1706,6 +1776,16 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    DefaultVal {
+        ty: Ty,
+    },
+    RefIntPartialEq {
+        int_ty: IntTy,
+        is_ne: bool,
+    },
+    UnitPartialEq {
+        is_ne: bool,
+    },
     PtrAdd {
         mutability: Mutability,
         pointee: Ty,
@@ -1809,7 +1889,8 @@ pub enum Terminator {
         target: Option<u32>,
         unwind: UnwindAction,
     },
-    /// `Drop` of an unprojected local whose type has no drop glue.
+    /// `Drop` of an unprojected local or `*r` dereference (`r: &mut Vec<T>` or
+    /// `&mut Box<P>`) whose drop glue is admitted in Profile v2.
     Drop {
         place: Place,
         target: u32,
@@ -1859,7 +1940,8 @@ impl Terminator {
                     | CoreCallOp::VecNew { elem }
                     | CoreCallOp::VecWithCapacity { elem } => 1 + elem.ast_nodes(),
                     CoreCallOp::MemReplace { ty }
-                    | CoreCallOp::PartialEqNe { ty } => 1 + ty.ast_nodes(),
+                    | CoreCallOp::PartialEqNe { ty }
+                    | CoreCallOp::DefaultVal { ty } => 1 + ty.ast_nodes(),
                     CoreCallOp::OptionIsSome { inner }
                     | CoreCallOp::OptionIsNone { inner }
                     | CoreCallOp::OptionTake { inner }
@@ -1894,7 +1976,9 @@ impl Terminator {
                     | CoreCallOp::BoxFromVec
                     | CoreCallOp::BoxDeref
                     | CoreCallOp::BoxDerefMut
-                    | CoreCallOp::BoxClone => 1,
+                    | CoreCallOp::BoxClone
+                    | CoreCallOp::RefIntPartialEq { .. }
+                    | CoreCallOp::UnitPartialEq { .. } => 1,
                 };
                 1 + op_nodes + args.iter().map(Operand::ast_nodes).sum::<usize>() + dst.ast_nodes()
             }
@@ -2306,6 +2390,7 @@ fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
         Rvalue::AggregateOption { payload, .. } => {
             payload.as_deref().is_some_and(|op| operand_mentions_local_v2(op, lid))
         }
+        Rvalue::AggregateOrdering { .. } => false,
         Rvalue::Discriminant { place }
         | Rvalue::Ref { place, .. }
         | Rvalue::AddressOf { place, .. }
@@ -2599,6 +2684,19 @@ impl Body {
         let fake_meta_locals =
             collect_fake_ptr_metadata_locals_v2(arg_count, &local_tys, &blocks);
         validate_local_tys_with_exemptions(&local_tys, &fake_meta_locals)?;
+        // Mirrors `Trusted.MirSemantics.bodyHasNestedRefSignatureV2`: two-level
+        // `&&int` references are admitted only as intra-body temporaries (for
+        // `<&T as PartialEq>`), never in return or parameter signatures.
+        if let Some((idx, ty)) = local_tys[..=arg_count]
+            .iter()
+            .enumerate()
+            .find(|(_, ty)| ty.has_nested_shared_int_ref_v2())
+        {
+            return Err(format!(
+                "signature local _{idx} of type {ty:?} contains a nested `&&int` reference, \
+                 which Profile v2 admits only as an intra-body local"
+            ));
+        }
         fn check_local<'a>(local_tys: &'a [Ty], local: u32, role: &str) -> Result<&'a Ty, String> {
             local_tys
                 .get(local as usize)
@@ -2995,6 +3093,7 @@ impl Body {
                 Rvalue::AggregateTuple { fields } => {
                     let overflow_fields;
                     let dst_fields: &[Ty] = match dst_ty {
+                        Ty::Unit => &[],
                         Ty::Tuple { fields } => fields.as_slice(),
                         Ty::OverflowPair(ity) => {
                             overflow_fields = [Ty::Int(*ity), Ty::Bool];
@@ -3002,7 +3101,7 @@ impl Body {
                         }
                         _ => {
                             return Err(format!(
-                                "AggregateTuple requires Tuple destination type, got {dst_ty:?}"
+                                "AggregateTuple requires Tuple or Unit destination type, got {dst_ty:?}"
                             ));
                         }
                     };
@@ -3149,6 +3248,18 @@ impl Body {
                             }
                         }
                         _ => return Err("invalid AggregateOption variant/payload".into()),
+                    }
+                }
+                Rvalue::AggregateOrdering { tag_bits } => {
+                    if *dst_ty != Ty::Ordering {
+                        return Err(format!(
+                            "AggregateOrdering requires Ordering destination, got {dst_ty:?}"
+                        ));
+                    }
+                    if !matches!(*tag_bits, 0 | 1 | 0xff) {
+                        return Err(format!(
+                            "invalid AggregateOrdering tag bits {tag_bits:#x}"
+                        ));
                     }
                 }
             }
@@ -3506,6 +3617,40 @@ impl Body {
                             }],
                         ) if **pointee == Ty::Str && dst_ty == Ty::Never => {}
 
+                        (CoreCallOp::DefaultVal { ty }, [])
+                            if matches!(ty, Ty::Int(_) | Ty::Bool) && dst_ty == *ty => {}
+                        (
+                            CoreCallOp::RefIntPartialEq { int_ty, .. },
+                            [
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: pt1,
+                                },
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: pt2,
+                                },
+                            ],
+                        ) if matches!(
+                            (&**pt1, &**pt2),
+                            (
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: inner1,
+                                },
+                                Ty::Ref {
+                                    mutability: Mutability::Shared,
+                                    pointee: inner2,
+                                },
+                            ) if **inner1 == Ty::Int(*int_ty) && **inner2 == Ty::Int(*int_ty)
+                        ) && dst_ty == Ty::Bool => {}
+                        (
+                            CoreCallOp::UnitPartialEq { .. },
+                            [
+                                Ty::Ref { pointee: pt1, .. },
+                                Ty::Ref { pointee: pt2, .. },
+                            ],
+                        ) if **pt1 == Ty::Unit && **pt2 == Ty::Unit && dst_ty == Ty::Bool => {}
                         (CoreCallOp::VecNew { elem }, [])
                             if elem.is_supported_pointee()
                                 && dst_ty == Ty::Vec { elem: Box::new(elem.clone()) } => {}
@@ -3748,10 +3893,31 @@ impl Body {
                     }
                 }
                 Terminator::Drop { place, target, .. } => {
-                    if !place.projection.is_empty() {
-                        return Err("Drop place must be an unprojected local".into());
+                    // `Trusted.MirSemantics.evalTerminatorV2` executes a
+                    // `Drop` of an unprojected local, or of `*r` with
+                    // `r: &mut Vec<T>` or `r: &mut Box<P>` (the drop half of
+                    // `*r = new`), and faults on every other place.
+                    let base = check_local(&local_tys, place.local, "drop")?;
+                    match place.projection.as_slice() {
+                        [] => {}
+                        [PlaceElem::Deref] => match base {
+                            Ty::Ref {
+                                mutability: Mutability::Mut,
+                                pointee,
+                            } if matches!(**pointee, Ty::Vec { .. } | Ty::Box { .. }) => {}
+                            _ => {
+                                return Err(format!(
+                                    "Drop through a dereference of {base:?} is unsupported; \
+                                     only `&mut Vec<T>` and `&mut Box<P>` are admitted"
+                                ));
+                            }
+                        },
+                        _ => {
+                            return Err("Drop place must be an unprojected local or a \
+                                        dereference of `&mut Vec<T>` or `&mut Box<P>`"
+                                .into());
+                        }
                     }
-                    check_local(&local_tys, place.local, "drop")?;
                     check_block(*target)?;
                 }
                 Terminator::Ret | Terminator::Unreachable | Terminator::Unsupported => {}
@@ -3864,7 +4030,8 @@ impl Body {
                         | Rvalue::AggregateRangeTo { .. }
                         | Rvalue::AggregateRangeFrom { .. }
                         | Rvalue::AggregateRange { .. }
-                        | Rvalue::AggregateOption { .. } => {
+                        | Rvalue::AggregateOption { .. }
+                        | Rvalue::AggregateOrdering { .. } => {
                             return Some(format!("bb{bb}[{idx}]: rvalue {value:?}"));
                         }
                     },
@@ -3912,9 +4079,8 @@ impl Body {
                 Terminator::Drop { place, .. } => {
                     return Some(format!("bb{bb} terminator: `Drop` of {place:?}"));
                 }
-                // Intra-crate calls are admitted in both profiles; `core::num`
-                // sysroot calls are Profile v1 terminators, which
-                // `Program::try_new` refuses in a Profile v2 program.
+                // Intra-crate calls and `core::num` sysroot calls are admitted
+                // in both profiles.
                 Terminator::Call { .. }
                 | Terminator::SysrootCall { .. }
                 | Terminator::Goto { .. }
@@ -4041,6 +4207,7 @@ impl Body {
                                 op.for_each_ty(f);
                             }
                         }
+                        Rvalue::AggregateOrdering { .. } => {}
                     }
                 }
             }
@@ -4051,6 +4218,7 @@ impl Body {
                     match op {
                         CoreCallOp::PtrAdd { pointee: ty, .. }
                         | CoreCallOp::MemReplace { ty }
+                        | CoreCallOp::DefaultVal { ty }
                         | CoreCallOp::BoxNew { pointee: ty }
                         | CoreCallOp::ArrayEq { elem: ty, .. }
                         | CoreCallOp::SliceIndexRange { elem: ty, .. }
@@ -4094,7 +4262,9 @@ impl Body {
                         | CoreCallOp::BoxDeref
                         | CoreCallOp::BoxDerefMut
                         | CoreCallOp::BoxClone
-                        | CoreCallOp::PanicAbort => {}
+                        | CoreCallOp::PanicAbort
+                        | CoreCallOp::RefIntPartialEq { .. }
+                        | CoreCallOp::UnitPartialEq { .. } => {}
                     }
                     for a in args {
                         a.for_each_ty(f);
@@ -4286,32 +4456,8 @@ impl Program {
                 }
             }
         }
-        let profile_v2_trigger = bodies
-            .iter()
-            .find_map(|body| body.profile_v2_trigger().map(|why| (&body.identity, why)));
-        let mir_profile_version = if profile_v2_trigger.is_some() { 2 } else { 1 };
-        // `Trusted.MirSemantics.evalStepV2` faults on `.sysrootCall` (Profile
-        // v2 models its `core` calls through `CoreCall` instead), so refuse it
-        // here rather than emit a program whose calls can only fault. Name the
-        // refused call and the construct that selected Profile v2, which may
-        // sit in another body.
-        if let Some((trigger_body, trigger)) = &profile_v2_trigger
-            && let Some((body, bb, call)) = bodies.iter().find_map(|body| {
-                body.blocks.iter().enumerate().find_map(|(bb, block)| {
-                    let call = match &block.terminator {
-                        Terminator::SysrootCall { op, .. } => format!("`core::num` call {op:?}"),
-                        _ => return None,
-                    };
-                    Some((body, bb, call))
-                })
-            })
-        {
-            return Err(format!(
-                "{} makes a Profile v1 call in a Profile v2 program (bb{bb} terminator: \
-                 {call}); Profile v2 was selected by {trigger_body} ({trigger})",
-                body.identity
-            ));
-        }
+        let uses_profile_v2 = bodies.iter().any(|body| body.profile_v2_trigger().is_some());
+        let mir_profile_version = if uses_profile_v2 { 2 } else { 1 };
         Ok(Self {
             scope,
             overflow_checks,
@@ -8088,8 +8234,8 @@ mod tests {
             "{mem_replace_bad_src}"
         );
 
-        // Program::try_new admits intra-crate `Call`s in a Profile v2 program
-        // but refuses Profile v1 `SysrootCall`s there.
+        // Program::try_new admits intra-crate `Call`s and `core::num`
+        // `SysrootCall`s in a Profile v2 program.
         let v1_callee = Body::try_new(
             1,
             false,
@@ -8163,60 +8309,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with_call.mir_profile_version(), 2);
-        // It refuses `core::num` sysroot calls, naming the refused call and the
-        // body and construct that selected Profile v2.
-        let mixed_err = Program::try_new(
+        // It admits `core::num` sysroot calls too.
+        let with_sysroot_call = Program::try_new(
             Scope::Crate { excluded_traits: BTreeSet::new() },
-            vec![v1_callee.clone(), sysroot_caller.clone(), agg_range_ok],
-        )
-        .unwrap_err();
-        assert!(
-            mixed_err.starts_with(
-                "rust-path-v1::sysroot_caller makes a Profile v1 call in a Profile v2 program \
-                 (bb0 terminator: `core::num` call "
-            ) && mixed_err.contains(
-                "); Profile v2 was selected by rust-path-v1::agg_range_ok (local _0 has Profile \
-                 v2 type Range {"
-            ),
-            "{mixed_err}"
-        );
-        let overflow_assert = Body::try_new(
-            1,
-            false,
-            vec![Ty::Unit, Ty::Bool],
-            vec![
-                Block {
-                    statements: vec![],
-                    terminator: Terminator::Assert {
-                        cond: Operand::Copy { local: 1 },
-                        expected: true,
-                        msg: AssertKind::Overflow { op: BinOp::Add },
-                        target: 1,
-                        unwind: UnwindAction::Continue,
-                    },
-                },
-                Block {
-                    statements: vec![],
-                    terminator: Terminator::Ret,
-                },
-            ],
-            "rust-path-v1::overflow_assert".into(),
+            vec![v1_callee, sysroot_caller, agg_range_ok],
         )
         .unwrap();
-        let overflow_err = Program::try_new(
-            Scope::Crate { excluded_traits: BTreeSet::new() },
-            vec![v1_callee, sysroot_caller, overflow_assert],
-        )
-        .unwrap_err();
-        assert!(
-            overflow_err.starts_with(
-                "rust-path-v1::sysroot_caller makes a Profile v1 call in a Profile v2 program"
-            ) && overflow_err.ends_with(
-                "); Profile v2 was selected by rust-path-v1::overflow_assert (bb0 terminator: \
-                 `Assert` (Overflow { op: Add }) on Copy { local: 1 })"
-            ),
-            "{overflow_err}"
-        );
+        assert_eq!(with_sysroot_call.mir_profile_version(), 2);
 
         // `Rvalue::AggregateOption` validation: valid None/Some, bad dst,
         // mismatched Some payload, and invalid variant/payload combinations.
@@ -9948,5 +10047,164 @@ mod tests {
                 .unwrap_err()
                 .contains("unprojected")
         );
+
+        // A `Drop` through a dereference needs `&mut Vec<T>` or
+        // `&mut Box<P>`.
+        let vec_u8 = Ty::Vec { elem: Box::new(u8_ty()) };
+        let box_u8 = Ty::Box { pointee: Box::new(u8_ty()) };
+        let deref_drop = |ptr_ty: Ty| {
+            single_block_body(
+                1,
+                vec![Ty::Unit, ptr_ty],
+                vec![],
+                Terminator::Drop {
+                    place: place(1, vec![PlaceElem::Deref]),
+                    target: 1,
+                    unwind: UnwindAction::Unreachable,
+                },
+                "rust-path-v1::reassign",
+            )
+        };
+        for pointee in [vec_u8.clone(), box_u8.clone()] {
+            let body =
+                deref_drop(Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(pointee) })
+                    .unwrap();
+            let rendered = crate::lean::render(
+                &Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
+                    .unwrap(),
+            );
+            assert!(
+                rendered.contains(
+                    "(Trusted.MirAst.TerminatorKind.drop (Trusted.MirAst.Place.mk 1 \
+                     [Trusted.MirAst.ProjectionElem.deref]) 1"
+                ),
+                "{rendered}"
+            );
+        }
+        for ptr_ty in [
+            Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(vec_u8.clone()) },
+            Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty()) },
+        ] {
+            assert!(deref_drop(ptr_ty).unwrap_err().contains("dereference"));
+        }
+        // Raw pointers to handles are not admitted local types at all.
+        let raw_box = Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(box_u8.clone()) };
+        assert!(deref_drop(raw_box).is_err());
+
+        // `needs_drop_v2` mirrors `Trusted.MirSemantics.tyNeedsDropV2`.
+        assert!(vec_u8.needs_drop_v2());
+        assert!(box_u8.needs_drop_v2());
+        assert!(Ty::Tuple { fields: vec![u8_ty(), vec_u8.clone()] }.needs_drop_v2());
+        assert!(Ty::Option { elem: Box::new(box_u8.clone()) }.needs_drop_v2());
+        assert!(Ty::Array { elem: Box::new(vec_u8.clone()), len: 1 }.needs_drop_v2());
+        assert!(!Ty::Array { elem: Box::new(vec_u8.clone()), len: 0 }.needs_drop_v2());
+        assert!(
+            !Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(vec_u8) }.needs_drop_v2()
+        );
+        assert!(!pair.needs_drop_v2());
+        assert!(!Ty::OverflowPair(IntTy { width: IntWidth::I8, signed: false }).needs_drop_v2());
+    }
+
+    #[test]
+    fn aggregate_tuple_unit_empty_and_arity_refusal() {
+        let ok_body = Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::AggregateTuple { fields: vec![] },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::unit_agg".into(),
+        )
+        .expect("empty AggregateTuple into Ty::Unit must be admitted");
+        assert!(ok_body.uses_profile_v2());
+
+        let bad_arity = Body::try_new(
+            0,
+            false,
+            vec![Ty::Unit],
+            vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    value: Rvalue::AggregateTuple {
+                        fields: vec![Operand::Constant {
+                            ty: Ty::Bool,
+                            lit: ConstLit::Scalar { bits: 1 },
+                        }],
+                    },
+                }],
+                terminator: Terminator::Ret,
+            }],
+            "rust-path-v1::unit_agg_bad_arity".into(),
+        )
+        .unwrap_err();
+        assert!(
+            bad_arity.contains("AggregateTuple arity disagrees"),
+            "{bad_arity}"
+        );
+    }
+
+    #[test]
+    fn program_admits_sysroot_call_in_profile_v2() {
+        let u64_ty = Ty::Int(IntTy {
+            width: IntWidth::I64,
+            signed: false,
+        });
+        let body = Body::try_new(
+            2,
+            false,
+            vec![
+                Ty::Tuple {
+                    fields: vec![u64_ty.clone(), Ty::Unit],
+                },
+                u64_ty.clone(),
+                u64_ty.clone(),
+                u64_ty.clone(),
+                Ty::Unit,
+            ],
+            vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::SysrootCall {
+                        op: SysrootNumOp {
+                            kind: SysrootNumKind::WrappingAdd,
+                            ty: IntTy {
+                                width: IntWidth::I64,
+                                signed: false,
+                            },
+                        },
+                        args: vec![Operand::Copy { local: 1 }, Operand::Copy { local: 2 }],
+                        dst: 3,
+                        target: Some(1),
+                        unwind: UnwindAction::Unreachable,
+                    },
+                },
+                Block {
+                    statements: vec![
+                        Statement::Assign {
+                            local: 4,
+                            value: Rvalue::AggregateTuple { fields: vec![] },
+                        },
+                        Statement::Assign {
+                            local: 0,
+                            value: Rvalue::AggregateTuple {
+                                fields: vec![Operand::Move { local: 3 }, Operand::Move { local: 4 }],
+                            },
+                        },
+                    ],
+                    terminator: Terminator::Ret,
+                },
+            ],
+            "rust-path-v1::v2_sysroot_wrap".into(),
+        )
+        .expect("v2 body with SysrootCall must validate");
+        assert!(body.uses_profile_v2());
+        let prog = Program::try_new(Scope::Crate { excluded_traits: BTreeSet::new() }, vec![body])
+            .expect("Profile v2 program must admit SysrootCall");
+        assert_eq!(prog.mir_profile_version(), 2);
     }
 }

@@ -3375,4 +3375,742 @@ theorem refute_step_v2_call_unsafe_callee :
      | _ => False) :=
   trivial
 
+/-- Guard `step_v2_aggregate_unit_empty_fields`: `Rvalue.aggregateTuple` with
+a non-empty operand list targeting `MirTy.unit` must fault `.unsupported`. -/
+theorem refute_step_v2_aggregate_unit_empty_fields :
+    (match evalRvalueV2 [.unit] [.immediate none] emptyMemory .unit
+        (.aggregateTuple [.constant ⟨.bool, .scalar 1⟩]) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach canary: `Rvalue.aggregateTuple []` targeting `MirTy.unit`
+evaluates cleanly to `Val.unit`. -/
+theorem positive_step_v2_aggregate_unit_empty :
+    (match evalRvalueV2 [.unit] [.immediate none] emptyMemory .unit
+        (.aggregateTuple []) with
+     | .ok (.unit, _, _) => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_sysroot_call_target_admitted`: `evalTerminatorV2` for
+`.sysrootCall` must reject a call whose `unwind` edge is `.cleanup _` via
+`callTargetAdmitted` rather than executing the arithmetic. -/
+theorem refute_step_v2_sysroot_call_target_admitted :
+    let u64Ty : MirTy := .int .i64 false
+    let op : SysrootNumOp := ⟨.wrappingAdd, .i64, false⟩
+    let bb0 : BasicBlock := {
+      statements := []
+      terminator := .sysrootCall op
+        [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 1) (.cleanup 1)
+      cleanup := false
+    }
+    let bb1 : BasicBlock := {
+      statements := []
+      terminator := .return_
+      cleanup := false
+    }
+    let body : Body := {
+      identity := "refute_v2_sysroot_cleanup"
+      isUnsafe := false
+      argumentCount := 2
+      locals := [u64Ty, u64Ty, u64Ty]
+      basicBlocks := [bb0, bb1]
+    }
+    let frame : FrameState := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none,
+        .immediate (some (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩)),
+        .immediate (some (.scalar ⟨.i64, false, BitVec.ofNat 128 2⟩))]
+    }
+    (match evalTerminatorV2 body bb0 frame emptyMemory emptyCallerMemory
+        .abort with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Anti-overreach & overflow-UB canary: Profile v2 `.sysrootCall` wraps on
+`wrappingAdd`/`wrappingSub`/`wrappingMul` and faults `.undefined` on
+`uncheckedAdd` overflow. -/
+theorem positive_step_v2_sysroot_call_wrapping_and_unchecked :
+    let u64Ty : MirTy := .int .i64 false
+    let maxU64 : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 (2 ^ 64 - 1)⟩
+    let oneU64 : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 1⟩
+    let zeroU64 : Val := .scalar ⟨.i64, false, BitVec.ofNat 128 0⟩
+    let mkBb (k : SysrootNumKind) : BasicBlock := {
+      statements := []
+      terminator := .sysrootCall ⟨k, .i64, false⟩
+        [.copy ⟨1, []⟩, .copy ⟨2, []⟩] ⟨0, []⟩ (some 1) .unreachable
+      cleanup := false
+    }
+    let bbRet : BasicBlock := {
+      statements := []
+      terminator := .return_
+      cleanup := false
+    }
+    let mkBody (k : SysrootNumKind) : Body := {
+      identity := "pos_v2_sysroot"
+      isUnsafe := false
+      argumentCount := 2
+      locals := [u64Ty, u64Ty, u64Ty]
+      basicBlocks := [mkBb k, bbRet]
+    }
+    let mkFrame (a b : Val) : FrameState := {
+      defId := 0
+      blockIdx := 0
+      stmtIdx := 0
+      locals := [.immediate none, .immediate (some a), .immediate (some b)]
+    }
+    (match evalTerminatorV2 (mkBody .wrappingAdd) (mkBb .wrappingAdd)
+        (mkFrame maxU64 oneU64) emptyMemory emptyCallerMemory .abort with
+     | .step s =>
+       match s.frames with
+       | [f] =>
+         f.blockIdx = 1 ∧
+           Trusted.MirSemantics.getElem? f.locals 0 =
+             some (.immediate (some zeroU64))
+       | _ => False
+     | _ => False) ∧
+    (match evalTerminatorV2 (mkBody .wrappingSub) (mkBb .wrappingSub)
+        (mkFrame zeroU64 oneU64) emptyMemory emptyCallerMemory .abort with
+     | .step s =>
+       match s.frames with
+       | [f] =>
+         f.blockIdx = 1 ∧
+           Trusted.MirSemantics.getElem? f.locals 0 =
+             some (.immediate (some maxU64))
+       | _ => False
+     | _ => False) ∧
+    (match evalTerminatorV2 (mkBody .uncheckedAdd) (mkBb .uncheckedAdd)
+        (mkFrame maxU64 oneU64) emptyMemory emptyCallerMemory .abort with
+     | .fault .undefined => True
+     | _ => False) :=
+  ⟨⟨rfl, rfl⟩, ⟨rfl, rfl⟩, trivial⟩
+
+/-- Signed, narrow, diverging, and cleanup-block canaries for Profile v2
+`.sysrootCall`: `i32::unchecked_add(MAX, 1)` and `u8::unchecked_sub(0, 1)`
+fault `.undefined`, `i16::wrapping_sub(MIN, 1)` wraps to `i16::MAX`, and
+`target = none` or `bb.cleanup = true` fault `.unsupported`. -/
+theorem canary_step_v2_sysroot_call_signed_narrow_and_refusals :
+    let i32Ty : MirTy := .int .i32 true
+    let u8Ty : MirTy := .int .i8 false
+    let i16Ty : MirTy := .int .i16 true
+    let u64Ty : MirTy := .int .i64 false
+    let bbRet : BasicBlock := {
+      statements := []
+      terminator := .return_
+      cleanup := false
+    }
+    let args : List Operand := [.copy ⟨1, []⟩, .copy ⟨2, []⟩]
+    let run (ty : MirTy) (op : SysrootNumOp) (tgt : Option BasicBlockId)
+        (cl : Bool) (a b : Val) : StepResult State TerminalOut :=
+      let bb : BasicBlock := {
+        statements := []
+        terminator := .sysrootCall op args ⟨0, []⟩ tgt .unreachable
+        cleanup := cl
+      }
+      let body : Body := {
+        identity := "canary_v2_sysroot"
+        isUnsafe := false
+        argumentCount := 2
+        locals := [ty, ty, ty]
+        basicBlocks := [bb, bbRet]
+      }
+      let frame : FrameState := {
+        defId := 0
+        blockIdx := 0
+        stmtIdx := 0
+        locals := [.immediate none, .immediate (some a), .immediate (some b)]
+      }
+      evalTerminatorV2 body bb frame emptyMemory emptyCallerMemory .abort
+    (match run i32Ty ⟨.uncheckedAdd, .i32, true⟩ (some 1) false
+        (.scalar ⟨.i32, true, BitVec.ofNat 128 0x7fffffff⟩)
+        (.scalar ⟨.i32, true, BitVec.ofNat 128 1⟩) with
+     | .fault .undefined => True
+     | _ => False) ∧
+    (match run u8Ty ⟨.uncheckedSub, .i8, false⟩ (some 1) false
+        (.scalar ⟨.i8, false, BitVec.ofNat 128 0⟩)
+        (.scalar ⟨.i8, false, BitVec.ofNat 128 1⟩) with
+     | .fault .undefined => True
+     | _ => False) ∧
+    (match run i16Ty ⟨.wrappingSub, .i16, true⟩ (some 1) false
+        (.scalar ⟨.i16, true, BitVec.ofNat 128 0x8000⟩)
+        (.scalar ⟨.i16, true, BitVec.ofNat 128 1⟩) with
+     | .step s =>
+       match s.frames with
+       | [f] =>
+         f.blockIdx = 1 ∧
+           Trusted.MirSemantics.getElem? f.locals 0 =
+             some (.immediate (some (.scalar ⟨.i16, true, BitVec.ofNat 128 0x7fff⟩)))
+       | _ => False
+     | _ => False) ∧
+    (match run u64Ty ⟨.wrappingAdd, .i64, false⟩ none false
+        (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩)
+        (.scalar ⟨.i64, false, BitVec.ofNat 128 2⟩) with
+     | .fault .unsupported => True
+     | _ => False) ∧
+    (match run u64Ty ⟨.wrappingAdd, .i64, false⟩ (some 1) true
+        (.scalar ⟨.i64, false, BitVec.ofNat 128 1⟩)
+        (.scalar ⟨.i64, false, BitVec.ofNat 128 2⟩) with
+     | .fault .unsupported => True
+     | _ => False) :=
+  ⟨trivial, trivial, ⟨rfl, rfl⟩, trivial, trivial⟩
+
+/-- Helper memory holding a live outer `&u32` slot (allocId 2) pointing to a
+live initialized `u32` (allocId 1, value `7`) and a second outer slot
+(allocId 3) pointing to a dead `u32` allocation (allocId 4). -/
+private noncomputable def nestedU32Mem : MemoryState :=
+  let liveInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1),
+     .init 0 (some 1), .init 0 (some 1), .init 0 (some 1), .init 0 (some 1)]
+  let deadInnerPtrBytes : List AllocByte :=
+    [.init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4),
+     .init 0 (some 4), .init 0 (some 4), .init 0 (some 4), .init 0 (some 4)]
+  { allocations := [
+      { allocId := 1, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := true },
+      { allocId := 2, alignLog2 := 3, mutability := .mut,
+        bytes := liveInnerPtrBytes, live := true },
+      { allocId := 3, alignLog2 := 3, mutability := .shared,
+        bytes := deadInnerPtrBytes, live := true },
+      { allocId := 4, alignLog2 := 2, mutability := .shared,
+        bytes := [.init 7 none, .init 0 none, .init 0 none, .init 0 none],
+        live := false }
+    ],
+    nextAllocId := 5 }
+
+/-- Guard `bytes_v2_ref_valid_shared_int_ref_mut_only_shared`: `refValidInMem`
+rejects `&mut (&u32)` with `.unsupported` even on a live `.mut` outer
+allocation holding a valid inner `&u32`. -/
+theorem refute_bytes_v2_ref_valid_shared_int_ref_mut_only_shared :
+    (match refValidInMem nestedU32Mem .mut (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `bytes_v2_ref_valid_nested_inner_ref`: `refValidInMem` on a live
+`&&u32` whose inner `&u32` points to a dead allocation faults `.undefined`. -/
+theorem refute_bytes_v2_ref_valid_nested_inner_ref :
+    (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 3, 0, .isize⟩) with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match refValidInMem nestedU32Mem .shared (.ref .shared (.int .i32 false))
+        (.ptr ⟨some 2, 0, .isize⟩) with
+     | .ok () => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `step_v2_read_place_deref_nested_ref_valid`: dereferencing a `&&u32`
+local whose stored inner `&u32` is dangling faults `.undefined`. -/
+theorem refute_step_v2_read_place_deref_nested_ref_valid :
+    (match readPlaceV2
+        [.ref .shared (.ref .shared (.int .i32 false))]
+        [.immediate (some (.ptr ⟨some 3, 0, .isize⟩))]
+        nestedU32Mem false ⟨0, [.deref]⟩ with
+     | .error .undefined => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `step_v2_aggregate_ordering_tag_valid`: `Rvalue.aggregateOrdering`
+rejects invalid discriminant tags (`2`) with `.unsupported` while accepting
+`255` (`Less`), `0` (`Equal`), and `1` (`Greater`). -/
+theorem refute_step_v2_aggregate_ordering_tag_valid :
+    (match evalRvalueV2 [.ordering] [.immediate none] nestedU32Mem .ordering
+        (.aggregateOrdering 2) with
+     | .error .unsupported => True
+     | _ => False) ∧
+    (match evalRvalueV2 [.ordering] [.immediate none] nestedU32Mem .ordering
+        (.aggregateOrdering 255) with
+     | .ok (.ordering .less, _, _) => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `core_contracts_default_val_dst_type`: `CoreCallOp.defaultVal`
+rejects a destination type that disagrees with the op's integer type. -/
+theorem refute_core_contracts_default_val_dst_type :
+    (match execCoreContractOp nestedU32Mem (.defaultVal (.int .i8 false)) []
+        (.int .i32 false) with
+     | .error .unsupported => True
+     | _ => False) :=
+  trivial
+
+/-- Guard `core_contracts_ref_int_partial_eq_second_arg`:
+`CoreCallOp.refIntPartialEq` validates and reads the second `&&int` argument,
+faulting `.undefined` when the second argument's inner `&u32` is dead. -/
+theorem refute_core_contracts_ref_int_partial_eq_second_arg :
+    let rrU32 := MirTy.ref .shared (.ref .shared (.int .i32 false))
+    (match execCoreContractOp nestedU32Mem (.refIntPartialEq .i32 false false)
+        [(rrU32, .ptr ⟨some 2, 0, .isize⟩), (rrU32, .ptr ⟨some 3, 0, .isize⟩)]
+        .bool with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match execCoreContractOp nestedU32Mem (.refIntPartialEq .i32 false false)
+        [(rrU32, .ptr ⟨some 2, 0, .isize⟩), (rrU32, .ptr ⟨some 2, 0, .isize⟩)]
+        .bool with
+     | .ok (.bool true, _) => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-- Guard `core_contracts_unit_partial_eq_validates_refs`:
+`CoreCallOp.unitPartialEq` validates both `&()` references via `refValidInMem`,
+faulting `.undefined` on a null `&()` pointer. -/
+theorem refute_core_contracts_unit_partial_eq_validates_refs :
+    (match execCoreContractOp nestedU32Mem (.unitPartialEq false)
+        [(.ref .shared .unit, .ptr ⟨none, 0, .isize⟩),
+         (.ref .shared .unit, .ptr ⟨none, 1, .isize⟩)]
+        .bool with
+     | .error .undefined => True
+     | _ => False) ∧
+    (match execCoreContractOp nestedU32Mem (.unitPartialEq false)
+        [(.ref .shared .unit, .ptr ⟨none, 1, .isize⟩),
+         (.ref .shared .unit, .ptr ⟨none, 1, .isize⟩)]
+        .bool with
+     | .ok (.bool true, _) => True
+     | _ => False) :=
+  ⟨trivial, trivial⟩
+
+/-! ## Profile v2 Drop Glue
+
+Heap buffers for the `Vec`/`Box` drop-glue guards: allocation `1` holds a
+4-byte `Vec<u8>` buffer, `2` a 2-byte buffer, and `3` a 1-byte `Box<u8>`
+pointee. Allocation `4` is a 24-byte stack slot for an indirect `Vec<u8>`
+local or a `&mut Vec<u8>` pointee. -/
+
+noncomputable def dropHeap (aid : AllocId) (n : Nat) : Allocation :=
+  { allocId := aid, alignLog2 := 0, mutability := .mut,
+    bytes := List.replicate n (.init 7 none) }
+
+noncomputable def dropStack : Allocation :=
+  { allocId := 4, alignLog2 := 3, mutability := .mut,
+    bytes := List.replicate 24 .uninit }
+
+noncomputable def dropMem : MemoryState :=
+  { nextAllocId := 5,
+    allocations := [dropHeap 1 4, dropHeap 2 2, dropHeap 3 1, dropStack] }
+
+noncomputable def dropU8 : MirTy := .int .i8 false
+
+noncomputable def dropVec1 : Val := .vec ⟨some 1, 0, .isize⟩ 4 4
+
+noncomputable def dropVec2 : Val := .vec ⟨some 2, 0, .isize⟩ 2 1
+
+noncomputable def dropVecEmpty : Val := .vec ⟨none, 1, .isize⟩ 0 0
+
+/-- Liveness of allocations `a` and `b` after a drop-glue run. -/
+noncomputable def dropLive (r : Except FaultKind MemoryState) (a b : AllocId) :
+    Except FaultKind (Option Bool × Option Bool) :=
+  r.map (fun m =>
+    ((findAllocation a m.allocations).map (·.live),
+      (findAllocation b m.allocations).map (·.live)))
+
+/-- Guard `alloc_v2_drop_vec_retire`: dropping a `Vec<u8>` with a nonzero
+capacity frees its buffer, so pointers into it dangle afterwards. -/
+theorem refute_alloc_v2_drop_vec_retire :
+    dropLive (dropGlueV2 dropMem (.vec dropU8) dropVec1) 1 2 =
+      .ok (some false, some true) := rfl
+
+/-- Guard `alloc_v2_drop_box_retire`: dropping a non-zero-sized `Box<u8>`
+frees its allocation. -/
+theorem refute_alloc_v2_drop_box_retire :
+    dropLive (dropGlueV2 dropMem (.box dropU8)
+      (.boxPtr ⟨some 3, 0, .isize⟩ none)) 3 1 = .ok (some false, some true) :=
+    rfl
+
+/-- Guard `alloc_v2_drop_vec_valid`: dropping a `Vec` handle whose capacity
+disagrees with its buffer (8 elements claimed, 4 bytes allocated) faults with
+`.undefined` instead of freeing the buffer. -/
+theorem refute_alloc_v2_drop_vec_valid :
+    dropLive (dropGlueV2 dropMem (.vec dropU8) (.vec ⟨some 1, 0, .isize⟩ 8 4))
+      1 2 = .error .undefined := rfl
+
+/-- Guard `alloc_v2_drop_box_valid`: dropping a `Box<u8>` whose allocation is
+not one `u8` (allocation `2` holds 2 bytes) faults with `.undefined`. -/
+theorem refute_alloc_v2_drop_box_valid :
+    dropLive (dropGlueV2 dropMem (.box dropU8)
+      (.boxPtr ⟨some 2, 0, .isize⟩ none)) 2 1 = .error .undefined := rfl
+
+/-- Guard `alloc_v2_drop_fields`: a tuple drops every field in order, so both
+`Vec` buffers of `(Vec<u8>, Vec<u8>)` are freed. -/
+theorem refute_alloc_v2_drop_fields :
+    dropLive (dropGlueV2 dropMem (.tuple [.vec dropU8, .vec dropU8])
+      (.tuple [dropVec1, dropVec2])) 1 2 = .ok (some false, some false) := rfl
+
+/-- Guard `alloc_v2_drop_array_elems`: an array with drop glue drops every
+element (checked on `dropGlueV2` directly; no admitted local type is an array
+of `Vec`s yet). -/
+theorem refute_alloc_v2_drop_array_elems :
+    dropLive (dropGlueV2 dropMem (.array (.vec dropU8) 2)
+      (.array [dropVec1, dropVec2])) 1 2 = .ok (some false, some false) := rfl
+
+/-- Guard `alloc_v2_drop_option_refused`: dropping an `Option` whose payload
+has drop glue faults with `.unsupported`, because payload enums are not
+modeled. -/
+theorem refute_alloc_v2_drop_option_refused :
+    dropLive (dropGlueV2 dropMem (.option (.vec dropU8))
+      (.optionVal (some dropVec1))) 1 2 = .error .unsupported := rfl
+
+/-- Anti-overreach canaries: a double free through a tuple faults, an empty
+`Vec` and a `Box<[u8]>` drop without fault, a type without drop glue is a
+no-op, and a nested `Vec<Vec<u8>>` (outside the R6 owned-element fragment)
+fails closed with `.unsupported`. -/
+theorem canary_alloc_v2_drop_glue :
+    dropLive (dropGlueV2 dropMem (.tuple [.vec dropU8, .vec dropU8])
+      (.tuple [dropVec1, dropVec1])) 1 2 = .error .undefined ∧
+    dropLive (dropGlueV2 dropMem (.vec dropU8) dropVecEmpty) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.box (.slice dropU8))
+      (.boxPtr ⟨some 1, 0, .isize⟩ (some 4))) 1 2 =
+      .ok (some false, some true) ∧
+    dropLive (dropGlueV2 dropMem dropU8 (.scalar ⟨.i8, false, 0⟩)) 1 2 =
+      .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.vec (.vec dropU8))
+      (.vec ⟨some 1, 0, .isize⟩ 0 0)) 1 2 = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Memory after dropping `dropVec1` (allocation `1` retired). -/
+noncomputable def dropMemAfterVec1 : MemoryState :=
+  match dropGlueV2 dropMem (.vec dropU8) dropVec1 with
+  | .ok m => m
+  | .error _ => dropMem
+
+/-- Canary: after a `Vec<u8>` is dropped, a `&[u8]` into its old buffer is
+invalid, and loads through a `&u8` or `*const u8` into it fault with
+`.undefined`, while the same accesses succeed before the drop. -/
+theorem canary_alloc_v2_dangling_after_drop :
+    refValidInMem dropMemAfterVec1 .shared (.slice dropU8)
+      (.slicePtr ⟨some 1, 0, .isize⟩ 4) = .error .undefined ∧
+    loadIndirectV2 dropMemAfterVec1 dropU8 ⟨1, 0⟩ = .error .undefined ∧
+    refValidInMem dropMem .shared (.slice dropU8)
+      (.slicePtr ⟨some 1, 0, .isize⟩ 4) = .ok () ∧
+    loadIndirectV2 dropMem dropU8 ⟨1, 0⟩ =
+      .ok (some (.scalar ⟨.i8, false, BitVec.ofNat 128 7⟩)) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Profile v2 program dropping `_1 : Vec<u8>` twice (body 0), and `*_1` with
+`_1 : &mut Vec<u8>` twice (body 1). -/
+noncomputable def progDropTwiceV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 1
+    locals := [.unit, .vec dropU8]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, []⟩ 1 .unreachable },
+      { statements := [], terminator := .drop ⟨1, []⟩ 2 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_twice"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.vec dropU8)]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, [.deref]⟩ 1 .unreachable },
+      { statements := [], terminator := .drop ⟨1, [.deref]⟩ 2 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_twice"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut dropU8]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, [.deref]⟩ 1 .unreachable },
+      { statements := [], terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_u8"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.box dropU8), .ref .shared dropU8, dropU8]
+    basicBlocks := [
+      { statements := [
+          .assign ⟨2, []⟩
+            (.cast .boxAsRef (.copy ⟨1, [.deref]⟩) (.ref .shared dropU8))]
+        terminator := .drop ⟨1, [.deref]⟩ 1 .unreachable },
+      { statements := [.assign ⟨3, []⟩ (.use (.copy ⟨2, [.deref]⟩))]
+        terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_box_then_use"
+  }, {
+    argumentCount := 1
+    locals := [.unit, .ref .mut (.vec dropU8), .ref .shared dropU8, dropU8,
+      .ref .shared (.slice dropU8), .ref .shared (.slice dropU8)]
+    basicBlocks := [
+      { statements := [], terminator := .drop ⟨1, [.deref]⟩ 1 .unreachable },
+      { statements := [.assign ⟨3, []⟩ (.use (.copy ⟨2, [.deref]⟩))]
+        terminator := .return_ },
+      { statements := [.assign ⟨5, []⟩ (.useRetag (.copy ⟨4, []⟩))]
+        terminator := .return_ }]
+    identity := "guard_mutation::drop_deref_vec_then_use"
+  }]
+}
+
+/-- State at block `bb` of body `defId` with `_1` in `slot`, then `rest`, and
+memory `mem`. -/
+noncomputable def dropStateAt (defId : DefId) (bb : BasicBlockId)
+    (slot : LocalSlot) (rest : List LocalSlot) (mem : MemoryState) : State :=
+  { frames := [{
+      defId := defId
+      blockIdx := bb
+      stmtIdx := 0
+      locals := .immediate (some .unit) :: slot :: rest
+    }]
+    mem := mem }
+
+/-- State at block 0 of body `defId` with `_1` in `slot` and memory `mem`. -/
+noncomputable def dropState (defId : DefId) (slot : LocalSlot)
+    (mem : MemoryState) : State :=
+  dropStateAt defId 0 slot [] mem
+
+/-- `dropMem` with `v` stored in the stack slot `4`. -/
+noncomputable def dropMemWith (v : Val) : MemoryState :=
+  match storeIndirectV2 dropMem (.vec dropU8) ⟨4, 0⟩ v with
+  | .ok m => m
+  | .error _ => dropMem
+
+/-- Fault kind, or liveness of allocation `1`, after one step. -/
+noncomputable def dropStepLive (r : StepResult State TerminalOut) :
+    Except FaultKind (Option Bool) :=
+  match r with
+  | .step s => .ok ((findAllocation 1 s.mem.allocations).map (·.live))
+  | .done _ => .ok none
+  | .fault k => .error k
+
+/-- The result of a second step after a first one that stepped. -/
+noncomputable def dropSecondStep (r : StepResult State TerminalOut) :
+    Except FaultKind (Option Bool) :=
+  match r with
+  | .step s => dropStepLive (evalStepV2 progDropTwiceV2 s)
+  | _ => .ok none
+
+/-- Guard `step_v2_drop_runs_glue_immediate`: `drop(_1)` of an immediate
+`Vec<u8>` local runs its drop glue and frees the buffer. -/
+theorem refute_step_v2_drop_runs_glue_immediate :
+    dropStepLive (evalStepV2 progDropTwiceV2
+      (dropState 0 (.immediate (some dropVec1)) dropMem)) = .ok (some false) :=
+  rfl
+
+/-- Guard `step_v2_drop_deinit_immediate`: a dropped immediate local is
+deinitialized, so dropping it again faults with `.unsupported` (an empty
+`Vec`, which frees nothing, still cannot be dropped twice). -/
+theorem refute_step_v2_drop_deinit_immediate :
+    dropSecondStep (evalStepV2 progDropTwiceV2
+      (dropState 0 (.immediate (some dropVecEmpty)) dropMem)) =
+      .error .unsupported := rfl
+
+/-- Guard `step_v2_drop_uninit_immediate`: dropping an uninitialized
+(for example moved-out) `Vec` local faults with `.unsupported`; drop
+elaboration never leaves such a `Drop`. -/
+theorem refute_step_v2_drop_uninit_immediate :
+    dropStepLive (evalStepV2 progDropTwiceV2
+      (dropState 0 (.immediate none) dropMem)) = .error .unsupported := rfl
+
+/-- Guard `step_v2_drop_runs_glue_indirect`: `drop(_1)` of a `Vec<u8>` local
+stored in memory runs its drop glue. -/
+theorem refute_step_v2_drop_runs_glue_indirect :
+    dropStepLive (evalStepV2 progDropTwiceV2
+      (dropState 0 (.indirect ⟨4, 0⟩) (dropMemWith dropVec1))) =
+      .ok (some false) := rfl
+
+/-- Guard `step_v2_drop_deinit_indirect`: a dropped local stored in memory is
+deinitialized, so dropping it again faults with `.unsupported`. -/
+theorem refute_step_v2_drop_deinit_indirect :
+    dropSecondStep (evalStepV2 progDropTwiceV2
+      (dropState 0 (.indirect ⟨4, 0⟩) (dropMemWith dropVecEmpty))) =
+      .error .unsupported := rfl
+
+/-- Guard `step_v2_drop_uninit_indirect`: dropping an uninitialized `Vec`
+local stored in memory faults with `.unsupported`. -/
+theorem refute_step_v2_drop_uninit_indirect :
+    dropStepLive (evalStepV2 progDropTwiceV2
+      (dropState 0 (.indirect ⟨4, 0⟩) dropMem)) = .error .unsupported := rfl
+
+/-- Guard `step_v2_drop_deref_runs_glue`: `drop(*_1)` with
+`_1 : &mut Vec<u8>` runs the drop glue of the pointed-to `Vec`. -/
+theorem refute_step_v2_drop_deref_runs_glue :
+    dropStepLive (evalStepV2 progDropTwiceV2
+      (dropState 1 (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+        (dropMemWith dropVec1))) = .ok (some false) := rfl
+
+/-- Guard `step_v2_drop_deref_deinit`: `drop(*_1)` deinitializes the
+pointed-to `Vec`, so dropping it again through the same reference faults
+with `.undefined` (the reference no longer points to a valid value). -/
+theorem refute_step_v2_drop_deref_deinit :
+    dropSecondStep (evalStepV2 progDropTwiceV2
+      (dropState 1 (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+        (dropMemWith dropVecEmpty))) = .error .undefined := rfl
+
+/-- Canary: dropping the same non-empty `Vec<u8>` local twice never frees its
+buffer twice; the second drop faults with `.unsupported` on the deinitialized
+local before reaching the (dead) buffer. -/
+theorem canary_step_v2_drop_twice_faults_before_double_free :
+    dropSecondStep (evalStepV2 progDropTwiceV2
+      (dropState 0 (.immediate (some dropVec1)) dropMem)) =
+      .error .unsupported ∧
+    dropSecondStep (evalStepV2 progDropTwiceV2
+      (dropState 0 (.indirect ⟨4, 0⟩) (dropMemWith dropVec1))) =
+      .error .unsupported :=
+  ⟨rfl, rfl⟩
+
+/-- `dropMem` with the `Box<u8>` handle of allocation `3` stored in the stack
+slot `4`. -/
+noncomputable def dropMemWithBox : MemoryState :=
+  match storeIndirectV2 dropMem (.box dropU8) ⟨4, 0⟩
+      (.boxPtr ⟨some 3, 0, .isize⟩ none) with
+  | .ok m => m
+  | .error _ => dropMem
+
+/-- Fault kind, or liveness of allocation `3`, after one step. -/
+noncomputable def dropStepLive3 (r : StepResult State TerminalOut) :
+    Except FaultKind (Option Bool) :=
+  match r with
+  | .step s => .ok ((findAllocation 3 s.mem.allocations).map (·.live))
+  | .done _ => .ok none
+  | .fault k => .error k
+
+/-- The `StepResult` after `n + 1` steps of `progDropTwiceV2` from `s`, as long
+as each earlier step stepped. -/
+noncomputable def dropRun (s : State) : Nat → StepResult State TerminalOut
+  | 0 => evalStepV2 progDropTwiceV2 s
+  | n + 1 =>
+    match evalStepV2 progDropTwiceV2 s with
+    | .step s' => dropRun s' n
+    | r => r
+
+/-- Fault kind (or `none` on success) of a `StepResult`. -/
+noncomputable def dropFault (r : StepResult State TerminalOut) :
+    Option FaultKind :=
+  match r with
+  | .fault k => some k
+  | _ => none
+
+/-- Guard `step_v2_drop_deref_non_handle`: `drop(*_1)` through a reference to
+anything other than a `Vec` or `Box` (here `&mut u8`) faults with
+`.unsupported`. -/
+theorem refute_step_v2_drop_deref_non_handle :
+    dropFault (evalStepV2 progDropTwiceV2
+      (dropState 2 (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+        (dropMemWith dropVec1))) = some .unsupported := rfl
+
+/-- Guard `step_v2_drop_deref_dead`: `drop(*_1)` with a dead `_1` faults with
+`.undefined`. -/
+theorem refute_step_v2_drop_deref_dead :
+    dropFault (evalStepV2 progDropTwiceV2
+      (dropState 1 .dead (dropMemWith dropVec1))) = some .undefined := rfl
+
+/-- Guard `step_v2_drop_deref_box`: `drop(*_1)` with `_1 : &mut Box<u8>` runs
+the drop glue of the pointed-to `Box`, freeing its allocation. -/
+theorem refute_step_v2_drop_deref_box :
+    dropStepLive3 (dropRun (dropStateAt 3 0
+      (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+      [.immediate none, .immediate none] dropMemWithBox) 1) =
+      .ok (some false) := rfl
+
+/-- Canary: a `&u8` taken from a `Box<u8>` (`BoxAsRef`) before `drop(*_1)`
+dangles afterwards, so reading through it faults with `.undefined`; and after
+`drop(*_1)` of a `Vec<u8>`, a read through a live `&u8` into its buffer and a
+retag of a live `&[u8]` over it both fault with `.undefined`. -/
+theorem canary_step_v2_drop_deref_then_dangling_use :
+    dropFault (dropRun (dropStateAt 3 0
+      (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+      [.immediate none, .immediate none] dropMemWithBox) 2) =
+      some .undefined ∧
+    dropFault (dropRun (dropStateAt 4 0
+      (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+      [.immediate (some (.ptr ⟨some 1, 0, .isize⟩)), .immediate none,
+        .immediate none, .immediate none] (dropMemWith dropVec1)) 1) =
+      some .undefined ∧
+    dropFault (match evalStepV2 progDropTwiceV2 (dropState 4
+        (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+        (dropMemWith dropVec1)) with
+      | .step s =>
+        evalStepV2 progDropTwiceV2 (dropStateAt 4 2
+          (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+          [.immediate none, .immediate none,
+            .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 4)),
+            .immediate none] s.mem)
+      | r => r) = some .undefined :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Anti-overreach canary: before any drop, the same `BoxAsRef` read and the
+same `&u8` read succeed. -/
+theorem canary_step_v2_drop_deref_use_before_drop_ok :
+    dropFault (evalStepV2 progDropTwiceV2 (dropStateAt 3 1
+      (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+      [.immediate (some (.ptr ⟨some 3, 0, .isize⟩)), .immediate none]
+      dropMemWithBox)) = none ∧
+    dropFault (evalStepV2 progDropTwiceV2 (dropStateAt 4 1
+      (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+      [.immediate (some (.ptr ⟨some 1, 0, .isize⟩)), .immediate none,
+        .immediate none, .immediate none] (dropMemWith dropVec1))) = none :=
+  ⟨rfl, rfl⟩
+
+/-- `dropMem` with the `Vec<u8>` handle `dropVec1` stored in a `.shared`
+copy of the stack slot `4`. -/
+noncomputable def dropMemSharedSlot : MemoryState :=
+  match dropMemWith dropVec1 with
+  | m =>
+    { m with allocations := m.allocations.map (fun a =>
+        if Nat.beq a.allocId 4 then { a with mutability := .shared } else a) }
+
+/-- Canary: `drop(*_1)` through a `&mut Vec<u8>` whose handle lives in a
+`.shared` allocation faults with `.undefined`. (`readVecFromRef`'s `reqMut`
+check and `deinitIndirectV2`'s write to the handle both reject it, so neither
+alone is a killable guard.) -/
+theorem canary_step_v2_drop_deref_shared_handle :
+    dropFault (evalStepV2 progDropTwiceV2
+      (dropState 1 (.immediate (some (.ptr ⟨some 4, 0, .isize⟩)))
+        dropMemSharedSlot)) = some .undefined := rfl
+
+/-- Canary: a zero-sized `Box<()>` and an empty `Box<[u8]>` (neither owns an
+allocation) drop without fault and leave memory unchanged. -/
+theorem canary_alloc_v2_drop_zst_boxes :
+    dropLive (dropGlueV2 dropMem (.box .unit) (.boxPtr ⟨none, 1, .isize⟩ none))
+      1 3 = .ok (some true, some true) ∧
+    dropLive (dropGlueV2 dropMem (.box (.slice dropU8))
+      (.boxPtr ⟨none, 1, .isize⟩ (some 0))) 1 3 =
+      .ok (some true, some true) :=
+  ⟨rfl, rfl⟩
+
+/-- Profile v2 program whose safe caller invokes a safe callee with a `&&u32`
+return local in its signature. -/
+noncomputable def progCallNestedRefSigCalleeV2 : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [{
+    argumentCount := 0
+    locals := [.unit, .ref .shared (.ref .shared (.int .i32 false))]
+    basicBlocks := [
+      { statements := []
+        terminator := .call 1 [] { localId := 1, projection := [] } (some 1)
+          .continue_ },
+      { statements := []
+        terminator := .return_ }]
+    identity := "guard_mutation::call_nested_ref_sig_main"
+  }, {
+    argumentCount := 0
+    locals := [.ref .shared (.ref .shared (.int .i32 false))]
+    basicBlocks := [{ statements := [], terminator := .return_ }]
+    identity := "guard_mutation::call_nested_ref_sig_callee"
+  }]
+}
+
+/-- Guard `step_v2_call_nested_ref_signature`: an intra-crate call to a callee
+whose signature contains `&&int` faults with `.unsupported` instead of pushing
+the callee frame. -/
+theorem refute_step_v2_call_nested_ref_signature :
+    (match evalStepV2 progCallNestedRefSigCalleeV2 {
+        frames := [{
+          defId := 0
+          blockIdx := 0
+          stmtIdx := 0
+          locals := [.immediate none, .immediate none]
+        }]
+        mem := emptyMemory
+      } with
+     | .fault .unsupported => True
+     | _ => False) :=
+  trivial
+
 end GuardMutation
