@@ -188,4 +188,42 @@ fn cli_rejects_colliding_telemetry_output_paths_without_clobbering() {
         ),
         ExitCode::from(2)
     );
+
+    let root_s = anneal_root.to_str().unwrap();
+    let seed_s = seed_dir.to_str().unwrap();
+    let parse_args = |extra: &[&str]| {
+        CliArgs::parse_from(
+            ["itree-diff", "--anneal-root", root_s, "--no-miri", "--no-lean"]
+                .into_iter()
+                .chain(extra.iter().copied()),
+        )
+    };
+    let cache_dir = tmp.path().join("cache");
+    let cache_collide = cache_dir.join("bugs.json");
+    let cache_collision = parse_args(&[
+        "--corpus-dir",
+        seed_s,
+        "--cache-dir",
+        cache_dir.to_str().unwrap(),
+        "--known-bugs-out",
+        cache_collide.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        run_with_discover_cfg(cache_collision, |_| unreachable!("must fail preflight"), false),
+        ExitCode::from(2)
+    );
+
+    let cache_managed_dir_collision = parse_args(&["--corpus-dir", seed_s, "--cache-dir", seed_s]);
+    assert_eq!(
+        run_with_discover_cfg(
+            cache_managed_dir_collision,
+            |_| unreachable!("must fail preflight"),
+            false,
+        ),
+        ExitCode::from(2)
+    );
+
+    let env_corpus_args = parse_args(&["--json-report", seed_file.to_str().unwrap()]);
+    assert!(env_corpus_args.corpus_dir.is_none());
+    assert!(validate_distinct_cli_paths(&env_corpus_args, Some(seed_dir.as_path())).is_err());
 }
