@@ -4580,269 +4580,27 @@ fn convert_val(val: RawVal) -> Result<MirValue, String> {
 }
 
 #[cfg(test)]
+mod tests_json_and_args;
+#[cfg(test)]
+mod tests_virtual_workspace;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parses_mir_eval_json_variants_and_rejects_unmasked_or_exit_mismatch() {
-        let ret_json = r#"{
-            "body_id": 0,
-            "identity": "rust-path-v1::demo",
-            "steps_executed": 3,
-            "fuel_limit": 200,
-            "outcome": {
-                "kind": "returned",
-                "value": {
-                    "kind": "returned",
-                    "ret": { "kind": "scalar", "value": { "width": "i32", "signed": false, "bits": "42" } },
-                    "caller_mem": { "allocations": [] }
-                }
-            },
-            "events": []
-        }"#;
-        assert_eq!(
-            parse_mir_eval_output(Some(0), ret_json, ""),
-            ObservedOutcome::Returned { value: MirValue::Int { int_kind: IntKind::U32, bits: 42 } }
-        );
-        assert_eq!(
-            parse_mir_eval_output_with_body(Some(0), ret_json, "", Some((0, "rust-path-v1::demo"))),
-            (
-                ObservedOutcome::Returned {
-                    value: MirValue::Int { int_kind: IntKind::U32, bits: 42 }
-                },
-                Some(0),
-            )
-        );
-        for wrong_expected in [(1, "rust-path-v1::demo"), (0, "rust-path-v1::other")] {
-            let (out, bid) =
-                parse_mir_eval_output_with_body(Some(0), ret_json, "", Some(wrong_expected));
-            assert!(
-                matches!(out, ObservedOutcome::ToolError { ref detail } if detail.contains("body identity mismatch")),
-                "expected body identity mismatch for {wrong_expected:?}, got {out:?}"
-            );
-            assert_eq!(bid, None);
-        }
-        assert!(matches!(
-            parse_mir_eval_output(Some(2), ret_json, ""),
-            ObservedOutcome::ToolError { .. }
-        ));
-
-        let non_canonical_json = r#"{
-            "outcome": {
-                "kind": "returned",
-                "value": {
-                    "kind": "returned",
-                    "ret": { "kind": "scalar", "value": { "width": "i32", "signed": false, "bits": "4294967300" } }
-                }
-            }
-        }"#;
-        assert!(matches!(
-            parse_mir_eval_output(Some(0), non_canonical_json, ""),
-            ObservedOutcome::ToolError { .. }
-        ));
-
-        let ovf_json = r#"{
-            "outcome": {
-                "kind": "returned",
-                "value": {
-                    "kind": "returned",
-                    "ret": {
-                        "kind": "tuple",
-                        "value": [
-                            { "kind": "scalar", "value": { "width": "i64", "signed": false, "bits": "4" } },
-                            { "kind": "bool", "value": true }
-                        ]
-                    }
-                }
-            }
-        }"#;
-        assert_eq!(
-            parse_mir_eval_output(Some(0), ovf_json, ""),
-            ObservedOutcome::Returned {
-                value: MirValue::OverflowPair { int_kind: IntKind::U64, bits: 4, overflow: true }
-            }
-        );
-        let (ovf_missing_ident_out, ovf_missing_ident_id) =
-            parse_mir_eval_output_with_body(Some(0), ovf_json, "", Some((0, "rust-path-v1::demo")));
-        assert_eq!(
-            ovf_missing_ident_id, None,
-            "trace missing body_id/identity must fail closed when identity is required"
-        );
-        assert!(
-            matches!(
-                &ovf_missing_ident_out,
-                ObservedOutcome::ToolError { detail } if detail.contains("body identity mismatch")
-            ),
-            "expected ToolError containing `body identity mismatch`, got {ovf_missing_ident_out:?}"
-        );
-
-        let ub_json = r#"{
-            "outcome": {
-                "kind": "fault",
-                "value": { "kind": "undefined", "reason": "division by zero" }
-            }
-        }"#;
-        assert!(matches!(
-            parse_mir_eval_output(Some(2), ub_json, ""),
-            ObservedOutcome::UndefinedBehavior { .. }
-        ));
-        assert!(matches!(
-            parse_mir_eval_output(Some(0), ub_json, ""),
-            ObservedOutcome::ToolError { .. }
-        ));
-
-        let unsup_json = r#"{
-            "outcome": {
-                "kind": "fault",
-                "value": { "kind": "unsupported", "reason": "unsupported terminator" }
-            }
-        }"#;
-        assert!(matches!(
-            parse_mir_eval_output(Some(3), unsup_json, ""),
-            ObservedOutcome::Unsupported { .. }
-        ));
-        assert!(matches!(
-            parse_mir_eval_output(Some(2), unsup_json, ""),
-            ObservedOutcome::ToolError { .. }
-        ));
-
-        let aborted_json = r#"{
-            "outcome": {
-                "kind": "aborted",
-                "value": { "caller_mem": { "slots": [] } }
-            }
-        }"#;
-        assert!(matches!(
-            parse_mir_eval_output(Some(4), aborted_json, ""),
-            ObservedOutcome::AbnormalAbort { .. }
-        ));
-        assert!(matches!(
-            parse_mir_eval_output(Some(0), aborted_json, ""),
-            ObservedOutcome::ToolError { .. }
-        ));
+        tests_json_and_args::parses_mir_eval_json_variants_and_rejects_unmasked_or_exit_mismatch();
     }
 
     #[test]
     fn build_eval_args_passes_resolved_body_index() {
-        let case = LitmusCase {
-            id: "c1".to_owned(),
-            source_rel: std::path::PathBuf::from("src/a.rs"),
-            source_abs: std::path::PathBuf::from("/tmp/src/a.rs"),
-            function: "fn_name".to_owned(),
-            category: "arith".to_owned(),
-            expected: crate::verdict::Expectation::Pass,
-            miri_ub_contains: None,
-            expected_miri: None,
-            args: vec![MirValue::Int { int_kind: IntKind::U32, bits: 7 }],
-            expected_return: Some(MirValue::Int { int_kind: IntKind::U32, bits: 8 }),
-            fuel: 42,
-        };
-        let args =
-            build_eval_args_raw(Path::new("/tmp/cap.json"), 7, &case.args, case.fuel).unwrap();
-        let strings: Vec<String> =
-            args.into_iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(
-            strings,
-            vec![
-                "eval",
-                "/tmp/cap.json",
-                "--body",
-                "7",
-                "--fuel",
-                "42",
-                "--json",
-                "--arg",
-                "u32:7"
-            ]
-        );
+        tests_json_and_args::build_eval_args_passes_resolved_body_index();
     }
 
     #[test]
     fn extract_built_executable_supports_virtual_workspace_and_fails_closed() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let root = fs::canonicalize(tmp.path()).expect("canon root");
-        let vws_manifest = root.join("Cargo.toml");
-        fs::write(
-            &vws_manifest,
-            "[workspace]\nresolver = \"2\"\nmembers = [\"tools/*\", \"tools/excluded_group/*\"]\nexclude = [\"tools/excluded\", \"tools/excluded_group\"]\n",
-        )
-        .unwrap();
-        let member_dir = root.join("tools/anneal-mir-eval");
-        fs::create_dir_all(&member_dir).unwrap();
-        let member_manifest = member_dir.join("Cargo.toml");
-        fs::write(&member_manifest, "[package]\nname = \"anneal-mir-eval\"\n").unwrap();
-
-        let excl_dir = root.join("tools/excluded");
-        fs::create_dir_all(&excl_dir).unwrap();
-        let excl_manifest = excl_dir.join("Cargo.toml");
-        fs::write(&excl_manifest, "[package]\nname = \"anneal-mir-eval\"\n").unwrap();
-
-        let other_dir = root.join("tools/other");
-        fs::create_dir_all(&other_dir).unwrap();
-        let other_manifest = other_dir.join("Cargo.toml");
-        fs::write(&other_manifest, "[package]\nname = \"other\"\n").unwrap();
-
-        let exe_path = root.join("target/debug/anneal-mir-eval");
-        let member_line = serde_json::json!({
-            "reason": "compiler-artifact",
-            "manifest_path": member_manifest,
-            "target": { "kind": ["bin"], "name": "anneal-mir-eval" },
-            "profile": { "test": false },
-            "executable": exe_path,
-        })
-        .to_string();
-
-        assert_eq!(
-            extract_built_executable(&member_line, "anneal-mir-eval", &vws_manifest).unwrap(),
-            exe_path
-        );
-        assert_eq!(
-            extract_built_executable(&member_line, "anneal-mir-eval", &member_manifest).unwrap(),
-            exe_path
-        );
-        assert!(extract_built_executable("", "anneal-mir-eval", &member_manifest).is_err());
-
-        let excl_line = serde_json::json!({
-            "reason": "compiler-artifact",
-            "manifest_path": excl_manifest,
-            "target": { "kind": ["bin"], "name": "anneal-mir-eval" },
-            "profile": { "test": false },
-            "executable": exe_path,
-        })
-        .to_string();
-        assert!(extract_built_executable(&excl_line, "anneal-mir-eval", &vws_manifest).is_err());
-
-        // Excluded parent directory without its own `Cargo.toml` must still
-        // exclude descendant member crates (`tools/excluded_group/nested`).
-        let nested_excl_dir = root.join("tools/excluded_group/nested");
-        fs::create_dir_all(&nested_excl_dir).unwrap();
-        let nested_excl_manifest = nested_excl_dir.join("Cargo.toml");
-        fs::write(&nested_excl_manifest, "[package]\nname = \"anneal-mir-eval\"\n").unwrap();
-        let nested_excl_line = serde_json::json!({
-            "reason": "compiler-artifact",
-            "manifest_path": nested_excl_manifest,
-            "target": { "kind": ["bin"], "name": "anneal-mir-eval" },
-            "profile": { "test": false },
-            "executable": exe_path,
-        })
-        .to_string();
-        assert!(
-            extract_built_executable(&nested_excl_line, "anneal-mir-eval", &vws_manifest).is_err()
-        );
-
-        let conflict_stdout = format!(
-            "{member_line}\n{}",
-            serde_json::json!({
-                "reason": "compiler-artifact",
-                "manifest_path": other_manifest,
-                "target": { "kind": ["bin"], "name": "anneal-mir-eval" },
-                "profile": { "test": false },
-                "executable": root.join("target/debug/other-bin"),
-            })
-        );
-        assert!(
-            extract_built_executable(&conflict_stdout, "anneal-mir-eval", &vws_manifest).is_err()
-        );
+        tests_virtual_workspace::extract_built_executable_supports_virtual_workspace_and_fails_closed();
     }
 
     #[test]
