@@ -278,12 +278,27 @@ fn active_frame_body<'a>(program: &'a Program, frame: &FrameState) -> Option<Cow
     }
 }
 
+fn proj_elem_mentions_local_v2(elem: &ProjectionElem, lid: u32) -> bool {
+    match elem {
+        ProjectionElem::Index { local } => *local == lid,
+        ProjectionElem::Deref
+        | ProjectionElem::Field { .. }
+        | ProjectionElem::ConstantIndex { .. }
+        | ProjectionElem::Downcast { .. }
+        | ProjectionElem::Unsupported => false,
+    }
+}
+
+fn place_parts_mention_local_v2(local: u32, proj: &[ProjectionElem], lid: u32) -> bool {
+    local == lid || proj.iter().any(|e| proj_elem_mentions_local_v2(e, lid))
+}
+
 fn place_mentions_local_v2(place: &Place, lid: u32) -> bool {
-    place.local == lid
+    place_parts_mention_local_v2(place.local, &place.projection, lid)
 }
 
 fn operand_mentions_local_v2(op: &Operand, lid: u32) -> bool {
-    op.as_place().is_some_and(|(local, _, _)| local == lid)
+    op.as_place().is_some_and(|(local, proj, _)| place_parts_mention_local_v2(local, proj, lid))
 }
 
 fn rvalue_mentions_local_v2(rv: &Rvalue, lid: u32) -> bool {
@@ -331,9 +346,10 @@ fn terminator_mentions_local_v2(term: &Terminator, lid: u32) -> bool {
             args.iter().any(|op| operand_mentions_local_v2(op, lid))
                 || place_mentions_local_v2(dst, lid)
         }
-        Terminator::Call { args, dst_local, .. }
-        | Terminator::SysrootCall { args, dst_local, .. } => {
-            args.iter().any(|op| operand_mentions_local_v2(op, lid)) || *dst_local == lid
+        Terminator::Call { args, dst_local, dst_projection, .. }
+        | Terminator::SysrootCall { args, dst_local, dst_projection, .. } => {
+            args.iter().any(|op| operand_mentions_local_v2(op, lid))
+                || place_parts_mention_local_v2(*dst_local, dst_projection, lid)
         }
     }
 }
@@ -372,7 +388,7 @@ pub fn is_fake_ptr_metadata_local_v2(body: &Body, lid: usize) -> bool {
     for bb in &body.blocks {
         for stmt in &bb.statements {
             if let Some((dst_local, dst_proj, rv)) = stmt.as_assign() {
-                if dst_local == lid_u32 {
+                if place_parts_mention_local_v2(dst_local, dst_proj, lid_u32) {
                     if !dst_proj.is_empty() {
                         return false;
                     }
@@ -4162,9 +4178,12 @@ fn read_place_v2(
                 }
             }
         }
-        [ProjectionElem::ConstantIndex { .. } | ProjectionElem::Unsupported, ..] => {
-            Err(FaultDetail::unsupported("unsupported place projection element"))
-        }
+        [
+            ProjectionElem::ConstantIndex { .. }
+            | ProjectionElem::Index { .. }
+            | ProjectionElem::Unsupported,
+            ..,
+        ] => Err(FaultDetail::unsupported("unsupported place projection element")),
     }
 }
 

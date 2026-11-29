@@ -485,6 +485,11 @@ pub enum ProjectionElem {
     Downcast {
         variant_idx: u64,
     },
+    /// `ProjectionElem::Index` (`PlaceElem::Index`); captured, but not yet
+    /// evaluated.
+    Index {
+        local: u32,
+    },
     Unsupported,
 }
 
@@ -493,7 +498,7 @@ pub enum ProjectionElem {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Place {
     pub local: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub projection: Vec<ProjectionElem>,
 }
 
@@ -1089,12 +1094,16 @@ pub enum Terminator {
     Unsupported,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Basic block containing sequential statements and one terminator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     pub statements: Vec<Statement>,
     pub terminator: Terminator,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub cleanup: bool,
 }
 
