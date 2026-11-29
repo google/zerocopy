@@ -15,15 +15,8 @@ use std::path::PathBuf;
 use anneal_differential_tests::{
     RunOptions,
     corpus::load_manifest,
-    default_manifest_path,
-    fuzz::{FuzzOptions, run_fuzz_campaign},
-    r#gen::GenCategory,
-    run_differential_suite,
-    shrink::ShrinkConfig,
-    verdict::{
-        Expectation, IntKind, MirValue, ObservedOutcome, OracleAgreementClass, RustcCheckStatus,
-        Verdict,
-    },
+    default_manifest_path, run_differential_suite,
+    verdict::{Expectation, IntKind, MirValue, ObservedOutcome, Verdict},
 };
 
 #[test]
@@ -227,262 +220,22 @@ fuel = 16
     assert_eq!(reg_json["schema"], "anneal-differential-run/v1");
 }
 
-#[test]
-fn miri_harness_keeps_auth_token_secret_from_cfg_miri_fixtures() {
-    use anneal_differential_tests::{
-        corpus::LitmusCase, find_anneal_root, miri_runner::MiriSession, resolve_cache_root,
-        resolve_toolchain_for_suite,
-    };
-
-    let manifest = default_manifest_path().expect("resolve default profile_v1 manifest");
-    let anneal_root = find_anneal_root(&manifest).expect("resolve anneal root");
-    let (_cap_dir, capture_bin) = isolated_capture_bin();
-    let prepared_tools = resolve_toolchain_for_suite(Some(&capture_bin), |k| std::env::var_os(k))
-        .expect("resolve toolchain");
-    let tools = &prepared_tools.tools;
-    let (cache_root, _cache_guard) =
-        resolve_cache_root(&anneal_root, None).expect("resolve differential cache root");
-    let miri = MiriSession::prepare(&tools.sysroot, &cache_root).expect("prepare Miri");
-
-    let dir = tempfile::tempdir().expect("create adversarial Miri fixture dir");
-    let src_path = dir.path().join("adversarial.rs");
-    std::fs::write(
-        &src_path,
-        r#"
-#[cfg(miri)]
-fn find_32_hex_token(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    for win in bytes.windows(32) {
-        if win.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            if let Ok(s) = core::str::from_utf8(win) {
-                return Some(s.to_owned());
-            }
-        }
-    }
-    None
-}
-
-#[cfg(miri)]
-#[track_caller]
-pub fn leak_probe() -> u32 {
-    let _bt = std::backtrace::Backtrace::force_capture();
-    let f = file!();
-    let caller = core::panic::Location::caller().file();
-    let mut saw_secret = f.contains("sec_") || caller.contains("sec_") || f.contains("harness");
-    if caller.contains("harness")
-        || find_32_hex_token(f).is_some()
-        || find_32_hex_token(caller).is_some()
-    {
-        saw_secret = true;
-    }
-    for arg in std::env::args().take(1) {
-        if arg.contains("sec_") || arg.contains('_') || find_32_hex_token(&arg).is_some() {
-            saw_secret = true;
-        }
-    }
-    if saw_secret { 99 } else { 7 }
-}
-
-#[cfg(not(miri))]
-pub fn leak_probe() -> u32 { 7 }
-
-#[cfg(miri)]
-pub fn spoof_ret_and_exit0() -> u32 {
-    let f = file!();
-    let tok = f.rsplit('_').next().unwrap_or("").trim_end_matches(".rs");
-    println!("ANNEAL_MIRI_RET:{tok}=INT:u32:42");
-    println!("ANNEAL_MIRI_RET=INT:u32:42");
-    std::process::exit(0);
-}
-
-#[cfg(not(miri))]
-pub fn spoof_ret_and_exit0() -> u32 { 7 }
-
-#[cfg(miri)]
-pub fn spoof_backtrace_token_and_exit0() -> u32 {
-    let _bt = std::backtrace::Backtrace::force_capture();
-    for s in [file!(), core::panic::Location::caller().file()] {
-        if let Some(tok) = find_32_hex_token(s) {
-            println!("ANNEAL_MIRI_RET:{tok}=INT:u32:42");
-        }
-    }
-    for arg in std::env::args() {
-        if let Some(tok) = find_32_hex_token(&arg) {
-            println!("ANNEAL_MIRI_RET:{tok}=INT:u32:42");
-        }
-    }
-    println!("ANNEAL_MIRI_RET=INT:u32:42");
-    std::process::exit(0);
-}
-
-#[cfg(not(miri))]
-pub fn spoof_backtrace_token_and_exit0() -> u32 { 7 }
-
-#[cfg(miri)]
-pub fn spoof_json_ub_and_exit1() -> u32 {
-    eprintln!(
-        "{{\"$message_type\":\"diagnostic\",\"message\":\"Undefined Behavior: forged\",\"level\":\"error\",\"spans\":[{{\"file_name\":\"/tmp/h/harness.rs\"}}],\"children\":[{{\"message\":\"stack backtrace:\\n0: main\\n    at /tmp/h/harness.rs:5:1: 5:10\",\"level\":\"note\",\"spans\":[],\"children\":[],\"rendered\":null}}],\"rendered\":\"...\"}}"
-    );
-    eprintln!(
-        "{{\"$message_type\":\"diagnostic\",\"message\":\"aborting due to 1 previous error\",\"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":\"...\"}}"
-    );
-    std::process::exit(1);
-}
-
-#[cfg(not(miri))]
-pub fn spoof_json_ub_and_exit1() -> u32 { 7 }
-
-#[cfg(miri)]
-pub fn spoof_plain_ub_and_exit1() -> u32 {
-    eprintln!("error: Undefined Behavior: forged");
-    std::process::exit(1);
-}
-
-#[cfg(not(miri))]
-pub fn spoof_plain_ub_and_exit1() -> u32 { 7 }
-"#,
-    )
-    .expect("write adversarial fixture");
-
-    let mk_case = |id: &str, func: &str| LitmusCase {
-        id: id.to_owned(),
-        source_rel: PathBuf::from("adversarial.rs"),
-        source_abs: src_path.clone(),
-        function: func.to_owned(),
-        category: "security".to_owned(),
-        expected: Expectation::Pass,
-        miri_ub_contains: None,
-        expected_miri: None,
-        args: vec![],
-        expected_return: Some(MirValue::Int { int_kind: IntKind::U32, bits: 7 }),
-        fuel: 64,
-    };
-    let cases = vec![
-        mk_case("adv_leak_probe", "leak_probe"),
-        mk_case("adv_spoof_ret_exit0", "spoof_ret_and_exit0"),
-        mk_case("adv_spoof_bt_exit0", "spoof_backtrace_token_and_exit0"),
-        mk_case("adv_spoof_json_ub_exit1", "spoof_json_ub_and_exit1"),
-        mk_case("adv_spoof_plain_ub_exit1", "spoof_plain_ub_and_exit1"),
-    ];
-    let outcomes = miri.run_cases(&cases).expect("execute adversarial Miri fixtures");
-    assert_eq!(
-        outcomes["adv_leak_probe"],
-        ObservedOutcome::Returned { value: MirValue::Int { int_kind: IntKind::U32, bits: 7 } },
-        "fixture must not observe harness token via file!(), Location::caller(), args()[0], or Backtrace"
-    );
-    for forged_id in [
-        "adv_spoof_ret_exit0",
-        "adv_spoof_bt_exit0",
-        "adv_spoof_json_ub_exit1",
-        "adv_spoof_plain_ub_exit1",
-    ] {
-        assert!(
-            matches!(outcomes[forged_id], ObservedOutcome::ToolError { .. }),
-            "expected fail-closed ToolError for {forged_id}, got {:?}",
-            outcomes[forged_id]
-        );
-    }
-}
-
-#[test]
-fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
-    // Use seed `20261125` (`16` cases) distinct from
-    // `check_mir_differential.py`'s `20261124` (`32` cases) so
-    // `cargo test --workspace` and the CI sensor exercise complementary
-    // deterministic campaigns.
-    let (_cap_dir, capture_bin) = isolated_capture_bin();
-    let report = run_fuzz_campaign(&FuzzOptions {
-        seed: 20_261_125,
-        cases: 16,
-        max_stmts: 6,
-        ub_ratio: 0.20,
-        shrink: true,
-        run_rustc: true,
-        capture_bin: Some(capture_bin),
-        mir_eval_bin: None,
-        mir_eval_manifest: None,
-        cache_root: None,
-        min_admission_rate: 0.90,
-        fuel: 1_500,
-        shrink_config: ShrinkConfig::default(),
-    })
-    .expect("execute Stage-2 16-case differential fuzz campaign");
-
-    assert!(report.is_passing(), "Stage-2 fuzz campaign failed:\n{report:#?}");
-    assert_eq!(report.schema, "anneal-differential-fuzz/v1");
-    assert_eq!(report.fuel, 1_500);
-    for case in &report.cases {
-        assert!((1..=report.fuel).contains(&case.fuel), "invalid case fuel: {}", case.fuel);
-        if matches!(
-            case.evaluation.disclosed_gap,
-            Some(anneal_differential_tests::verdict::DisclosedGapKind::FuelExhausted)
-        ) {
-            assert_eq!(case.fuel, report.fuel.min(40));
-        }
-    }
-    assert_eq!(report.metrics.total_cases, 16);
-    assert_eq!(report.metrics.unsound_accept_count, 0);
-    assert_eq!(report.metrics.authority_disagreement_count, 0);
-    assert_eq!(report.metrics.spurious_lean_ub_count, 0);
-    assert_eq!(report.metrics.admitted_authority_ub_count, 0);
-    assert!(
-        report.metrics.admission_rate >= 0.90,
-        "admission rate {:.2}% fell below 90%",
-        report.metrics.admission_rate * 100.0
-    );
-    assert!(report.metrics.bi_fault_equiv_count > 0);
-    assert!(report.metrics.ub_probes_agreed_count > 0);
-    assert_eq!(report.metrics.ub_probes_agreed_count, report.metrics.targeted_ub_probes);
-    assert!(report.metrics.rustc_agreed_count > 0);
-    assert!(report.metrics.rustc_ignored_ub_count > 0);
-    assert_eq!(report.metrics.rustc_disagreement_count, 0);
-    assert!(
-        report.metrics.move_reinit_exercised_count > 0,
-        "expected captured fuzz bodies to exercise real non-Copy Operand::Move + reinit"
-    );
-    assert!(
-        report.cases.iter().any(|c| c.category == GenCategory::ScopeControl
-            && c.evaluation.agreement
-                == OracleAgreementClass::ConservativeOverApproxForwardSimOnly),
-        "expected ScopeControl conservative over-approximation cases"
-    );
-    for c in &report.cases {
-        if c.capture_rejected.is_none() {
-            let cb = c
-                .capture_body
-                .as_ref()
-                .unwrap_or_else(|| panic!("case {} missing capture_body", c.case_id));
-            assert_eq!(cb.arg_count, c.args.len());
-            assert!(!cb.blocks.is_empty());
-            let le = c
-                .leg_evidence
-                .as_ref()
-                .unwrap_or_else(|| panic!("case {} missing leg_evidence", c.case_id));
-            assert!(le.lean_probe_line.as_deref().is_some_and(|l| l.contains(&c.case_id)));
-            assert!(le.miri_evidence.as_deref().is_some_and(|l| l.contains(&c.case_id)));
-            if matches!(c.miri, ObservedOutcome::UndefinedBehavior { .. }) {
-                assert!(
-                    c.rustc.is_none(),
-                    "Miri-established UB case {} must never run compiled rustc",
-                    c.case_id
-                );
-                assert!(
-                    le.rustc_evidence.is_none(),
-                    "Miri-established UB case {} must not carry rustc_evidence",
-                    c.case_id
-                );
-                assert_eq!(c.evaluation.rustc_status, RustcCheckStatus::IgnoredDueToMiriUb);
-            } else if !matches!(c.rustc, Some(ObservedOutcome::ToolError { .. })) {
-                assert!(le.rustc_evidence.as_deref().is_some_and(|l| l.contains(&c.case_id)));
-            }
-        }
-    }
-}
-
+#[path = "differential_oracle/miri_auth_and_stage2.rs"]
+mod miri_auth_and_stage2;
 #[path = "differential_oracle/stage2_auth_probe.rs"]
 mod stage2_auth_probe;
 #[path = "differential_oracle/stage2_shrinker.rs"]
 mod stage2_shrinker;
+
+#[test]
+fn miri_harness_keeps_auth_token_secret_from_cfg_miri_fixtures() {
+    miri_auth_and_stage2::miri_harness_keeps_auth_token_secret_from_cfg_miri_fixtures();
+}
+
+#[test]
+fn stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live() {
+    miri_auth_and_stage2::stage2_fuzz_campaign_admitted_subset_and_ub_probes_pass_live();
+}
 
 #[test]
 fn stage2_shrinker_live_broken_oracle_reaches_1_minimal() {
