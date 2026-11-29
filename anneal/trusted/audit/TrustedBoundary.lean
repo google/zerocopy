@@ -2917,14 +2917,193 @@ partial def applySpecScope (parserEnv : Environment)
   else
     return (parserEnv, scopes)
 
+/-- Losslessly encode a Lean `Name` as a canonical dot-separated string
+(escaping `\`, `.`, and `#` inside string components and `#<n>` for numeric
+components). -/
+def encodeCanonName : Name → String
+  | .anonymous => ""
+  | .str p s =>
+    let esc := s.foldl (init := "") fun acc c =>
+      if c == '\\' || c == '.' || c == '#' then
+        (acc.push '\\').push c
+      else acc.push c
+    match p with
+    | .anonymous => esc
+    | _ => s!"{encodeCanonName p}.{esc}"
+  | .num p i =>
+    match p with
+    | .anonymous => s!"#{i}"
+    | _ => s!"{encodeCanonName p}.#{i}"
+
+/-- Decode an `encodeCanonName`-formatted string losslessly back into a `Name`
+(splitting solely on unescaped `.` separators, unescaping `\\`, `\.`, `\#`,
+and parsing unescaped `#<digits>` components as `.num`). -/
+def decodeCanonName? (s : String) : Option Name :=
+  if s.isEmpty then none
+  else
+    let finishComp (cur : String) (isNum : Bool) (acc : Name) : Option Name :=
+      if isNum then
+        if cur.isEmpty || !cur.all Char.isDigit then none
+        else some (.num acc cur.toNat!)
+      else if cur.isEmpty then
+        none
+      else
+        some (.str acc cur)
+    let rec go (cs : List Char) (cur : String) (escaped : Bool)
+        (isNum : Bool) (hasRaw : Bool) (acc : Name) : Option Name :=
+      match cs with
+      | [] =>
+        if escaped then none
+        else finishComp cur isNum acc
+      | c :: rest =>
+        if escaped then
+          if c == '\\' || c == '.' || c == '#' then
+            go rest (cur.push c) false isNum true acc
+          else
+            none
+        else if c == '\\' then
+          if isNum then none
+          else go rest cur true false true acc
+        else if c == '.' then
+          match finishComp cur isNum acc with
+          | some acc' => go rest "" false false false acc'
+          | none => none
+        else if c == '#' then
+          if hasRaw then none
+          else go rest "" false true true acc
+        else
+          if isNum && !c.isDigit then none
+          else go rest (cur.push c) false isNum true acc
+    go s.toList "" false false false .anonymous
+
+/-- Map a `Parser.Command.declaration` inner syntax node `stx[1]` to its
+canonical `SpecUserDecl.kind` string (`class ... where` parses as
+`Parser.Command.structure` headed by `classTk`). -/
+def specDeclKindTag? (decl : Syntax) : Option String :=
+  match decl.getKind with
+  | ``Parser.Command.definition => some "def"
+  | ``Parser.Command.abbrev => some "abbrev"
+  | ``Parser.Command.theorem => some "theorem"
+  | ``Parser.Command.structure =>
+    if decl[0].isOfKind ``Parser.Command.classTk then some "classInductive"
+    else some "structure"
+  | ``Parser.Command.inductive => some "inductive"
+  | ``Parser.Command.classInductive => some "classInductive"
+  | ``Parser.Command.instance => some "instance"
+  | _ => none
+
+/-- Return `true` when `declModifiers` carries an explicit `private` token. -/
+def declModifiersHasPrivate (declMods : Syntax) : Bool :=
+  declMods.getArgs.any fun child =>
+    child.isOfKind ``Parser.Command.private ||
+      (child.isOfKind nullKind &&
+        child.getArgs.any (·.isOfKind ``Parser.Command.private))
+
+/-- Recursively collect `where` and `let rec` (`Parser.Term.letRecDecl`)
+helper definitions nested inside `declPrefix` (`definition`, `abbrev`,
+`theorem`, or named `instance`), tracking each binding's elaborated
+`<declPrefix>.<letId>` constant path. Header binders and types elaborate under
+`declPrefix`, while value/equation bodies and termination suffixes elaborate
+under `<declPrefix>.<letId>`. Bindings inside tactic or termination clauses
+(`byTactic`, `byTactic'`, `tacticSeq`, `Termination.suffix`, `terminationBy`,
+or `decreasingBy`) carry `isOptional := true` because conditional tactics or
+unused termination clauses on non-recursive functions may leave them
+unelaborated. -/
+partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
+    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json) :
+    Array Json :=
+  let k := stx.getKind
+  if k == ``Parser.Term.byTactic || k == ``Parser.Term.byTactic' ||
+      k == ``Parser.Termination.suffix ||
+      k == ``Parser.Termination.terminationBy ||
+      k == ``Parser.Termination.decreasingBy ||
+      k == ``Parser.Tactic.tacticSeq then
+    stx.getArgs.foldl
+      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv true c a) acc
+  else if k == ``Parser.Term.letRecDecl then
+    let letInner := stx[2][0]
+    let isLetId := letInner.isOfKind ``Parser.Term.letIdDecl
+    let isLetEqns := letInner.isOfKind ``Parser.Term.letEqnsDecl
+    if (isLetId || isLetEqns) &&
+        letInner[0].isOfKind ``Parser.Term.letId &&
+        letInner[0][0].isIdent then
+      let recId := letInner[0][0].getId
+      let fullRec :=
+        (declPrefix ++ recId).replacePrefix rootNamespace .anonymous
+      let fields : List (String × Json) := [
+        ("module", Json.str modStr),
+        ("name", Json.str (encodeCanonName fullRec)),
+        ("kind", Json.str "def"),
+        ("isPrivate", Json.bool isPriv)
+      ]
+      let fields :=
+        if inTactic then fields ++ [("isOptional", Json.bool true)] else fields
+      let acc' := acc.push (Json.mkObj fields)
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        stx[0] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        stx[1] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        letInner[1] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        letInner[2] acc'
+      let bodyIdx := if isLetId then 4 else 3
+      let acc' := collectLetRecSpecDecls modStr fullRec isPriv inTactic
+        letInner[bodyIdx] acc'
+      if stx.getNumArgs > 3 then
+        collectLetRecSpecDecls modStr fullRec isPriv inTactic stx[3] acc'
+      else
+        acc'
+    else
+      stx.getArgs.foldl
+        (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+        acc
+  else
+    stx.getArgs.foldl
+      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+      acc
+
+/-- Collect named `Parser.Command.declaration` items from a validated top-level
+command AST (covering direct declarations, `mutual` blocks, `Command.in`
+wrappers under active lexical namespace `currNs`, and nested `where` / `let rec`
+definitions). -/
+partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
+    (stx : Syntax) (acc : Array Json) : Array Json :=
+  let k := stx.getKind
+  if k == ``Parser.Command.declaration then
+    match specDeclKindTag? stx[1], declarationIdent? stx with
+    | some kindStr, some id =>
+      let fullUser := (currNs ++ id).replacePrefix rootNamespace .anonymous
+      let isPriv := declModifiersHasPrivate stx[0]
+      let acc' := acc.push <| Json.mkObj [
+        ("module", Json.str modStr),
+        ("name", Json.str (encodeCanonName fullUser)),
+        ("kind", Json.str kindStr),
+        ("isPrivate", Json.bool isPriv)
+      ]
+      if kindStr == "def" || kindStr == "abbrev" ||
+          kindStr == "theorem" || kindStr == "instance" then
+        collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
+      else
+        acc'
+    | _, _ => acc
+  else if k == ``Parser.Command.mutual then
+    stx[1].getArgs.foldl (fun a c => collectCommandSpecDecls modStr currNs c a)
+      acc
+  else if k == ``Parser.Command.in then
+    collectCommandSpecDecls modStr currNs stx[2] acc
+  else
+    acc
+
 /-- Parse and validate all commands in a `TargetRole::Specification` module
 against the authenticated `Init`/`Std` parser environment without elaborating
-any command. -/
-partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
+any command, returning authored `userDeclarations`. -/
+partial def parseAndInspectSpecCommandsDecls (ctx : Parser.InputContext)
     (commandLikeKinds tacticLikeKinds : NameSet) (parserEnv : Environment)
     (scopes : List ParseScope) (moduleName : Name)
     (state : Parser.ModuleParserState) (messages : MessageLog)
-    (isModule : Bool := false) : IO Unit := do
+    (isModule : Bool := false) (userDecls : Array Json := #[]) :
+    IO (Array Json) := do
   let previous := state.pos
   let top := scopes.head!
   let pmctx : Parser.ParserModuleContext := {
@@ -2938,13 +3117,15 @@ partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
   if nextMessages.hasErrors || nextState.recovering then
     fail s!"command parser error in specification {moduleName}"
   if stx.isOfKind ``Parser.Command.eoi then
-    return ()
+    return userDecls
   if nextState.pos <= previous then
     throw <| IO.userError "parser made no progress"
   unless allowedSpecCommandKinds.contains stx.getKind do
     fail s!"unsupported command {stx.getKind} in specification {moduleName}"
   inspectSpecSyntax commandLikeKinds tacticLikeKinds parserEnv
     top.currNamespace top.openDecls stx isModule
+  let nextDecls :=
+    collectCommandSpecDecls moduleName.toString top.currNamespace stx userDecls
   let (nextEnv, nextScopes) ← applySpecScope parserEnv scopes stx
   let (nextCmds, nextTacs) ←
     if stx.isOfKind ``Parser.Command.namespace ||
@@ -2954,8 +3135,19 @@ partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
       collectSpecParserSets nextEnv
     else
       pure (commandLikeKinds, tacticLikeKinds)
-  parseAndInspectSpecCommands ctx nextCmds nextTacs nextEnv nextScopes
-    moduleName nextState nextMessages isModule
+  parseAndInspectSpecCommandsDecls ctx nextCmds nextTacs nextEnv nextScopes
+    moduleName nextState nextMessages isModule nextDecls
+
+/-- Parse and validate all commands in a `TargetRole::Specification` module
+against the authenticated `Init`/`Std` parser environment without elaborating
+any command. -/
+def parseAndInspectSpecCommands (ctx : Parser.InputContext)
+    (commandLikeKinds tacticLikeKinds : NameSet) (parserEnv : Environment)
+    (scopes : List ParseScope) (moduleName : Name)
+    (state : Parser.ModuleParserState) (messages : MessageLog)
+    (isModule : Bool := false) : IO Unit := do
+  let _ ← parseAndInspectSpecCommandsDecls ctx commandLikeKinds tacticLikeKinds
+    parserEnv scopes moduleName state messages isModule
 
 /-- Execute batched fail-closed `"spec-preflight"` across all
 `TargetRole::Specification` modules against the authenticated `Init` + `Std`
@@ -2970,6 +3162,7 @@ def preflightSpecs (j : Json) (foundation : Array Name) : IO Json := do
   validateGraph j env
   let (commandLikeKinds, tacticLikeKinds) ← collectSpecParserSets env
   let mut checked : Array Json := #[]
+  let mut userDecls : Array Json := #[]
   for (modStr, pathStr) in sources do
     let moduleName := modStr.toName
     let text ← IO.FS.readFile pathStr
@@ -2984,10 +3177,15 @@ def preflightSpecs (j : Json) (foundation : Array Name) : IO Json := do
     validateTargetImports moduleName.toString imports (allowModule := isModule)
     let rootScope : ParseScope :=
       { header := "", currNamespace := .anonymous, openDecls := [] }
-    parseAndInspectSpecCommands ctx commandLikeKinds tacticLikeKinds env
-      [rootScope] moduleName initial log (isModule := isModule)
+    let modDecls ←
+      parseAndInspectSpecCommandsDecls ctx commandLikeKinds tacticLikeKinds env
+        [rootScope] moduleName initial log (isModule := isModule)
     checked := checked.push (toJson moduleName)
-  return Json.mkObj [("checked", .arr checked)]
+    userDecls := userDecls ++ modDecls
+  return Json.mkObj [
+    ("checked", .arr checked),
+    ("userDeclarations", .arr userDecls)
+  ]
 
 /-! ## Shared kernel-environment combinators -/
 
@@ -7669,6 +7867,11 @@ def mkListExpr (elemTy : Expr) (elems : List Expr) : Expr :=
       mkApp3 (mkConst ``List.cons [Level.zero]) elemTy head tail)
     (mkApp (mkConst ``List.nil [Level.zero]) elemTy)
 
+/-- Strip outer `.mdata` wrappers from `e`. -/
+def peelMData : Expr → Expr
+  | .mdata _ b => peelMData b
+  | e => e
+
 /-- Return `true` when `n` is an author-written variable name rather than a
 wildcard, anonymous arrow domain, instance binder, or macro-hygiene name. -/
 def isUserNamedBinder (n : Name) (bi : BinderInfo) : Bool :=
@@ -7679,43 +7882,331 @@ def isUserNamedBinder (n : Name) (bi : BinderInfo) : Bool :=
   | .str .anonymous s => !s.startsWith "_" && !s.endsWith "✝" && s != "this"
   | _ => false
 
-/-- Return `true` when `ci` is a compiler-generated definition (projection,
-aux recursor, matcher, splitter, noConfusion, ctorIdx, etc.) rather than an
-author-written specification definition. -/
-def isCompilerGeneratedSpecDef (env : Environment)
-    (ci : ConstantInfo) : Bool :=
-  let userName := privateToUserName ci.name
-  let generatedSuffix := match userName with
-    | .str _ suffix =>
-      let suffixes := [
-        "noConfusionType", "ctorIdx", "toCtorIdx", "splitter", "inj", "injEq"
-      ]
-      suffixes.contains suffix
-    | _ => false
-  generatedSuffix || userName.isInternalDetail ||
-    isAuxRecursor env ci.name || isNoConfusion env ci.name ||
-    env.isProjectionFn ci.name
+/-- Count `.forallE` binders (up to `fuel`) and return `(arity, codomain)`. -/
+def countForallArityAndCod : Nat → Expr → Nat × Expr
+  | 0, ty => (0, peelMData ty)
+  | fuel + 1, ty =>
+    match peelMData ty with
+    | .forallE _ _ b _ =>
+      let (k, cod) := countForallArityAndCod fuel b
+      (k + 1, cod)
+    | other => (0, other)
 
-/-- Collect user-named bindings (in `.lam`, `.forallE`, `.letE`) whose loose
-bound variable index `0` never occurs in the body expression. -/
-partial def collectUnusedBindersExpr : Expr → Array String
-  | .lam n d b bi =>
-    let here := if isUserNamedBinder n bi && !b.hasLooseBVar 0
-      then #[n.toString] else #[]
-    here ++ collectUnusedBindersExpr d ++ collectUnusedBindersExpr b
+/-- Collect `.forallE` domain expressions (up to `fuel`) and final codomain. -/
+def collectForallDomsAndCod :
+    Nat → Expr → Array Expr → Option (Array Expr × Expr)
+  | 0, ty, acc =>
+    let p := peelMData ty
+    if p matches .forallE .. then none else some (acc, p)
+  | fuel + 1, ty, acc =>
+    match peelMData ty with
+    | .forallE _ dom b _ => collectForallDomsAndCod fuel b (acc.push dom)
+    | other => some (acc, other)
+
+/-- For a registered equation-compiler matcher constant in `allMatchers`,
+inspect `ci.type` in `env.checked` to identify `(argPos, altArity)` for each
+branch alternative argument `< numArgs` when at least two branches exist. -/
+def matcherAltArities? (env : Environment) (allMatchers : NameSet)
+    (cName : Name) (numArgs : Nat) : Option (Array (Nat × Nat)) := do
+  if !allMatchers.contains cName then none
+  let ci ← env.checked.get.find? cName
+  let (doms, retCod) ← collectForallDomsAndCod 256 ci.type #[]
+  let totalParams := doms.size
+  let .bvar retBVar := peelMData retCod.getAppFn | none
+  if retBVar ≥ totalParams then none
+  let motiveIdx := totalParams - 1 - retBVar
+  let limit := Nat.min totalParams numArgs
+  let mut alts : Array (Nat × Nat) := #[]
+  for pos in [motiveIdx + 1 : limit] do
+    let (altArity, altCod) := countForallArityAndCod 64 doms[pos]!
+    let expectedMotiveBVar := (pos - (motiveIdx + 1)) + altArity
+    if peelMData altCod.getAppFn == .bvar expectedMotiveBVar then
+      alts := alts.push (pos, altArity)
+  if alts.size ≥ 2 then some alts else none
+
+/-- One peeled `.lam` binder of a matcher branch alternative. -/
+structure PeeledLamBinder where
+  name : Name
+  dom : Expr
+  lctxAtDom : LocalContext
+  nextIdxAtDom : Nat
+  bi : BinderInfo
+  usedInBody : Bool
+  deriving Inhabited
+
+/-- Peeled branch alternative of a matcher application. -/
+structure PeeledAltBranch where
+  argPos : Nat
+  binders : Array PeeledLamBinder
+  finalBody : Expr
+  finalLctx : LocalContext
+  finalNextIdx : Nat
+  deriving Inhabited
+
+/-- Peel exactly `arity` outer `.lam` binders from `cur`, instantiating each
+with a fresh local declaration in `lctx`. -/
+def peelExactAltLams :
+    Nat → LocalContext → Nat → Expr → Array PeeledLamBinder →
+      Option (Array PeeledLamBinder × Expr × LocalContext × Nat)
+  | 0, lctx, nextIdx, cur, acc => some (acc, cur, lctx, nextIdx)
+  | k + 1, lctx, nextIdx, cur, acc =>
+    match peelMData cur with
+    | .lam n d b bi =>
+      let item : PeeledLamBinder := {
+        name := n
+        dom := d
+        lctxAtDom := lctx
+        nextIdxAtDom := nextIdx
+        bi := bi
+        usedInBody := b.hasLooseBVar 0
+      }
+      let fv : FVarId := { name := Name.num `_anneal_unused_v nextIdx }
+      let lctx' := lctx.mkLocalDecl fv n d bi
+      peelExactAltLams k lctx' (nextIdx + 1) (b.instantiate1 (.fvar fv))
+        (acc.push item)
+    | _ => none
+
+/-- Return per-argument skip flags for a constant application `cName.{cLevels}`
+of `arity` arguments: skip synthesized instance arguments (`[inst]`) and
+non-explicit bare type parameters (`{α : Sort u}` with `u ≠ 0` after
+instantiating `ci.levelParams` with `cLevels`) where Lean's type inference
+copies lambda binder names into inferred arrow types, while traversing `Prop`
+parameters (`u = 0`) and function-typed motives (`{motive : ... → Sort u}`). -/
+def constParamSkipMask (env : Environment) (cName : Name)
+    (cLevels : List Level) (arity : Nat) : Array Bool :=
+  let rec go (ty : Expr) (rem : Nat) (acc : Array Bool) : Array Bool :=
+    match rem with
+    | 0 => acc
+    | rem' + 1 =>
+      match peelMData ty with
+      | .forallE _ dom body bi =>
+        let skip :=
+          bi.isInstImplicit ||
+            (!bi.isExplicit &&
+              match peelMData dom with
+              | .sort lvl => !lvl.normalize.isZero
+              | _ => false)
+        go body rem' (acc.push skip)
+      | _ => acc
+  match env.checked.get.find? cName with
+  | some ci =>
+    let ty :=
+      if ci.levelParams.length == cLevels.length then
+        ci.instantiateTypeLevelParams cLevels
+      else
+        ci.type
+    go ty arity #[]
+  | none => #[]
+
+/-- Return `true` when `ty` reduces under `kernelWhnfSafe` (after peeling any
+`∀` telescope) to a higher sort `Sort u` with `u ≠ 0`. -/
+partial def isHigherSortTypeTy (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (ty : Expr) : Bool :=
+  match kernelWhnfSafe env lctx ty with
+  | .sort lvl => !lvl.isZero
   | .forallE n d b bi =>
-    let here := if isUserNamedBinder n bi && !b.hasLooseBVar 0
-      then #[n.toString] else #[]
-    here ++ collectUnusedBindersExpr d ++ collectUnusedBindersExpr b
-  | .letE n t v b _ =>
-    let here := if isUserNamedBinder n .default && !b.hasLooseBVar 0
-      then #[n.toString] else #[]
-    here ++ collectUnusedBindersExpr t ++ collectUnusedBindersExpr v ++
-      collectUnusedBindersExpr b
-  | .app f a => collectUnusedBindersExpr f ++ collectUnusedBindersExpr a
-  | .mdata _ b => collectUnusedBindersExpr b
-  | .proj _ _ b => collectUnusedBindersExpr b
-  | _ => #[]
+    let fv : FVarId := { name := Name.num `_anneal_typeformer_v nextIdx }
+    let lctx' := lctx.mkLocalDecl fv n d bi
+    isHigherSortTypeTy env lctx' (nextIdx + 1) (b.instantiate1 (.fvar fv))
+  | _ => false
+
+/-- Return `true` when `e` has a type-former type `(x₁ : τ₁) → ... → Sort u`
+with `u ≠ 0` (i.e. `e` denotes a sort or predicate/type family rather than a
+proof or value term). -/
+def isHigherSortType (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (e : Expr) : Bool :=
+  match Kernel.check env lctx e with
+  | .ok ty => isHigherSortTypeTy env lctx nextIdx ty
+  | .error _ => false
+
+/-- Return `true` when `e` has kernel type `Prop` (`Sort 0`). -/
+def isPropSortBody (env : Environment) (lctx : LocalContext)
+    (e : Expr) : Bool :=
+  match Kernel.check env lctx e with
+  | .ok ty => kernelWhnfSafe env lctx ty == .sort .zero
+  | .error _ => false
+
+/-- Collect user-named bindings (in `.lam`, `Prop`-valued `.forallE`, `.letE`)
+whose loose bound variable index `0` never occurs in the body expression.
+Dependent conditionals (`if h : c then t else e`, elaborated as `dite`) and
+dependent pattern matches (`match h : x with ...`, elaborated via `allMatchers`
+with shared trailing `Eq`/`HEq` branch binders) treat `h` as used when
+referenced in at least one branch; synthesized `[inst]` arguments, non-explicit
+higher-sort type parameters (`{α : Type}`), and type-former lambda bodies are
+skipped; and `.forallE` nodes are checked only when their codomain has sort
+`Prop` (universal quantification rather than arrow types `(x : Nat) → Nat`). -/
+partial def collectUnusedBindersExprAux (env : Environment)
+    (allMatchers : NameSet) (lctx : LocalContext) (nextIdx : Nat)
+    (e : Expr) : Array String :=
+  match e with
+  | .mdata _ b => collectUnusedBindersExprAux env allMatchers lctx nextIdx b
+  | _ =>
+    let fn := e.getAppFn
+    match fn.constName? with
+    | some cName =>
+      let args := e.getAppArgs
+      let skipMask := constParamSkipMask env cName fn.constLevels! args.size
+      let argUnused (idx : Nat) : Array String :=
+        if skipMask[idx]?.getD false then #[]
+        else collectUnusedBindersExprAux env allMatchers lctx nextIdx args[idx]!
+      if cName == ``dite && args.size ≥ 5 then
+        let pre := argUnused 0 ++ argUnused 1 ++ argUnused 2
+        let branches := match peelMData args[3]!, peelMData args[4]! with
+          | .lam n1 d1 b1 bi1, .lam n2 d2 b2 bi2 =>
+            if n1 == n2 && bi1 == bi2 then
+              let here :=
+                if isUserNamedBinder n1 bi1 &&
+                    !b1.hasLooseBVar 0 && !b2.hasLooseBVar 0 then
+                  #[n1.toString]
+                else
+                  #[]
+              let fv1 : FVarId :=
+                { name := Name.num `_anneal_unused_v nextIdx }
+              let fv2 : FVarId :=
+                { name := Name.num `_anneal_unused_v (nextIdx + 1) }
+              let lctx1 := lctx.mkLocalDecl fv1 n1 d1 bi1
+              let lctx2 := lctx.mkLocalDecl fv2 n2 d2 bi2
+              here ++
+                collectUnusedBindersExprAux env allMatchers lctx nextIdx d1 ++
+                collectUnusedBindersExprAux env allMatchers lctx1 (nextIdx + 2)
+                  (b1.instantiate1 (.fvar fv1)) ++
+                collectUnusedBindersExprAux env allMatchers lctx nextIdx d2 ++
+                collectUnusedBindersExprAux env allMatchers lctx2 (nextIdx + 2)
+                  (b2.instantiate1 (.fvar fv2))
+            else
+              argUnused 3 ++ argUnused 4
+          | _, _ => argUnused 3 ++ argUnused 4
+        let tail :=
+          (List.range (args.size - 5)).foldl (init := #[]) fun acc k =>
+            acc ++ argUnused (k + 5)
+        pre ++ branches ++ tail
+      else
+        let matchShared? : Option (Array PeeledAltBranch × Nat) := do
+          let alts ← matcherAltArities? env allMatchers cName args.size
+          let mut peeled : Array PeeledAltBranch := #[]
+          for (pos, arity) in alts do
+            if skipMask[pos]?.getD false then failure
+            let (bs, body, fLctx, fIdx) ←
+              peelExactAltLams arity lctx nextIdx args[pos]! #[]
+            peeled := peeled.push {
+              argPos := pos
+              binders := bs
+              finalBody := body
+              finalLctx := fLctx
+              finalNextIdx := fIdx
+            }
+          let minB := peeled.foldl (fun m br => Nat.min m br.binders.size)
+            peeled[0]!.binders.size
+          let isEqDom (d : Expr) : Bool :=
+            let hd := (peelMData d).getAppFn.constName?
+            hd == some ``Eq || hd == some ``HEq
+          let mut shared : Nat := 0
+          for k in [0:minB] do
+            let r := k + 1
+            if shared == k then
+              let b0 := peeled[0]!.binders[peeled[0]!.binders.size - r]!
+              let allMatch := isUserNamedBinder b0.name b0.bi &&
+                peeled.all fun br =>
+                  let bi := br.binders[br.binders.size - r]!
+                  bi.name == b0.name && bi.bi == b0.bi && isEqDom bi.dom
+              if allMatch then
+                shared := r
+          if shared > 0 then some (peeled, shared) else none
+        match matchShared? with
+        | some (peeled, shared) =>
+          let firstAltPos := peeled[0]!.argPos
+          (List.range args.size).foldl (init := #[]) fun acc idx =>
+            match peeled.find? (·.argPos == idx) with
+            | none => acc ++ argUnused idx
+            | some br =>
+              let prefixEnd := br.binders.size - shared
+              let prefOut := (List.range prefixEnd).foldl (init := #[])
+                fun pAcc j =>
+                  let b := br.binders[j]!
+                  let h := if isUserNamedBinder b.name b.bi && !b.usedInBody
+                    then #[b.name.toString] else #[]
+                  pAcc ++ h ++
+                    collectUnusedBindersExprAux env allMatchers b.lctxAtDom
+                      b.nextIdxAtDom b.dom
+              let sufOut := (List.range shared).foldl (init := #[])
+                fun sAcc j =>
+                  let pos := prefixEnd + j
+                  let r := br.binders.size - pos
+                  let b := br.binders[pos]!
+                  let h :=
+                    if idx == firstAltPos &&
+                        !peeled.any (fun br' =>
+                          br'.binders[br'.binders.size - r]!.usedInBody) then
+                      #[b.name.toString]
+                    else
+                      #[]
+                  sAcc ++ h ++
+                    collectUnusedBindersExprAux env allMatchers b.lctxAtDom
+                      b.nextIdxAtDom b.dom
+              acc ++ prefOut ++ sufOut ++
+                collectUnusedBindersExprAux env allMatchers br.finalLctx
+                  br.finalNextIdx br.finalBody
+        | none =>
+          (List.range args.size).foldl (init := #[]) fun acc idx =>
+            acc ++ argUnused idx
+    | none =>
+      match e with
+      | .lam n d b bi =>
+        let fv : FVarId := { name := Name.num `_anneal_unused_v nextIdx }
+        let lctx' := lctx.mkLocalDecl fv n d bi
+        let bInst := b.instantiate1 (.fvar fv)
+        -- Short-circuit before running `kernelWhnfSafe` or `Kernel.check` so
+        -- used and anonymous/instance binders incur zero kernel typechecks.
+        let here :=
+          if isUserNamedBinder n bi && !b.hasLooseBVar 0 then
+            let isImplicitSortParam :=
+              !bi.isExplicit &&
+                match kernelWhnfSafe env lctx d with
+                | .sort lvl => !lvl.isZero
+                | _ => false
+            if !isImplicitSortParam && !isHigherSortType env lctx' (nextIdx + 1) bInst then
+              #[n.toString]
+            else
+              #[]
+          else
+            #[]
+        here ++ collectUnusedBindersExprAux env allMatchers lctx nextIdx d ++
+          collectUnusedBindersExprAux env allMatchers lctx' (nextIdx + 1) bInst
+      | .forallE n d b bi =>
+        let fv : FVarId := { name := Name.num `_anneal_unused_v nextIdx }
+        let lctx' := lctx.mkLocalDecl fv n d bi
+        let bInst := b.instantiate1 (.fvar fv)
+        -- Short-circuit before `isPropSortBody` (`Kernel.check`) unless `n` is
+        -- an unused author-named binder.
+        let here :=
+          if isUserNamedBinder n bi && !b.hasLooseBVar 0 &&
+              isPropSortBody env lctx' bInst then
+            #[n.toString]
+          else
+            #[]
+        here ++ collectUnusedBindersExprAux env allMatchers lctx nextIdx d ++
+          collectUnusedBindersExprAux env allMatchers lctx' (nextIdx + 1) bInst
+      | .letE n t v b nondep =>
+        let here := if isUserNamedBinder n .default && !b.hasLooseBVar 0
+          then #[n.toString] else #[]
+        let fv : FVarId := { name := Name.num `_anneal_unused_v nextIdx }
+        let lctx' := lctx.mkLetDecl fv n t v nondep
+        here ++
+          collectUnusedBindersExprAux env allMatchers lctx nextIdx t ++
+          collectUnusedBindersExprAux env allMatchers lctx nextIdx v ++
+          collectUnusedBindersExprAux env allMatchers lctx' (nextIdx + 1)
+            (b.instantiate1 (.fvar fv))
+      | .app f a =>
+        collectUnusedBindersExprAux env allMatchers lctx nextIdx f ++
+          collectUnusedBindersExprAux env allMatchers lctx nextIdx a
+      | .proj _ _ b =>
+        collectUnusedBindersExprAux env allMatchers lctx nextIdx b
+      | _ => #[]
+
+/-- Collect user-named bindings with unused bound variables in closed `e`. -/
+def collectUnusedBindersExpr (env : Environment) (allMatchers : NameSet)
+    (e : Expr) : Array String :=
+  collectUnusedBindersExprAux env allMatchers {} 0 e
 
 /-- Deduplicate strings preserving first-seen order. -/
 def dedupStrings (xs : Array String) : Array String :=
@@ -7793,27 +8284,27 @@ def mirSpecShape? (env : Environment) (specTy : Expr) :
 
 /-- Run advisory anti-vacuity specification linting over the replayed target
 environment, returning sorted deduplicated [`SpecLintWarning`]s. -/
-def inspectSpecVacuity (env : Environment) (subjectName specName : Name)
-    (specAllConsts : List Name) : IO (Array SpecLintWarning) := do
+def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
+    (authoredSpecDefs : Array Name) (subjectName specName : Name) :
+    IO (Array SpecLintWarning) := do
   let mut warnings : Array SpecLintWarning := #[]
-  let specAllSorted := specAllConsts.toArray.qsort Name.lt
-  -- 1. Syntactic unused user-named bindings across author-written
-  --    TargetRole::Specification definitions.
-  for n in specAllSorted do
+  -- 1. Syntactic unused user-named bindings across AST-authored `def`/`abbrev`
+  --    declarations from `"spec-preflight"` (`userDeclarations`).
+  for n in authoredSpecDefs do
     if let some ci := env.checked.get.find? n then
       if ci matches .defnInfo _ then
-        unless isCompilerGeneratedSpecDef env ci do
-          if let some val := ci.value? true then
-            let unused := dedupStrings (collectUnusedBindersExpr val)
-            unless unused.isEmpty do
-              let listStr := String.intercalate ", " unused.toList
-              let declStr := (privateToUserName n).toString
-              warnings := warnings.push {
-                code := "unused_spec_binding"
-                declaration := declStr
-                message :=
-                  s!"unused argument binding(s) in `{declStr}`: {listStr}"
-              }
+        if let some val := ci.value? true then
+          let unused :=
+            dedupStrings (collectUnusedBindersExpr env allMatchers val)
+          unless unused.isEmpty do
+            let listStr := String.intercalate ", " unused.toList
+            let declStr := (privateToUserName n).toString
+            warnings := warnings.push {
+              code := "unused_spec_binding"
+              declaration := declStr
+              message :=
+                s!"unused argument binding(s) in `{declStr}`: {listStr}"
+            }
   -- 2. Semantic `Specs` / `SpecsV2` checks (skipping mock test shapes).
   let specShape? := match env.checked.get.find? specName with
     | some specInfo => mirSpecShape? env specInfo.type
@@ -7922,6 +8413,108 @@ def inspectSpecVacuity (env : Environment) (subjectName specName : Name)
   let sorted := warnings.qsort (fun a b => a.sortKey < b.sortKey)
   return sorted.foldl (init := #[]) fun acc w =>
     if acc.contains w then acc else acc.push w
+
+/-- Resolve `"specPreflightMods"` and `"specPreflightDecls"` (`def`/`abbrev`
+commands parsed during `"spec-preflight"`) against `specMods`, `specAllConsts`,
+and `Meta.instanceExtension` so `unused_spec_binding` checks exact user-authored
+definitions without elaborator suffix heuristics or `Expr`-spine walking. -/
+def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
+    (arts : NameMap ImportArtifacts) (specMods : NameSet)
+    (expectedIsMod : Std.HashMap Name Bool) (specAllConsts : List Name)
+    (expectedReached : NameSet) (specName : Name) : IO (Array Name) := do
+  -- `cargo-anneal` (`target.rs`) unconditionally passes both
+  -- `specPreflightMods` and `specPreflightDecls` (sending `[]` when
+  -- `spec-preflight` fails so the `specMods` check below fails closed).
+  -- Standalone `.olean`-only `target-audit` harnesses omit both keys; reject
+  -- asymmetric omission or malformed arrays fail-closed.
+  match j.getObjVal? "specPreflightMods", j.getObjVal? "specPreflightDecls" with
+  | .error _, .error _ => return #[]
+  | _, _ => pure ()
+  let preflightMods ← match j.getObjVal? "specPreflightMods" with
+    | .ok val => IO.ofExcept (fromJson? (α := Array String) val)
+    | .error _ => fail "missing specPreflightMods in target-audit request"
+  let preflightModSet : NameSet := .ofList (preflightMods.toList.map (·.toName))
+  for m in specMods do
+    unless preflightModSet.contains m do
+      fail s!"unpreflighted specification module {m}"
+  let preflightDecls ← match j.getObjVal? "specPreflightDecls" with
+    | .ok val => IO.ofExcept (fromJson? (α := Array Json) val)
+    | .error _ => fail "missing specPreflightDecls in target-audit request"
+  let specConstSet : NameSet := .ofList specAllConsts
+  let mut privMap : Std.HashMap (Name × Name) (Array Name) := {}
+  for n in specAllConsts do
+    if isPrivateName n then
+      let modN ← origin originEnv n
+      let key := (modN, privateToUserName n)
+      privMap := privMap.insert key ((privMap.getD key #[]).push n)
+  let mut instNames : NameSet := {}
+  for m in specMods do
+    let (olean, _) ← readImportedModuleParts arts m
+    for (data, _) in olean do
+      for sc in (partExtEntries Meta.instanceExtension.ext data) do
+        match sc with
+        | .global e | .scoped _ e =>
+          if let some gn := e.globalName? then
+            instNames := instNames.insert gn
+  let validSpecDeclKinds : Array String := #[
+    "def", "abbrev", "theorem", "structure", "inductive",
+    "classInductive", "instance"
+  ]
+  let specMod ← origin originEnv specName
+  let mut outSet : NameSet := {}
+  for item in preflightDecls do
+    let modStr ← field (α := String) item "module"
+    let nameStr ← field (α := String) item "name"
+    let rawKind ← field (α := String) item "kind"
+    let isPriv ← field (α := Bool) item "isPrivate"
+    let isOptional ← match item.getObjVal? "isOptional" with
+      | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+      | .error _ => pure false
+    unless validSpecDeclKinds.contains rawKind do
+      fail s!"unknown specification declaration kind {rawKind}"
+    let modN := modStr.toName
+    let some userN := decodeCanonName? nameStr
+      | fail s!"invalid encoded specification declaration name {nameStr}"
+    if isOptional && rawKind != "def" then
+      fail s!"optional specification declaration {userN} must have kind def"
+    if specMods.contains modN then
+      let cands ←
+        if isPriv then
+          let cs := privMap.getD (modN, userN) #[]
+          if cs.isEmpty then
+            if isOptional then pure #[]
+            else
+              fail (s!"missing private specification declaration {userN} " ++
+                s!"in {modN}")
+          else
+            pure cs
+        else do
+          let isPublicHere ←
+            if specConstSet.contains userN then
+              pure ((← origin originEnv userN) == modN)
+            else
+              pure false
+          if isPublicHere then
+            pure #[userN]
+          else if expectedIsMod.getD modN false then
+            let cs := privMap.getD (modN, userN) #[]
+            if cs.isEmpty then
+              if isOptional then pure #[]
+              else fail s!"missing specification declaration {userN} in {modN}"
+            else
+              pure cs
+          else if isOptional then
+            pure #[]
+          else
+            fail s!"missing specification declaration {userN} in {modN}"
+      for c in cands do
+        unless (checkedEnv.checked.get.find? c).isSome do
+          fail s!"unreplayed specification declaration {c}"
+        if (rawKind == "def" || rawKind == "abbrev") &&
+            !instNames.contains c &&
+            (modN == specMod || expectedReached.contains c) then
+          outSet := outSet.insert c
+  return outSet.toArray.qsort Name.lt
 
 /-- Execute Phase 4 (`"target-audit"`) on compiled target artifacts.
 
@@ -8048,6 +8641,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let mut libraryInventories : Std.HashMap Name NameSet := {}
   let mut libraryExports : Std.HashMap Name (Array ConstantInfo) := {}
   let mut specAllConsts : List Name := []
+  let mut specMods : NameSet := {}
   let mut pairedSpecUnsafeRecs : Array (Name × Name) := #[]
   let mut pendingSourceAlternates :
       Array (Option TargetRole × ConstantInfo × ConstantInfo) := #[]
@@ -8104,6 +8698,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     if let .source targetRole := role then
       if targetRole == .proof then
         fail s!"proof module {m.module} must not be imported in target-audit"
+      if targetRole == .specification then
+        specMods := specMods.insert m.module
       let some expected := expectedIsMod.get? m.module
         | fail s!"missing expected isModule for {m.module}"
       validateTargetModuleIsModuleConsistency m.module data.isModule expected
@@ -8634,9 +9230,11 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     nodes.toArray.qsort Name.lt |>.mapM fun n => do
       return Json.mkObj [("name", toJson n),
         ("module", toJson (← originOf n))]
+  let authoredSpecDefs ← resolveAuthoredSpecDefs j checkedEnv env arts specMods
+    expectedIsMod specAllConsts expectedReached specName
   let specWarnings :=
-    (← inspectSpecVacuity checkedEnv subjectName specName specAllConsts).map
-      SpecLintWarning.toJson
+    (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
+      specName).map SpecLintWarning.toJson
   return Json.mkObj [("theorem", toJson theoremName),
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),
