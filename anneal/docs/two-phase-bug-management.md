@@ -172,13 +172,41 @@ Fallback mechanism used **only** when a static MIR-shape predicate in
 3. Flip the bound regression test to positive / `FaultUb` parity, replay
    retained witnesses, and land with `Fixes #<N>`.
 
-## Review & CI enforcement status
+## CI enforcement & local Git-history tools
 
-Capture-layer fail-closed tripwires (`tripwires.rs`, `capture.rs`, and the
-`phase0_tripwires` selftest suite) do not substitute for Gate 1, Gate 2, or
-Gate 5 code review. Automated static CI hygiene checks (`tree`, `phase0-diff`,
-and `phase1-cleanup`) and subsystem guides are staged in a separate follow-up PR
-so each surface can be reviewed independently.
+[`check_phase0_tripwires.py`][tripwire-ci] (backed by modular helpers under
+`anneal/ci/tripwire_checker/` and
+[`test_check_phase0_tripwires.py`][tripwire-ci-tests]) provides three
+structural hygiene modes (`--repo-root`, `--head`, `--json` apply across modes):
+
+- **`--mode tree` (runs automatically in CI):** Wired into `anneal-ci-tests`
+  via [`run_anneal_check.sh`][run-check]. Validates `PHASE0_TRIPWIRE!` rules in
+  [`tripwires.rs`][tripwires-rs] and trusted comment markers across
+  `anneal/trusted/**/*.{rs,lean}`, canonical IDs, public `google/zerocopy`
+  `issue` URLs, valid dates, CI-wired Rust/Python regression tests
+  (`anneal/Cargo.toml`, crate `Cargo.toml`, and
+  `ci/checks.toml`/`run_anneal_check.sh` when present) citing `<bug_id>` refusal
+  without skips or disabling `#[cfg(...)]`, and zero raw struct literals, type
+  aliases, disabled stubs, or unreferenced top-level helpers in
+  [`tripwires.rs`][tripwires-rs]. Supports `--known-bugs` and
+  `--strict-mitigated-link`.
+- **`--mode phase0-diff` (local Git-history check):** Compares `--base` against
+  `--head` (or working tree, with optional `--diff-files` check) to confirm
+  regular-file containment edits stay inside `tripwires.rs`'s mutable registry
+  plus bound `*phase0*`/`*tripwire*` Rust test files (preserving existing
+  active entries and adding new tripwires) unless
+  `--allow-runtime-semantics-fallback` is requested with a new
+  `-- PHASE0_TRIPWIRE(...)` annotation in each edited `MirSemantics` file.
+- **`--mode phase1-cleanup` (local Git-history check):** Compares against
+  `--base`, `--resolved-bug`, `--test-ref`, and/or `--known-bugs` to confirm
+  resolved bug IDs leave zero residual `PHASE0_TRIPWIRE` or `<bug_id>`
+  references in `anneal/trusted/**/*.{rs,lean}` while retaining flipped active
+  tests (allowing permanent CLI exit-code assertions for `trusted_comment`
+  entries).
+
+Static capture containment and structural CI hygiene linting catch common
+accidental omissions and syntactic stubs, and never substitute for Gate 1,
+Gate 2, or Gate 5 code review or `AGENTS.md` Pass 1 / Pass 2 semantic gates.
 
 [rustc-wa]: rustc-workarounds.md
 [agents-md]: ../AGENTS.md
@@ -189,3 +217,6 @@ so each surface can be reviewed independently.
 [phase0-tests]: ../tests/rustc-capture/tests/phase0_tripwires.rs
 [mir-semantics]: ../trusted/lean/Trusted/MirSemantics/Boundary.lean
 [guard-mut]: ../ci/check_guard_mutation.py
+[tripwire-ci]: ../ci/check_phase0_tripwires.py
+[tripwire-ci-tests]: ../ci/test_check_phase0_tripwires.py
+[run-check]: ../ci/run_anneal_check.sh
