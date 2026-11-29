@@ -221,3 +221,60 @@ pub(super) fn run_mutant_probes(
     }
     Ok(results)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verdict::{Expectation::Pass, MirValue as M};
+    fn m(fns: &[(&str, usize)]) -> CapturedModule {
+        CapturedModule {
+            capture_dir: Default::default(),
+            capture_json: Default::default(),
+            captured_lean: Default::default(),
+            olean_dir: Default::default(),
+            body_ids_by_fn: fns.iter().map(|&(k, v)| (k.into(), v)).collect(),
+            kernel_whnf_eligible_by_fn: Default::default(),
+            kernel_whnf_ub_sysroot_by_fn: Default::default(),
+            move_reinit_fns: Default::default(),
+        }
+    }
+    #[test]
+    fn mutant_probes_format_and_build_sources() {
+        let cases: Vec<_> = [
+            ("ub_unchecked_add_u32_ovf", "a", 11, vec![M::Bool { value: true }, M::Unit]),
+            ("ub_unchecked_sub_i32_ovf", "s", 12, vec![M::Unit]),
+            ("ub_unchecked_mul_i8_ovf", "m", 13, vec![M::Bool { value: true }]),
+            ("arith_u32_shl_over_width", "l", 14, vec![M::Bool { value: true }]),
+            ("cast_char_bool_int_branch_false", "c", 15, vec![M::Unit]),
+        ]
+        .into_iter()
+        .map(|(id, f, fuel, args)| LitmusCase {
+            id: id.into(),
+            source_rel: Default::default(),
+            source_abs: Default::default(),
+            function: f.into(),
+            category: String::new(),
+            expected: Pass,
+            miri_ub_contains: None,
+            expected_miri: None,
+            args,
+            expected_return: None,
+            fuel,
+        })
+        .collect();
+        let by_id: BTreeMap<_, _> = cases.iter().map(|c| (c.id.as_str(), c)).collect();
+        let (ub, ar, cf) = (m(&[("a", 3), ("s", 4), ("m", 5)]), m(&[("l", 6)]), m(&[("c", 7)]));
+        let fma = |x, id| format_manifest_args(&by_id, x, id);
+        assert!(fma(&ub, "nope").unwrap_err().contains("missing manifest case"));
+        assert!(fma(&ar, &cases[0].id).unwrap_err().contains("missing defId for function"));
+        assert_eq!(fma(&ub, &cases[0].id).unwrap(), (3, 11, ".bool true, .unit".into()));
+        let (u, a, c) = build_mutant_probe_sources(&ar, &cf, &ub, &by_id).unwrap();
+        let has = |s: &str, p: &str| p.split('|').for_each(|x| assert!(s.contains(x)));
+        has(&u, "MUTANT:mutant_unchecked_add_wraps:|(mapBody 3 |) 11 [.bool true, .unit])");
+        has(&u, "MUTANT:mutant_unchecked_sub_wraps:|(mapBody 4 |) 12 [.unit])");
+        has(&u, "MUTANT:mutant_unchecked_mul_wraps:|(mapBody 5 |) 13 [.bool true])");
+        has(&u, "MUTANT:ref_move_deinit:|MUTANT:probe_move_deinit_ignored:");
+        has(&a, "MUTANT:mutant_shl_swapped_to_shr:|(mapBody 6 |) 14 [.bool true])");
+        has(&c, "MUTANT:mutant_int_to_int_drops_sign_extend:|(mapBody 7 |) 15 [.unit])");
+    }
+}
