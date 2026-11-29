@@ -134,3 +134,37 @@ pub fn format_stage(stage: &FailureStage) -> String {
         FailureStage::Audit => "audit".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polarity_kind_full_name_and_format_stage() {
+        let stage = FailureStage::Capture;
+        let fail = PrimaryExpectation::Fail { stage: stage.clone(), substring: "x".into() };
+        let kb = PrimaryExpectation::KnownBug { issue: 42, stage, substring: "err".into() };
+        assert_eq!(PrimaryExpectation::Pass.polarity_kind(), PolarityKind::Pass);
+        assert_eq!(fail.polarity_kind(), PolarityKind::Fail);
+        assert_eq!(kb.polarity_kind(), PolarityKind::KnownBug);
+
+        let case = FixtureCase {
+            suite: "mir_wp".into(),
+            name: "checked_add".into(),
+            file_path: PathBuf::from("cases/checked_add.rs"),
+            primary_line_idx: 1,
+            expectation: PrimaryExpectation::Pass,
+            kills_guard: None,
+            mir_contains: Vec::new(),
+            mir_not_contains: Vec::new(),
+            source: String::new(),
+        };
+        assert_eq!(case.full_name(), "mir_wp::checked_add");
+
+        assert_eq!(format_stage(&FailureStage::Capture), "capture");
+        assert_eq!(format_stage(&FailureStage::Preflight), "preflight");
+        assert_eq!(format_stage(&FailureStage::Spec), "spec");
+        assert_eq!(format_stage(&FailureStage::Proof { scope: "foo".into() }), "proof, foo");
+        assert_eq!(format_stage(&FailureStage::Audit), "audit");
+    }
+}
