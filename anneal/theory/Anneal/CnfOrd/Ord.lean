@@ -12,9 +12,12 @@ public import Init.Core
 public import Init.NotationExtra
 public import Init.Data.Nat.Basic
 public import Init.Data.List.Basic
+public import Anneal.InitLemmas
 
 public section
 namespace Anneal.CnfOrd
+
+open Anneal.InitLemmas
 
 /-!
 # Constructive `< ω^ω` Cantor Normal Form Ordinals (`Anneal.CnfOrd.Ord`)
@@ -49,136 +52,68 @@ private theorem boolFalseNeTrue (h : false = true) : False :=
 private theorem boolTrueNeFalse (h : true = false) : False :=
   Bool.noConfusion h
 
-private theorem bandLeft {a b : Bool} (h : (a && b) = true) : a = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrue h)
-  | true => rfl
+private theorem bandLeft {a b : Bool} (h : (a && b) = true) : a = true :=
+  bool_and_left h
 
-private theorem bandRight {a b : Bool} (h : (a && b) = true) : b = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrue h)
-  | true => exact h
+private theorem bandRight {a b : Bool} (h : (a && b) = true) : b = true :=
+  bool_and_right h
 
 private theorem bandIntro {a b : Bool} (ha : a = true) (hb : b = true) :
-    (a && b) = true := by
-  rw [ha, hb]
-  rfl
+    (a && b) = true :=
+  (bool_and_iff a b).mpr ⟨ha, hb⟩
 
-private theorem natBeq_refl (a : Nat) : Nat.beq a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBeq_refl (a : Nat) : Nat.beq a a = true :=
+  nat_beq_refl a
 
-private theorem natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b := by
-  revert b
-  induction a with
-  | zero =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ _ => exact False.elim (boolFalseNeTrue h)
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h)
-    | succ b' => exact congrArg Nat.succ (ih b' h)
+private theorem natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b :=
+  nat_eq_of_beq h
 
-private theorem natBle_refl (a : Nat) : Nat.ble a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBle_refl (a : Nat) : Nat.ble a a = true :=
+  Nat.ble_eq_true_of_le (Nat.le_refl a)
 
-private theorem natBle_zero_left (a : Nat) : Nat.ble 0 a = true := by
-  cases a <;> rfl
+private theorem natBle_zero_left (a : Nat) : Nat.ble 0 a = true :=
+  Nat.ble_eq_true_of_le (Nat.zero_le a)
 
 private theorem natBle_zero_right (a : Nat) (h : Nat.ble a 0 = true) :
-    a = 0 := by
-  cases a with
-  | zero => rfl
-  | succ _ => exact False.elim (boolFalseNeTrue h)
+    a = 0 :=
+  Nat.le_antisymm (Nat.le_of_ble_eq_true h) (Nat.zero_le a)
 
 private theorem natBle_succ_right (a b : Nat) (h : Nat.ble a b = true) :
-    Nat.ble a (b + 1) = true := by
-  revert b h
-  induction a with
-  | zero => intro _ _; rfl
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h)
-    | succ b' => exact ih b' h
+    Nat.ble a (b + 1) = true :=
+  Nat.ble_eq_true_of_le (Nat.le_succ_of_le (Nat.le_of_ble_eq_true h))
 
 private theorem natBle_trans (a b c : Nat)
     (h1 : Nat.ble a b = true) (h2 : Nat.ble b c = true) :
-    Nat.ble a c = true := by
-  revert b c
-  induction a with
-  | zero => intro _ c _ _; exact natBle_zero_left c
-  | succ _ ih =>
-    intro b c h1 h2
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h1)
-    | succ b' =>
-      cases c with
-      | zero => exact False.elim (boolFalseNeTrue h2)
-      | succ c' => exact ih b' c' h1 h2
+    Nat.ble a c = true :=
+  Nat.ble_eq_true_of_le
+    (Nat.le_trans (Nat.le_of_ble_eq_true h1) (Nat.le_of_ble_eq_true h2))
 
 private theorem natBle_antisym (a b : Nat)
     (h1 : Nat.ble a b = true) (h2 : Nat.ble b a = true) :
-    a = b := by
-  revert b
-  induction a with
-  | zero => intro b _ h2; exact (natBle_zero_right b h2).symm
-  | succ _ ih =>
-    intro b h1 h2
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h1)
-    | succ b' => exact congrArg Nat.succ (ih b' h1 h2)
+    a = b :=
+  Nat.le_antisymm (Nat.le_of_ble_eq_true h1) (Nat.le_of_ble_eq_true h2)
 
-private theorem natAdd_zero_left (a : Nat) : 0 + a = a := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_zero_left (a : Nat) : 0 + a = a :=
+  Nat.zero_add a
 
-private theorem natAdd_succ_left (a b : Nat) : (a + 1) + b = (a + b) + 1 := by
-  induction b with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_succ_left (a b : Nat) : (a + 1) + b = (a + b) + 1 :=
+  Nat.succ_add a b
 
-private theorem natAdd_comm (a b : Nat) : a + b = b + a := by
-  induction a with
-  | zero => exact natAdd_zero_left b
-  | succ a' ih => exact Eq.trans (natAdd_succ_left a' b) (congrArg Nat.succ ih)
+private theorem natAdd_comm (a b : Nat) : a + b = b + a :=
+  Nat.add_comm a b
 
-private theorem natAdd_assoc (a b c : Nat) : (a + b) + c = a + (b + c) := by
-  induction c with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_assoc (a b c : Nat) : (a + b) + c = a + (b + c) :=
+  Nat.add_assoc a b c
 
-private theorem natBle_add_right (a b : Nat) : Nat.ble a (a + b) = true := by
-  induction b with
-  | zero => exact natBle_refl a
-  | succ _ ih => exact natBle_succ_right a _ ih
+private theorem natBle_add_right (a b : Nat) : Nat.ble a (a + b) = true :=
+  Nat.ble_eq_true_of_le (Nat.le_add_right a b)
 
 private theorem natBle_of_lt_false (a b : Nat) (h : Nat.blt a b = false) :
-    Nat.ble b a = true := by
-  revert b
-  induction a with
-  | zero =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ _ => exact False.elim (boolTrueNeFalse h)
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ b' => exact ih b' h
+    Nat.ble b a = true :=
+  Nat.ble_eq_true_of_le ((nat_blt_false_iff a b).mp h)
 
-private theorem natBlt_irrefl (a : Nat) : Nat.blt a a = false := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBlt_irrefl (a : Nat) : Nat.blt a a = false :=
+  (nat_blt_false_iff a a).mpr (Nat.le_refl a)
 
 @[expose] def listFoldAux {α β : Type} (nil : β) (cons : α → List α → β → β)
     (xs : List α) : List α × β :=

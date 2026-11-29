@@ -18,6 +18,7 @@ public import Trusted
 public import Trusted.MirAst
 public import Trusted.MirModel
 public import Trusted.MirSemantics
+public import Anneal.InitLemmas
 public import Anneal.Framework.StepWp
 public import Anneal.MirWp
 public import Anneal.ByteSubLens.Lens
@@ -68,21 +69,15 @@ private theorem boolFalseNeTrue (h : false = true) : False :=
 private theorem boolTrueNeFalse (h : true = false) : False :=
   Bool.noConfusion h
 
-private theorem bandLeft {a b : Bool} (h : (a && b) = true) : a = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrue h)
-  | true => rfl
+private theorem bandLeft {a b : Bool} (h : (a && b) = true) : a = true :=
+  Anneal.InitLemmas.bool_and_left h
 
-private theorem bandRight {a b : Bool} (h : (a && b) = true) : b = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrue h)
-  | true => exact h
+private theorem bandRight {a b : Bool} (h : (a && b) = true) : b = true :=
+  Anneal.InitLemmas.bool_and_right h
 
 private theorem borFalseElim {a b : Bool} (h : (a || b) = false) :
-    a = false ∧ b = false := by
-  cases a with
-  | true => exact False.elim (boolTrueNeFalse h)
-  | false => exact ⟨rfl, h⟩
+    a = false ∧ b = false :=
+  Anneal.InitLemmas.bool_or_eq_false h
 
 private theorem ite_bool_true {α : Type} {b : Bool} {t e : α}
     (hb : b = true) : (if b then t else e) = t := by
@@ -104,24 +99,11 @@ private theorem if_prop_false {b : Bool} (h : b = false) (x y : Prop) :
   cases h
   rfl
 
-private theorem natBeq_refl (a : Nat) : Nat.beq a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBeq_refl (a : Nat) : Nat.beq a a = true :=
+  Anneal.InitLemmas.nat_beq_refl a
 
-private theorem natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b := by
-  revert b
-  induction a with
-  | zero =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ _ => exact False.elim (boolFalseNeTrue h)
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h)
-    | succ b' => exact congrArg Nat.succ (ih b' h)
+private theorem natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b :=
+  Nat.eq_of_beq_eq_true h
 
 private theorem natBeq_zero_false_of_blt_zero (n : Nat)
     (h : Nat.blt 0 n = true) : Nat.beq n 0 = false := by
@@ -129,58 +111,32 @@ private theorem natBeq_zero_false_of_blt_zero (n : Nat)
   | zero => exact False.elim (boolFalseNeTrue h)
   | succ _ => rfl
 
-private theorem natBle_refl (a : Nat) : Nat.ble a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBle_refl (a : Nat) : Nat.ble a a = true :=
+  Nat.ble_eq_true_of_le (Nat.le_refl a)
 
-private theorem natBle_zero_left (a : Nat) : Nat.ble 0 a = true := by
-  cases a <;> rfl
+private theorem natBle_zero_left (a : Nat) : Nat.ble 0 a = true :=
+  Nat.ble_eq_true_of_le (Nat.zero_le a)
 
 private theorem natBle_succ_right (a b : Nat) (h : Nat.ble a b = true) :
-    Nat.ble a (b + 1) = true := by
-  revert b h
-  induction a with
-  | zero => intro _ _; rfl
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h)
-    | succ b' => exact ih b' h
+    Nat.ble a (b + 1) = true :=
+  Nat.ble_eq_true_of_le (Nat.le_succ_of_le (Nat.le_of_ble_eq_true h))
 
 private theorem natBle_trans (a b c : Nat) (h1 : Nat.ble a b = true)
-    (h2 : Nat.ble b c = true) : Nat.ble a c = true := by
-  revert b c
-  induction a with
-  | zero => intro _ c _ _; exact natBle_zero_left c
-  | succ _ ih =>
-    intro b c h1 h2
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrue h1)
-    | succ b' =>
-      cases c with
-      | zero => exact False.elim (boolFalseNeTrue h2)
-      | succ c' => exact ih b' c' h1 h2
+    (h2 : Nat.ble b c = true) : Nat.ble a c = true :=
+  Nat.ble_eq_true_of_le
+    (Nat.le_trans (Nat.le_of_ble_eq_true h1) (Nat.le_of_ble_eq_true h2))
 
-private theorem natAdd_zero_left (a : Nat) : 0 + a = a := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_zero_left (a : Nat) : 0 + a = a :=
+  Nat.zero_add a
 
-private theorem natAdd_succ_left (a b : Nat) : (a + 1) + b = (a + b) + 1 := by
-  induction b with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_succ_left (a b : Nat) : (a + 1) + b = (a + b) + 1 :=
+  Nat.succ_add a b
 
-private theorem natAdd_assoc (a b c : Nat) : (a + b) + c = a + (b + c) := by
-  induction c with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_assoc (a b c : Nat) : (a + b) + c = a + (b + c) :=
+  Nat.add_assoc a b c
 
-private theorem natBle_add_right (a b : Nat) : Nat.ble a (a + b) = true := by
-  induction b with
-  | zero => exact natBle_refl a
-  | succ _ ih => exact natBle_succ_right a _ ih
+private theorem natBle_add_right (a b : Nat) : Nat.ble a (a + b) = true :=
+  Nat.ble_eq_true_of_le (Nat.le_add_right a b)
 
 private theorem natSub_add_cancel_of_ble (a b : Nat)
     (h : Nat.ble a b = true) : a + (b - a) = b := by
@@ -244,18 +200,11 @@ private theorem listDrop_add {α : Type} (a b : Nat) (xs : List α) :
       change tl.drop (a' + b) = (tl.drop a').drop b
       exact ih tl
 
-private theorem listTake_append_drop {α : Type} (n : Nat) (xs : List α) :
-    xs.take n ++ xs.drop n = xs := by
-  revert xs
-  induction n with
-  | zero => intro _; rfl
-  | succ n' ih =>
-    intro xs
-    cases xs with
-    | nil => rfl
-    | cons hd tl =>
-      change hd :: (tl.take n' ++ tl.drop n') = hd :: tl
-      exact congrArg (List.cons hd) (ih tl)
+private theorem listTake_append_drop {α : Type} :
+    ∀ (n : Nat) (xs : List α), xs.take n ++ xs.drop n = xs
+  | 0, _ => rfl
+  | _ + 1, [] => rfl
+  | n + 1, hd :: tl => congrArg (List.cons hd) (listTake_append_drop n tl)
 
 private theorem listDrop_take_length_of_ble {α : Type} (off sz : Nat)
     (xs : List α) (h : Nat.ble (off + sz) xs.length = true) :

@@ -57,34 +57,14 @@ layer coupling `ByteSubLens` directly to `Trusted.MirSemantics.evalStep` and
 
 /-! ## 1. Callee Entry State & `evalStep` / `Anneal.MirWp` Adequacy -/
 
-private theorem ms_boolFalseNeTrue (h : false = true) : False :=
-  Bool.noConfusion h
+private theorem ms_bandLeft {a b : Bool} (h : (a && b) = true) : a = true :=
+  Anneal.InitLemmas.bool_and_left h
 
-private theorem ms_bandLeft {a b : Bool} (h : (a && b) = true) : a = true := by
-  cases a with
-  | false => exact False.elim (ms_boolFalseNeTrue h)
-  | true => rfl
+private theorem ms_bandRight {a b : Bool} (h : (a && b) = true) : b = true :=
+  Anneal.InitLemmas.bool_and_right h
 
-private theorem ms_bandRight {a b : Bool} (h : (a && b) = true) :
-    b = true := by
-  cases a with
-  | false => exact False.elim (ms_boolFalseNeTrue h)
-  | true => exact h
-
-private theorem ms_natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) :
-    a = b := by
-  revert b
-  induction a with
-  | zero =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ _ => exact False.elim (ms_boolFalseNeTrue h)
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (ms_boolFalseNeTrue h)
-    | succ b' => exact congrArg Nat.succ (ih b' h)
+private theorem ms_natEq_of_beq (a b : Nat) (h : Nat.beq a b = true) : a = b :=
+  Nat.eq_of_beq_eq_true h
 
 /-- Constructs the single-frame callee entry `State` (`0` `noncomputable`) with
 `_0 := liveUninitSlotComp retTy`, `_1 := LocalSlot.indirect ⟨subL.allocId,
