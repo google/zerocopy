@@ -180,160 +180,175 @@ structure AllocAlpha where
   rightInv := fun id => by
     rw [b₁.rightInv, b₂.rightInv]
 
-/-- Optional `AllocId` relation induced by `bij : AllocAlpha`. -/
-@[expose] def OptAllocIdRel (bij : AllocAlpha) :
+/-- Structural check whether `id` names an allocation in `allocs`
+(`0` `._unsafe_rec`). -/
+@[expose] noncomputable def hasAllocId
+    (allocs : List Allocation) (id : AllocId) : Bool :=
+  @List.rec Allocation (fun _ => Bool) false
+    (fun a _ ih => if Nat.beq a.allocId id then true else ih) allocs
+
+/-- Scoped provenance `AllocId` relation under `(m₁, m₂, bij)`: IDs naming
+allocations in `m₁` map via `bij.fwd` to allocations in `m₂`; external/dangling
+provenance IDs outside `m₁` and `m₂` are strictly fixed (`id₁ = id₂`). -/
+@[expose] def ScopedAllocIdRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha)
+    (id₁ id₂ : AllocId) : Prop :=
+  (hasAllocId m₁.allocations id₁ = true ∧
+    hasAllocId m₂.allocations id₂ = true ∧ bij.fwd id₁ = id₂) ∨
+  (hasAllocId m₁.allocations id₁ = false ∧
+    hasAllocId m₂.allocations id₂ = false ∧ id₁ = id₂)
+
+theorem scopedAllocIdRel_refl (m : CallerMemory) (id : AllocId) :
+    ScopedAllocIdRel m m AllocAlpha.refl id id := by
+  cases h : hasAllocId m.allocations id with
+  | true => exact Or.inl ⟨h, h, rfl⟩
+  | false => exact Or.inr ⟨h, h, rfl⟩
+
+theorem scopedAllocIdRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
+    {id₁ id₂ : AllocId} (h : ScopedAllocIdRel m₁ m₂ bij id₁ id₂) :
+    ScopedAllocIdRel m₂ m₁ bij.symm id₂ id₁ := by
+  cases h with
+  | inl hIn =>
+    refine Or.inl ⟨hIn.2.1, hIn.1, ?_⟩
+    dsimp only [AllocAlpha.symm]; rw [← hIn.2.2, bij.leftInv]
+  | inr hOut => exact Or.inr ⟨hOut.2.1, hOut.1, hOut.2.2.symm⟩
+
+theorem scopedAllocIdRel_trans {m₁ m₂ m₃ : CallerMemory}
+    {b₁ b₂ : AllocAlpha} {id₁ id₂ id₃ : AllocId}
+    (h₁ : ScopedAllocIdRel m₁ m₂ b₁ id₁ id₂)
+    (h₂ : ScopedAllocIdRel m₂ m₃ b₂ id₂ id₃) :
+    ScopedAllocIdRel m₁ m₃ (b₁.trans b₂) id₁ id₃ := by
+  cases h₁ with
+  | inl h1 =>
+    cases h₂ with
+    | inl h2 =>
+      refine Or.inl ⟨h1.1, h2.2.1, ?_⟩
+      dsimp only [AllocAlpha.trans]; rw [h1.2.2, h2.2.2]
+    | inr h2 => rw [h1.2.1] at h2; cases h2.1
+  | inr h1 =>
+    cases h₂ with
+    | inl h2 => rw [h1.2.1] at h2; cases h2.1
+    | inr h2 => exact Or.inr ⟨h1.1, h2.2.1, h1.2.2.trans h2.2.2⟩
+
+/-- Scoped optional `AllocId` relation induced by `(m₁, m₂, bij)`. -/
+@[expose] def OptAllocIdRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
     Option AllocId → Option AllocId → Prop
   | none, none => True
-  | some id₁, some id₂ => bij.fwd id₁ = id₂
+  | some id₁, some id₂ => ScopedAllocIdRel m₁ m₂ bij id₁ id₂
   | none, some _ => False
   | some _, none => False
 
-theorem optAllocIdRel_refl (o : Option AllocId) :
-    OptAllocIdRel AllocAlpha.refl o o := by
-  cases o with
-  | none => exact True.intro
-  | some _ => rfl
+theorem optAllocIdRel_refl (m : CallerMemory) :
+    ∀ o : Option AllocId, OptAllocIdRel m m AllocAlpha.refl o o
+  | none => True.intro
+  | some id => scopedAllocIdRel_refl m id
 
-theorem optAllocIdRel_symm {bij : AllocAlpha} {o₁ o₂ : Option AllocId}
-    (h : OptAllocIdRel bij o₁ o₂) : OptAllocIdRel bij.symm o₂ o₁ := by
-  cases o₁ with
-  | none =>
-    cases o₂ with
-    | none => exact True.intro
-    | some _ => exact False.elim h
-  | some id₁ =>
-    cases o₂ with
-    | none => exact False.elim h
-    | some id₂ =>
-      dsimp only [OptAllocIdRel, AllocAlpha.symm]
-      dsimp only [OptAllocIdRel] at h
-      rw [← h, bij.leftInv]
+theorem optAllocIdRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha} :
+    ∀ {o₁ o₂ : Option AllocId},
+      OptAllocIdRel m₁ m₂ bij o₁ o₂ → OptAllocIdRel m₂ m₁ bij.symm o₂ o₁
+  | none, none, _ => True.intro
+  | some _, some _, h => scopedAllocIdRel_symm h
+  | none, some _, h => False.elim h
+  | some _, none, h => False.elim h
 
-theorem optAllocIdRel_trans {b₁ b₂ : AllocAlpha}
-    {o₁ o₂ o₃ : Option AllocId}
-    (h₁ : OptAllocIdRel b₁ o₁ o₂) (h₂ : OptAllocIdRel b₂ o₂ o₃) :
-    OptAllocIdRel (b₁.trans b₂) o₁ o₃ := by
-  cases o₁ with
-  | none =>
-    cases o₂ with
-    | none =>
-      cases o₃ with
-      | none => exact True.intro
-      | some _ => exact False.elim h₂
-    | some _ => exact False.elim h₁
-  | some id₁ =>
-    cases o₂ with
-    | none => exact False.elim h₁
-    | some id₂ =>
-      cases o₃ with
-      | none => exact False.elim h₂
-      | some id₃ =>
-        dsimp only [OptAllocIdRel, AllocAlpha.trans]
-        dsimp only [OptAllocIdRel] at h₁ h₂
-        rw [h₁, h₂]
+theorem optAllocIdRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha} :
+    ∀ {o₁ o₂ o₃ : Option AllocId},
+      OptAllocIdRel m₁ m₂ b₁ o₁ o₂ → OptAllocIdRel m₂ m₃ b₂ o₂ o₃ →
+      OptAllocIdRel m₁ m₃ (b₁.trans b₂) o₁ o₃
+  | none, none, none, _, _ => True.intro
+  | some _, some _, some _, h₁, h₂ => scopedAllocIdRel_trans h₁ h₂
+  | none, none, some _, _, h₂ => False.elim h₂
+  | none, some _, _, h₁, _ => False.elim h₁
+  | some _, none, _, h₁, _ => False.elim h₁
+  | some _, some _, none, _, h₂ => False.elim h₂
 
-/-- Alpha-equivalence of individual abstract bytes in caller memory. -/
-@[expose] def AllocByteAlphaRel (bij : AllocAlpha) :
+/-- Scoped alpha-equivalence of abstract bytes in caller memory. -/
+@[expose] def AllocByteAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
     AllocByte → AllocByte → Prop
   | .uninit, .uninit => True
-  | .init b₁ p₁, .init b₂ p₂ => b₁ = b₂ ∧ OptAllocIdRel bij p₁ p₂
+  | .init b₁ p₁, .init b₂ p₂ => b₁ = b₂ ∧ OptAllocIdRel m₁ m₂ bij p₁ p₂
   | .uninit, .init _ _ => False
   | .init _ _, .uninit => False
 
-theorem allocByteAlphaRel_refl (b : AllocByte) :
-    AllocByteAlphaRel AllocAlpha.refl b b := by
-  cases b with
-  | uninit => exact True.intro
-  | init _ p => exact ⟨rfl, optAllocIdRel_refl p⟩
+theorem allocByteAlphaRel_refl (m : CallerMemory) :
+    ∀ b : AllocByte, AllocByteAlphaRel m m AllocAlpha.refl b b
+  | .uninit => True.intro
+  | .init _ p => ⟨rfl, optAllocIdRel_refl m p⟩
 
-theorem allocByteAlphaRel_symm {bij : AllocAlpha} {b₁ b₂ : AllocByte}
-    (h : AllocByteAlphaRel bij b₁ b₂) : AllocByteAlphaRel bij.symm b₂ b₁ := by
-  cases b₁ with
-  | uninit =>
-    cases b₂ with
-    | uninit => exact True.intro
-    | init _ _ => exact False.elim h
-  | init x₁ p₁ =>
-    cases b₂ with
-    | uninit => exact False.elim h
-    | init x₂ p₂ => exact ⟨h.1.symm, optAllocIdRel_symm h.2⟩
+theorem allocByteAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha} :
+    ∀ {b₁ b₂ : AllocByte},
+      AllocByteAlphaRel m₁ m₂ bij b₁ b₂ →
+      AllocByteAlphaRel m₂ m₁ bij.symm b₂ b₁
+  | .uninit, .uninit, _ => True.intro
+  | .init _ _, .init _ _, h => ⟨h.1.symm, optAllocIdRel_symm h.2⟩
+  | .uninit, .init _ _, h => False.elim h
+  | .init _ _, .uninit, h => False.elim h
 
-theorem allocByteAlphaRel_trans {b₁ b₂ : AllocAlpha}
-    {x y z : AllocByte}
-    (h₁ : AllocByteAlphaRel b₁ x y) (h₂ : AllocByteAlphaRel b₂ y z) :
-    AllocByteAlphaRel (b₁.trans b₂) x z := by
-  cases x with
-  | uninit =>
-    cases y with
-    | uninit =>
-      cases z with
-      | uninit => exact True.intro
-      | init _ _ => exact False.elim h₂
-    | init _ _ => exact False.elim h₁
-  | init vx px =>
-    cases y with
-    | uninit => exact False.elim h₁
-    | init vy py =>
-      cases z with
-      | uninit => exact False.elim h₂
-      | init vz pz =>
-        exact ⟨h₁.1.trans h₂.1, optAllocIdRel_trans h₁.2 h₂.2⟩
+theorem allocByteAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha} :
+    ∀ {x y z : AllocByte},
+      AllocByteAlphaRel m₁ m₂ b₁ x y → AllocByteAlphaRel m₂ m₃ b₂ y z →
+      AllocByteAlphaRel m₁ m₃ (b₁.trans b₂) x z
+  | .uninit, .uninit, .uninit, _, _ => True.intro
+  | .init _ _, .init _ _, .init _ _, h₁, h₂ =>
+      ⟨h₁.1.trans h₂.1, optAllocIdRel_trans h₁.2 h₂.2⟩
+  | .uninit, .uninit, .init _ _, _, h₂ => False.elim h₂
+  | .uninit, .init _ _, _, h₁, _ => False.elim h₁
+  | .init _ _, .uninit, _, h₁, _ => False.elim h₁
+  | .init _ _, .init _ _, .uninit, _, h₂ => False.elim h₂
 
-/-- Alpha-equivalence of two `Allocation` records under `bij`. -/
-@[expose] def AllocationAlphaRel (bij : AllocAlpha)
+/-- Alpha-equivalence of two `Allocation` records under `(m₁, m₂, bij)`. -/
+@[expose] def AllocationAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha)
     (a₁ a₂ : Allocation) : Prop :=
-  bij.fwd a₁.allocId = a₂.allocId ∧
-  a₁.alignLog2 = a₂.alignLog2 ∧
-  a₁.mutability = a₂.mutability ∧
-  a₁.live = a₂.live ∧
-  ListRel (AllocByteAlphaRel bij) a₁.bytes a₂.bytes
+  bij.fwd a₁.allocId = a₂.allocId ∧ a₁.alignLog2 = a₂.alignLog2 ∧
+  a₁.mutability = a₂.mutability ∧ a₁.live = a₂.live ∧
+  ListRel (AllocByteAlphaRel m₁ m₂ bij) a₁.bytes a₂.bytes
 
-theorem allocationAlphaRel_refl (a : Allocation) :
-    AllocationAlphaRel AllocAlpha.refl a a :=
-  ⟨rfl, rfl, rfl, rfl, listRel_refl allocByteAlphaRel_refl a.bytes⟩
+theorem allocationAlphaRel_refl (m : CallerMemory) (a : Allocation) :
+    AllocationAlphaRel m m AllocAlpha.refl a a :=
+  ⟨rfl, rfl, rfl, rfl, listRel_refl (allocByteAlphaRel_refl m) a.bytes⟩
 
-theorem allocationAlphaRel_symm {bij : AllocAlpha} {a₁ a₂ : Allocation}
-    (ha : AllocationAlphaRel bij a₁ a₂) :
-    AllocationAlphaRel bij.symm a₂ a₁ := by
+theorem allocationAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
+    {a₁ a₂ : Allocation} (ha : AllocationAlphaRel m₁ m₂ bij a₁ a₂) :
+    AllocationAlphaRel m₂ m₁ bij.symm a₂ a₁ := by
   refine ⟨?_, ha.2.1.symm, ha.2.2.1.symm, ha.2.2.2.1.symm,
-    listRel_symm (R := AllocByteAlphaRel bij) (S := AllocByteAlphaRel bij.symm)
+    listRel_symm (R := AllocByteAlphaRel m₁ m₂ bij)
+      (S := AllocByteAlphaRel m₂ m₁ bij.symm)
       (fun _ _ hb => allocByteAlphaRel_symm hb) ha.2.2.2.2⟩
-  dsimp only [AllocAlpha.symm]
-  rw [← ha.1, bij.leftInv]
+  dsimp only [AllocAlpha.symm]; rw [← ha.1, bij.leftInv]
 
-theorem allocationAlphaRel_trans {b₁ b₂ : AllocAlpha} {a₁ a₂ a₃ : Allocation}
-    (ha₁ : AllocationAlphaRel b₁ a₁ a₂) (ha₂ : AllocationAlphaRel b₂ a₂ a₃) :
-    AllocationAlphaRel (b₁.trans b₂) a₁ a₃ := by
+theorem allocationAlphaRel_trans {m₁ m₂ m₃ : CallerMemory}
+    {b₁ b₂ : AllocAlpha} {a₁ a₂ a₃ : Allocation}
+    (ha₁ : AllocationAlphaRel m₁ m₂ b₁ a₁ a₂)
+    (ha₂ : AllocationAlphaRel m₂ m₃ b₂ a₂ a₃) :
+    AllocationAlphaRel m₁ m₃ (b₁.trans b₂) a₁ a₃ := by
   refine ⟨?_, ha₁.2.1.trans ha₂.2.1, ha₁.2.2.1.trans ha₂.2.2.1,
     ha₁.2.2.2.1.trans ha₂.2.2.2.1,
-    listRel_trans (R := AllocByteAlphaRel b₁) (S := AllocByteAlphaRel b₂)
-      (T := AllocByteAlphaRel (b₁.trans b₂))
+    listRel_trans (R := AllocByteAlphaRel m₁ m₂ b₁)
+      (S := AllocByteAlphaRel m₂ m₃ b₂)
+      (T := AllocByteAlphaRel m₁ m₃ (b₁.trans b₂))
       (fun _ _ _ hb₁ hb₂ => allocByteAlphaRel_trans hb₁ hb₂)
       ha₁.2.2.2.2 ha₂.2.2.2.2⟩
-  dsimp only [AllocAlpha.trans]
-  rw [ha₁.1, ha₂.1]
+  dsimp only [AllocAlpha.trans]; rw [ha₁.1, ha₂.1]
 
-/-- Alpha-equivalence of `CallerMemory` snapshots under `bij`. -/
+/-- Alpha-equivalence of `CallerMemory` snapshots under `bij`, anchoring
+provenance renaming strictly to allocations in `(m₁, m₂)`. -/
 @[expose] def CallerMemAlphaRel (bij : AllocAlpha)
     (m₁ m₂ : CallerMemory) : Prop :=
-  ListRel (AllocationAlphaRel bij) m₁.allocations m₂.allocations
+  ListRel (AllocationAlphaRel m₁ m₂ bij) m₁.allocations m₂.allocations
 
-/-- Existential `alloc_alpha` relation on `CallerMemory`: caller allocations
-agree modulo some bijective `AllocId` renaming, ignoring internal scratch
-allocations that are already projected out of `CallerMemory`. -/
+/-- Existential `alloc_alpha` relation on `CallerMemory`. -/
 @[expose] def CallerMemAlphaEquiv (m₁ m₂ : CallerMemory) : Prop :=
   ∃ bij : AllocAlpha, CallerMemAlphaRel bij m₁ m₂
 
 theorem callerMemAlphaEquiv_refl (m : CallerMemory) :
     CallerMemAlphaEquiv m m :=
-  ⟨AllocAlpha.refl, listRel_refl allocationAlphaRel_refl m.allocations⟩
+  ⟨AllocAlpha.refl, listRel_refl (allocationAlphaRel_refl m) m.allocations⟩
 
 theorem callerMemAlphaEquiv_symm {m₁ m₂ : CallerMemory}
     (h : CallerMemAlphaEquiv m₁ m₂) : CallerMemAlphaEquiv m₂ m₁ := by
   cases h with
   | intro bij hRel =>
-    exact ⟨bij.symm, listRel_symm (R := AllocationAlphaRel bij)
-      (S := AllocationAlphaRel bij.symm)
+    exact ⟨bij.symm, listRel_symm (R := AllocationAlphaRel m₁ m₂ bij)
+      (S := AllocationAlphaRel m₂ m₁ bij.symm)
       (fun _ _ ha => allocationAlphaRel_symm ha) hRel⟩
 
 theorem callerMemAlphaEquiv_trans {m₁ m₂ m₃ : CallerMemory}
@@ -343,18 +358,179 @@ theorem callerMemAlphaEquiv_trans {m₁ m₂ m₃ : CallerMemory}
   | intro b₁ hr₁ =>
     cases h₂ with
     | intro b₂ hr₂ =>
-      exact ⟨b₁.trans b₂, listRel_trans (R := AllocationAlphaRel b₁)
-        (S := AllocationAlphaRel b₂) (T := AllocationAlphaRel (b₁.trans b₂))
+      exact ⟨b₁.trans b₂, listRel_trans (R := AllocationAlphaRel m₁ m₂ b₁)
+        (S := AllocationAlphaRel m₂ m₃ b₂)
+        (T := AllocationAlphaRel m₁ m₃ (b₁.trans b₂))
         (fun _ _ _ ha₁ ha₂ => allocationAlphaRel_trans ha₁ ha₂) hr₁ hr₂⟩
 
+/-- Scoped alpha-equivalence of `PtrVal` under `(m₁, m₂, bij)`. -/
+@[expose] def PtrValAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha)
+    (p₁ p₂ : PtrVal) : Prop :=
+  OptAllocIdRel m₁ m₂ bij p₁.allocId p₂.allocId ∧
+  p₁.offsetBytes = p₂.offsetBytes ∧ p₁.width = p₂.width
+
+theorem ptrValAlphaRel_refl (m : CallerMemory) (p : PtrVal) :
+    PtrValAlphaRel m m AllocAlpha.refl p p :=
+  ⟨optAllocIdRel_refl m p.allocId, rfl, rfl⟩
+
+theorem ptrValAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
+    {p₁ p₂ : PtrVal} (h : PtrValAlphaRel m₁ m₂ bij p₁ p₂) :
+    PtrValAlphaRel m₂ m₁ bij.symm p₂ p₁ :=
+  ⟨optAllocIdRel_symm h.1, h.2.1.symm, h.2.2.symm⟩
+
+theorem ptrValAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha}
+    {p₁ p₂ p₃ : PtrVal} (h₁ : PtrValAlphaRel m₁ m₂ b₁ p₁ p₂)
+    (h₂ : PtrValAlphaRel m₂ m₃ b₂ p₂ p₃) :
+    PtrValAlphaRel m₁ m₃ (b₁.trans b₂) p₁ p₃ :=
+  ⟨optAllocIdRel_trans h₁.1 h₂.1, h₁.2.1.trans h₂.2.1, h₁.2.2.trans h₂.2.2⟩
+
+mutual
+/-- Structural alpha-equivalence of returned `Val`s under `(m₁, m₂, bij)`,
+renaming every pointer/Box/Vec/slice/byte provenance through the same scoped
+bijection `bij` (`0` `._unsafe_rec`). -/
+inductive ValAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
+    Val → Val → Prop where
+  | scalar (v : ScalarVal) : ValAlphaRel m₁ m₂ bij (.scalar v) (.scalar v)
+  | ptr {p₁ p₂} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.ptr p₁) (.ptr p₂)
+  | slicePtr {p₁ p₂ len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.slicePtr p₁ len) (.slicePtr p₂ len)
+  | vec {p₁ p₂ cap len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.vec p₁ cap len) (.vec p₂ cap len)
+  | boxPtr {p₁ p₂ len} : PtrValAlphaRel m₁ m₂ bij p₁ p₂ →
+      ValAlphaRel m₁ m₂ bij (.boxPtr p₁ len) (.boxPtr p₂ len)
+  | rangeTo (e) : ValAlphaRel m₁ m₂ bij (.rangeTo e) (.rangeTo e)
+  | rangeFrom (s) : ValAlphaRel m₁ m₂ bij (.rangeFrom s) (.rangeFrom s)
+  | range (s e) : ValAlphaRel m₁ m₂ bij (.range s e) (.range s e)
+  | optionNone : ValAlphaRel m₁ m₂ bij (.optionVal none) (.optionVal none)
+  | optionSome {v₁ v₂} : ValAlphaRel m₁ m₂ bij v₁ v₂ →
+      ValAlphaRel m₁ m₂ bij (.optionVal (some v₁)) (.optionVal (some v₂))
+  | bool (b) : ValAlphaRel m₁ m₂ bij (.bool b) (.bool b)
+  | char (c) : ValAlphaRel m₁ m₂ bij (.char c) (.char c)
+  | ordering (o) : ValAlphaRel m₁ m₂ bij (.ordering o) (.ordering o)
+  | unit : ValAlphaRel m₁ m₂ bij .unit .unit
+  | enumVal (ty v) : ValAlphaRel m₁ m₂ bij (.enumVal ty v) (.enumVal ty v)
+  | tuple {fs₁ fs₂} : ValListAlphaRel m₁ m₂ bij fs₁ fs₂ →
+      ValAlphaRel m₁ m₂ bij (.tuple fs₁) (.tuple fs₂)
+  | array {es₁ es₂} : ValListAlphaRel m₁ m₂ bij es₁ es₂ →
+      ValAlphaRel m₁ m₂ bij (.array es₁) (.array es₂)
+  | bytes {bs₁ bs₂} : ListRel (AllocByteAlphaRel m₁ m₂ bij) bs₁ bs₂ →
+      ValAlphaRel m₁ m₂ bij (.bytes bs₁) (.bytes bs₂)
+
+inductive ValListAlphaRel (m₁ m₂ : CallerMemory) (bij : AllocAlpha) :
+    List Val → List Val → Prop where
+  | nil : ValListAlphaRel m₁ m₂ bij [] []
+  | cons {v₁ v₂ vs₁ vs₂} :
+      ValAlphaRel m₁ m₂ bij v₁ v₂ → ValListAlphaRel m₁ m₂ bij vs₁ vs₂ →
+      ValListAlphaRel m₁ m₂ bij (v₁ :: vs₁) (v₂ :: vs₂)
+end
+
+mutual
+theorem valAlphaRel_refl (m : CallerMemory) :
+    ∀ v : Val, ValAlphaRel m m AllocAlpha.refl v v
+  | .scalar v => .scalar v
+  | .ptr p => .ptr (ptrValAlphaRel_refl m p)
+  | .slicePtr p _ => .slicePtr (ptrValAlphaRel_refl m p)
+  | .vec p _ _ => .vec (ptrValAlphaRel_refl m p)
+  | .boxPtr p _ => .boxPtr (ptrValAlphaRel_refl m p)
+  | .rangeTo e => .rangeTo e
+  | .rangeFrom s => .rangeFrom s
+  | .range s e => .range s e
+  | .optionVal none => .optionNone
+  | .optionVal (some v) => .optionSome (valAlphaRel_refl m v)
+  | .bool b => .bool b
+  | .char c => .char c
+  | .ordering o => .ordering o
+  | .unit => .unit
+  | .enumVal ty v => .enumVal ty v
+  | .tuple fs => .tuple (valListAlphaRel_refl m fs)
+  | .array es => .array (valListAlphaRel_refl m es)
+  | .bytes bs => .bytes (listRel_refl (allocByteAlphaRel_refl m) bs)
+
+theorem valListAlphaRel_refl (m : CallerMemory) :
+    ∀ vs : List Val, ValListAlphaRel m m AllocAlpha.refl vs vs
+  | [] => .nil
+  | v :: vs => .cons (valAlphaRel_refl m v) (valListAlphaRel_refl m vs)
+end
+
+mutual
+theorem valAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
+    {v₁ v₂ : Val} : ValAlphaRel m₁ m₂ bij v₁ v₂ →
+    ValAlphaRel m₂ m₁ bij.symm v₂ v₁
+  | .scalar v => .scalar v
+  | .ptr hp => .ptr (ptrValAlphaRel_symm hp)
+  | .slicePtr hp => .slicePtr (ptrValAlphaRel_symm hp)
+  | .vec hp => .vec (ptrValAlphaRel_symm hp)
+  | .boxPtr hp => .boxPtr (ptrValAlphaRel_symm hp)
+  | .rangeTo e => .rangeTo e
+  | .rangeFrom s => .rangeFrom s
+  | .range s e => .range s e
+  | .optionNone => .optionNone
+  | .optionSome hv => .optionSome (valAlphaRel_symm hv)
+  | .bool b => .bool b
+  | .char c => .char c
+  | .ordering o => .ordering o
+  | .unit => .unit
+  | .enumVal ty v => .enumVal ty v
+  | .tuple hfs => .tuple (valListAlphaRel_symm hfs)
+  | .array hes => .array (valListAlphaRel_symm hes)
+  | .bytes hbs =>
+      .bytes (listRel_symm (R := AllocByteAlphaRel m₁ m₂ bij)
+        (S := AllocByteAlphaRel m₂ m₁ bij.symm)
+        (fun _ _ hb => allocByteAlphaRel_symm hb) hbs)
+
+theorem valListAlphaRel_symm {m₁ m₂ : CallerMemory} {bij : AllocAlpha}
+    {vs₁ vs₂ : List Val} : ValListAlphaRel m₁ m₂ bij vs₁ vs₂ →
+    ValListAlphaRel m₂ m₁ bij.symm vs₂ vs₁
+  | .nil => .nil
+  | .cons hv hvs => .cons (valAlphaRel_symm hv) (valListAlphaRel_symm hvs)
+end
+
+mutual
+theorem valAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha}
+    {v₁ v₂ v₃ : Val} :
+    ValAlphaRel m₁ m₂ b₁ v₁ v₂ → ValAlphaRel m₂ m₃ b₂ v₂ v₃ →
+    ValAlphaRel m₁ m₃ (b₁.trans b₂) v₁ v₃
+  | .scalar _, .scalar _ => .scalar _
+  | .ptr hp₁, .ptr hp₂ => .ptr (ptrValAlphaRel_trans hp₁ hp₂)
+  | .slicePtr hp₁, .slicePtr hp₂ => .slicePtr (ptrValAlphaRel_trans hp₁ hp₂)
+  | .vec hp₁, .vec hp₂ => .vec (ptrValAlphaRel_trans hp₁ hp₂)
+  | .boxPtr hp₁, .boxPtr hp₂ => .boxPtr (ptrValAlphaRel_trans hp₁ hp₂)
+  | .rangeTo _, .rangeTo _ => .rangeTo _
+  | .rangeFrom _, .rangeFrom _ => .rangeFrom _
+  | .range _ _, .range _ _ => .range _ _
+  | .optionNone, .optionNone => .optionNone
+  | .optionSome hv₁, .optionSome hv₂ => .optionSome (valAlphaRel_trans hv₁ hv₂)
+  | .bool _, .bool _ => .bool _
+  | .char _, .char _ => .char _
+  | .ordering _, .ordering _ => .ordering _
+  | .unit, .unit => .unit
+  | .enumVal _ _, .enumVal _ _ => .enumVal _ _
+  | .tuple hfs₁, .tuple hfs₂ => .tuple (valListAlphaRel_trans hfs₁ hfs₂)
+  | .array hes₁, .array hes₂ => .array (valListAlphaRel_trans hes₁ hes₂)
+  | .bytes hbs₁, .bytes hbs₂ =>
+      .bytes (listRel_trans (R := AllocByteAlphaRel m₁ m₂ b₁)
+        (S := AllocByteAlphaRel m₂ m₃ b₂)
+        (T := AllocByteAlphaRel m₁ m₃ (b₁.trans b₂))
+        (fun _ _ _ x y => allocByteAlphaRel_trans x y) hbs₁ hbs₂)
+
+theorem valListAlphaRel_trans {m₁ m₂ m₃ : CallerMemory} {b₁ b₂ : AllocAlpha}
+    {vs₁ vs₂ vs₃ : List Val} :
+    ValListAlphaRel m₁ m₂ b₁ vs₁ vs₂ → ValListAlphaRel m₂ m₃ b₂ vs₂ vs₃ →
+    ValListAlphaRel m₁ m₃ (b₁.trans b₂) vs₁ vs₃
+  | .nil, .nil => .nil
+  | .cons hv₁ hvs₁, .cons hv₂ hvs₂ =>
+      .cons (valAlphaRel_trans hv₁ hv₂) (valListAlphaRel_trans hvs₁ hvs₂)
+end
+
 /-- Exact `TerminalOut` relation modulo `CallerMemAlphaEquiv` and a bijection-
-aware return-value relation `retRel : AllocAlpha → Val → Val → Prop` (for
-example `Eq` on scalar/byte returns, or pointer-ID renaming under `bij`). -/
-@[expose] def TerminalOutAlphaRel (retRel : AllocAlpha → Val → Val → Prop)
+and caller-memory-aware return-value relation `retRel`. -/
+@[expose] def TerminalOutAlphaRel
+    (retRel : CallerMemory → CallerMemory → AllocAlpha → Val → Val → Prop)
     (o₁ o₂ : TerminalOut) : Prop :=
   match o₁, o₂ with
   | .returned r₁, .returned r₂ =>
-    ∃ bij : AllocAlpha, retRel bij r₁.ret r₂.ret ∧
+    ∃ bij : AllocAlpha, retRel r₁.callerMem r₂.callerMem bij r₁.ret r₂.ret ∧
       CallerMemAlphaRel bij r₁.callerMem r₂.callerMem
   | .unwound m₁, .unwound m₂ => CallerMemAlphaEquiv m₁ m₂
   | .aborted m₁, .aborted m₂ => CallerMemAlphaEquiv m₁ m₂
@@ -365,93 +541,69 @@ example `Eq` on scalar/byte returns, or pointer-ID renaming under `bij`). -/
   | .aborted _, .returned _ => False
   | .aborted _, .unwound _ => False
 
-/-- Default `alloc_alpha` outcome relation equating non-pointer / fixed-ID
-return values identically (`v₁ = v₂`) and caller memory modulo bijective
-`AllocId` renaming. Functions returning alpha-renamed pointer values should
-instantiate `TerminalOutAlphaRel` with a bijection-aware `retRel`. -/
+/-- Default `alloc_alpha` outcome relation equating returned values (including
+pointer/Box/Vec/slice/byte provenances) and caller memory under the same scoped
+`AllocId` bijection, fixing all external `AllocId`s outside `callerMem`. -/
 @[expose] def exactAllocAlphaRel : TerminalOut → TerminalOut → Prop :=
-  TerminalOutAlphaRel (fun _ v₁ v₂ => v₁ = v₂)
+  TerminalOutAlphaRel ValAlphaRel
 
-theorem exactAllocAlphaRel_refl (o : TerminalOut) :
-    exactAllocAlphaRel o o := by
-  cases o with
-  | returned r =>
-    cases callerMemAlphaEquiv_refl r.callerMem with
-    | intro bij hM => exact ⟨bij, rfl, hM⟩
-  | unwound m => exact callerMemAlphaEquiv_refl m
-  | aborted m => exact callerMemAlphaEquiv_refl m
+theorem exactAllocAlphaRel_refl : ∀ o : TerminalOut, exactAllocAlphaRel o o
+  | .returned r =>
+    ⟨AllocAlpha.refl, valAlphaRel_refl r.callerMem r.ret,
+      listRel_refl (allocationAlphaRel_refl r.callerMem)
+        r.callerMem.allocations⟩
+  | .unwound m => callerMemAlphaEquiv_refl m
+  | .aborted m => callerMemAlphaEquiv_refl m
 
 /-- Syntactic equality implies `exactAllocAlphaRel`. -/
 theorem exactAllocAlphaRel_of_eq {o₁ o₂ : TerminalOut} (h : o₁ = o₂) :
     exactAllocAlphaRel o₁ o₂ := by
-  rw [h]
-  exact exactAllocAlphaRel_refl o₂
+  rw [h]; exact exactAllocAlphaRel_refl o₂
 
-theorem exactAllocAlphaRel_symm {o₁ o₂ : TerminalOut}
-    (h : exactAllocAlphaRel o₁ o₂) : exactAllocAlphaRel o₂ o₁ := by
-  cases o₁ with
-  | returned r₁ =>
-    cases o₂ with
-    | returned r₂ =>
-      cases h with
-      | intro bij hb =>
-        exact ⟨bij.symm, hb.1.symm, listRel_symm (R := AllocationAlphaRel bij)
-          (S := AllocationAlphaRel bij.symm)
-          (fun _ _ ha => allocationAlphaRel_symm ha) hb.2⟩
-    | unwound _ => exact False.elim h
-    | aborted _ => exact False.elim h
-  | unwound _ =>
-    cases o₂ with
-    | returned _ => exact False.elim h
-    | unwound _ => exact callerMemAlphaEquiv_symm h
-    | aborted _ => exact False.elim h
-  | aborted _ =>
-    cases o₂ with
-    | returned _ => exact False.elim h
-    | unwound _ => exact False.elim h
-    | aborted _ => exact callerMemAlphaEquiv_symm h
+theorem exactAllocAlphaRel_symm :
+    ∀ {o₁ o₂ : TerminalOut},
+      exactAllocAlphaRel o₁ o₂ → exactAllocAlphaRel o₂ o₁
+  | .returned r₁, .returned r₂, ⟨bij, hRet, hMem⟩ =>
+    ⟨bij.symm, valAlphaRel_symm hRet,
+      listRel_symm (R := AllocationAlphaRel r₁.callerMem r₂.callerMem bij)
+        (S := AllocationAlphaRel r₂.callerMem r₁.callerMem bij.symm)
+        (fun _ _ ha => allocationAlphaRel_symm ha) hMem⟩
+  | .unwound _, .unwound _, h => callerMemAlphaEquiv_symm h
+  | .aborted _, .aborted _, h => callerMemAlphaEquiv_symm h
+  | .returned _, .unwound _, h => False.elim h
+  | .returned _, .aborted _, h => False.elim h
+  | .unwound _, .returned _, h => False.elim h
+  | .unwound _, .aborted _, h => False.elim h
+  | .aborted _, .returned _, h => False.elim h
+  | .aborted _, .unwound _, h => False.elim h
 
-theorem exactAllocAlphaRel_trans {o₁ o₂ o₃ : TerminalOut}
-    (h₁ : exactAllocAlphaRel o₁ o₂) (h₂ : exactAllocAlphaRel o₂ o₃) :
-    exactAllocAlphaRel o₁ o₃ := by
-  cases o₁ with
-  | returned r₁ =>
-    cases o₂ with
-    | returned r₂ =>
-      cases o₃ with
-      | returned r₃ =>
-        cases h₁ with
-        | intro b₁ hb₁ =>
-          cases h₂ with
-          | intro b₂ hb₂ =>
-            exact ⟨b₁.trans b₂, hb₁.1.trans hb₂.1,
-              listRel_trans (R := AllocationAlphaRel b₁)
-                (S := AllocationAlphaRel b₂)
-                (T := AllocationAlphaRel (b₁.trans b₂))
-                (fun _ _ _ ha₁ ha₂ => allocationAlphaRel_trans ha₁ ha₂)
-                hb₁.2 hb₂.2⟩
-      | unwound _ => exact False.elim h₂
-      | aborted _ => exact False.elim h₂
-    | unwound _ => exact False.elim h₁
-    | aborted _ => exact False.elim h₁
-  | unwound _ =>
-    cases o₂ with
-    | returned _ => exact False.elim h₁
-    | unwound _ =>
-      cases o₃ with
-      | returned _ => exact False.elim h₂
-      | unwound _ => exact callerMemAlphaEquiv_trans h₁ h₂
-      | aborted _ => exact False.elim h₂
-    | aborted _ => exact False.elim h₁
-  | aborted _ =>
-    cases o₂ with
-    | returned _ => exact False.elim h₁
-    | unwound _ => exact False.elim h₁
-    | aborted _ =>
-      cases o₃ with
-      | returned _ => exact False.elim h₂
-      | unwound _ => exact False.elim h₂
-      | aborted _ => exact callerMemAlphaEquiv_trans h₁ h₂
+theorem exactAllocAlphaRel_trans :
+    ∀ {o₁ o₂ o₃ : TerminalOut},
+      exactAllocAlphaRel o₁ o₂ → exactAllocAlphaRel o₂ o₃ →
+      exactAllocAlphaRel o₁ o₃
+  | .returned r₁, .returned r₂, .returned r₃,
+      ⟨b₁, hR₁, hM₁⟩, ⟨b₂, hR₂, hM₂⟩ =>
+    ⟨b₁.trans b₂, valAlphaRel_trans hR₁ hR₂,
+      listRel_trans (R := AllocationAlphaRel r₁.callerMem r₂.callerMem b₁)
+        (S := AllocationAlphaRel r₂.callerMem r₃.callerMem b₂)
+        (T := AllocationAlphaRel r₁.callerMem r₃.callerMem (b₁.trans b₂))
+        (fun _ _ _ ha₁ ha₂ => allocationAlphaRel_trans ha₁ ha₂) hM₁ hM₂⟩
+  | .unwound _, .unwound _, .unwound _, h₁, h₂ =>
+    callerMemAlphaEquiv_trans h₁ h₂
+  | .aborted _, .aborted _, .aborted _, h₁, h₂ =>
+    callerMemAlphaEquiv_trans h₁ h₂
+  | .returned _, .returned _, .unwound _, _, h₂ => False.elim h₂
+  | .returned _, .returned _, .aborted _, _, h₂ => False.elim h₂
+  | .returned _, .unwound _, _, h₁, _ => False.elim h₁
+  | .returned _, .aborted _, _, h₁, _ => False.elim h₁
+  | .unwound _, .returned _, _, h₁, _ => False.elim h₁
+  | .unwound _, .aborted _, _, h₁, _ => False.elim h₁
+  | .unwound _, .unwound _, .returned _, _, h₂ => False.elim h₂
+  | .unwound _, .unwound _, .aborted _, _, h₂ => False.elim h₂
+  | .aborted _, .returned _, _, h₁, _ => False.elim h₁
+  | .aborted _, .unwound _, _, h₁, _ => False.elim h₁
+  | .aborted _, .aborted _, .returned _, _, h₂ => False.elim h₂
+  | .aborted _, .aborted _, .unwound _, _, h₂ => False.elim h₂
 
 /-! ## Part III: Profile v2 `SafeTwinV2QueryEquiv` & Body Equivalence -/
 
@@ -578,9 +730,11 @@ structure TotalSafeTwinV2BodyEquiv
     (pCand : Program) (candId : DefId) (bodyCand : Body)
     (adapter : InputAdapter Query Query) (dom : Query → Prop)
     (relOut : TerminalOut → TerminalOut → Prop) : Prop where
-  safeLookup    : Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe
+  safeLookup    :
+    Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe
   safeAdmitted  : BodyStaticAdmittedV2 pSafe bodySafe = true
-  candLookup    : Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand
+  candLookup    :
+    Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand
   candAdmitted  : BodyStaticAdmittedV2 pCand bodyCand = true
   adapterCovers :
     ∀ qSafe : Query, ValidEntryArgsV2 bodySafe qSafe → dom qSafe →
