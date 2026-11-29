@@ -113,12 +113,5 @@ impl<'w> ElfStoreBuilder<'w> {
 }
 
 pub(super) fn write_exec(path: &Path, bytes: &[u8]) -> TestResult {
-    fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-    }
-    Ok(())
+    crate::toolchain::write_executable_file(path, bytes)
 }

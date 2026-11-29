@@ -627,8 +627,6 @@ impl SyntheticNdjsonSysroot {
         axioms: &[&str],
         platform: &[&str],
     ) -> TestResult<Self> {
-        use std::os::unix::fs::PermissionsExt;
-
         let sysroot = base_dir.join("ndjson-sysroot");
         let bin_dir = sysroot.join("bin");
         fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
@@ -722,20 +720,16 @@ else:
             cfg = cfg_path.to_string_lossy()
         );
         for tool in ["lean", "leanexport"] {
-            let p = bin_dir.join(tool);
-            fs::write(&p, &driver).map_err(|e| e.to_string())?;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            crate::toolchain::write_executable_file(&bin_dir.join(tool), driver.as_bytes())?;
         }
 
         let kernel_log = base_dir.join("ndjson_kernels.log");
         for tool in ["nanoda_bin", "con-ron"] {
-            let p = bin_dir.join(tool);
             let body = format!(
                 "#!/usr/bin/env python3\nopen({:?}, 'a').write({tool:?} + '\\n')\n",
                 kernel_log.to_string_lossy()
             );
-            fs::write(&p, body).map_err(|e| e.to_string())?;
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            crate::toolchain::write_executable_file(&bin_dir.join(tool), body.as_bytes())?;
         }
 
         let this = Self { lean_bin: bin_dir.join("lean"), case_spec, kernel_log };
