@@ -142,3 +142,138 @@ pub(in crate::miri_runner) fn build_offline_miri_sysroot_in(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
+    use super::*;
+
+    fn mk_sysroot(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let sysroot = root.join("sysroot");
+        (sysroot.clone(), sysroot.join("bin"), sysroot.join("lib/rustlib/src/rust/library/vendor"))
+    }
+
+    fn run_build(root: &Path, sysroot: &Path, target: &Path) -> Result<(), String> {
+        let miri = root.join("miri");
+        build_offline_miri_sysroot_in(
+            MiriCacheRoot::Path(root),
+            sysroot,
+            &miri,
+            target,
+            "vt",
+            "sha",
+            "",
+            None,
+            Some(root),
+            root,
+        )
+    }
+
+    #[cfg(unix)]
+    fn write_fake_cargo(bin: &Path, body: &str) {
+        fs::create_dir_all(bin).unwrap();
+        let cargo = bin.join("cargo");
+        fs::write(&cargo, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn render_vendored_cargo_config_escapes_and_round_trips() {
+        let raw = render_vendored_cargo_config(Path::new("/tmp/v\"e\\nd")).unwrap();
+        let parsed: toml::Value = toml::from_str(&raw).unwrap();
+        let src = &parsed["source"];
+        assert_eq!(src["crates-io"]["replace-with"].as_str(), Some("vendored-sources"));
+        assert_eq!(src["vendored-sources"]["directory"].as_str(), Some("/tmp/v\"e\\nd"));
+        #[cfg(unix)]
+        {
+            let p = Path::new(OsStr::from_bytes(b"/tmp/\xff"));
+            let v: toml::Value = toml::from_str(&render_vendored_cargo_config(p).unwrap()).unwrap();
+            let dir = v["source"]["vendored-sources"]["directory"].as_str().unwrap();
+            assert!(dir.contains('\u{fffd}'));
+        }
+    }
+
+    #[test]
+    fn build_child_path_prepends_bin_and_ignores_untrusted_ambient() {
+        let bin = Path::new("/tmp/anneal_fake_sysroot_bin");
+        for amb in [None, Some(OsStr::new("")), Some(OsStr::new("/untrusted/bin:rel/bin"))] {
+            let parts: Vec<_> = env::split_paths(&build_child_path(bin, amb).unwrap()).collect();
+            assert_eq!(parts[0], bin);
+            assert!(!parts.iter().any(|p| p == Path::new("/untrusted/bin")));
+            assert!(!parts.iter().any(|p| p == Path::new("rel/bin")));
+            #[cfg(unix)]
+            if Path::new("/usr/bin").is_dir() {
+                assert!(parts.iter().any(|p| p == Path::new("/usr/bin")));
+            }
+        }
+        #[cfg(unix)]
+        if Path::new("/usr/bin").is_dir() {
+            let out = build_child_path(Path::new("/usr/bin"), None).unwrap();
+            let parts: Vec<_> = env::split_paths(&out).collect();
+            assert_eq!(parts.iter().filter(|p| *p == Path::new("/usr/bin")).count(), 1);
+        }
+    }
+
+    #[test]
+    fn build_offline_miri_sysroot_in_validates_inputs_and_reports_cargo_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let (sysroot, bin, vendor) = mk_sysroot(&root);
+        let target = root.join("target");
+        let missing_cargo = "pinned sysroot lacks `bin/cargo`:";
+        let missing_vendor = "pinned rust_sysroot lacks vendored `rust-src` crates at";
+        assert!(run_build(&root, &sysroot, &target).unwrap_err().contains(missing_cargo));
+        fs::create_dir_all(bin.join("cargo")).unwrap();
+        assert!(run_build(&root, &sysroot, &target).unwrap_err().contains(missing_cargo));
+        fs::remove_dir(bin.join("cargo")).unwrap();
+        fs::write(bin.join("cargo"), "").unwrap();
+        assert!(run_build(&root, &sysroot, &target).unwrap_err().contains(missing_vendor));
+        fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+        fs::write(&vendor, "").unwrap();
+        assert!(run_build(&root, &sysroot, &target).unwrap_err().contains(missing_vendor));
+        #[cfg(unix)]
+        {
+            fs::remove_file(&vendor).unwrap();
+            fs::create_dir_all(&vendor).unwrap();
+            write_fake_cargo(&bin, "echo fake_out\necho fake_err >&2\nexit 7");
+            let err = run_build(&root, &sysroot, &target).unwrap_err();
+            assert!(err.contains("`cargo miri setup` failed"));
+            assert!(err.contains("fake_out") && err.contains("fake_err"));
+            assert!(!target.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_offline_miri_sysroot_in_stages_promotes_and_cleans_stale_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let (sysroot, bin, vendor) = mk_sysroot(&root);
+        fs::create_dir_all(&vendor).unwrap();
+        write_fake_cargo(
+            &bin,
+            "[ \"$CARGO_NET_OFFLINE\" = true ]\n[ -n \"$MIRI_SYSROOT\" ]\n\
+             grep -q vendored-sources \"$CARGO_HOME/config.toml\"\n\
+             mkdir -p \"$MIRI_SYSROOT/lib/rustlib\"\n\
+             printf ok > \"$MIRI_SYSROOT/lib/rustlib/dummy.rlib\"",
+        );
+        let target = root.join("target_sysroot");
+        let stale_dir = target.join("stale");
+        fs::create_dir_all(&stale_dir).unwrap();
+        fs::write(stale_dir.join("old.txt"), "old").unwrap();
+        run_build(&root, &sysroot, &target).unwrap();
+        assert!(!target.join("stale").exists() && target.join("lib/rustlib/dummy.rlib").is_file());
+        let raw = fs::read_to_string(target.join(".anneal-miri-ready")).unwrap();
+        let stamp: MiriSysrootStamp = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stamp.version, MIRI_SYSROOT_STAMP_VERSION);
+        assert_eq!((stamp.ver_tag.as_str(), stamp.setup_sha.as_str()), ("vt", "sha"));
+        assert!(stamp.files.contains_key("dummy.rlib"));
+        fs::remove_dir_all(&target).unwrap();
+        fs::write(&target, "stale_file").unwrap();
+        run_build(&root, &sysroot, &target).unwrap();
+        assert!(target.is_dir() && target.join("lib/rustlib/dummy.rlib").is_file());
+        assert!(target.join(".anneal-miri-ready").is_file());
+    }
+}
