@@ -149,3 +149,100 @@ impl CorrespondenceHarness {
         assert_policy_rejection(self.run_audit(req), "correspondence-audit", expected_substr);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        path::Path,
+    };
+
+    use super::*;
+
+    #[test]
+    fn assert_policy_rejection_accepts_matching_failure() {
+        let failure = Failure::policy("correspondence-audit", "forbidden import of theory");
+        assert_policy_rejection(Err(failure), "correspondence-audit", "forbidden import");
+    }
+
+    #[test]
+    fn assert_policy_rejection_panics_on_ok_or_mismatches() {
+        for (label, outcome) in [
+            ("Ok", Ok(Json::Null)),
+            ("code != 1", Err(Failure::operational("correspondence-audit", "forbidden import"))),
+            ("phase mismatch", Err(Failure::policy("target-audit", "forbidden import"))),
+            ("missing substr", Err(Failure::policy("correspondence-audit", "unrelated message"))),
+        ] {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                assert_policy_rejection(outcome, "correspondence-audit", "forbidden import");
+            }));
+            assert!(res.is_err(), "expected {label} to panic");
+        }
+    }
+
+    #[test]
+    fn base_request_populates_search_paths_buckets_and_tiers() {
+        let fix = TempFixture::isolated(None);
+        let checker = fix.checker_with_lean(Some(Path::new("/bin/true")));
+        let trusted_lib = checker.stage().join("lib");
+        let corr_src = checker.stage().join("src/fake-corr");
+        let corr_lib = checker.stage().join("fake-corr-lib");
+        let vendor_src = checker.stage().join("src/fake-vendor");
+        let vendor_lib = checker.stage().join("fake-vendor-lib");
+        let search_paths = vec![trusted_lib.clone(), vendor_lib.clone(), corr_lib.clone()];
+        let harness = CorrespondenceHarness {
+            _fix: fix,
+            checker,
+            trusted_lib,
+            corr_src,
+            corr_lib,
+            vendor_src,
+            vendor_lib,
+            search_paths: search_paths.clone(),
+        };
+
+        match harness.base_request().build() {
+            InspectorRequest::CorrespondenceAudit {
+                search_path,
+                trusted,
+                corr_trusted,
+                theory,
+                corr_theory,
+                vendor_miri,
+                module_tiers,
+            } => {
+                assert_eq!(search_path, search_paths);
+                assert_eq!(
+                    trusted,
+                    vec![
+                        "Trusted",
+                        "Trusted.MirModel",
+                        "Trusted.MirHelper",
+                        "Trusted.MirSemantics",
+                        "Trusted.MirSemantics.SubHelper",
+                    ]
+                );
+                assert_eq!(corr_trusted, vec!["Trusted.Correspondence"]);
+                assert!(theory.is_empty());
+                assert_eq!(corr_theory, vec!["Anneal.MirCorrespondenceProof"]);
+                assert_eq!(vendor_miri, vec!["Miri.FakeStubs"]);
+                let mut expected_tiers =
+                    BTreeMap::from([("Trusted".to_string(), TrustTier::Vetted)]);
+                for module in [
+                    "Trusted.MirModel",
+                    "Trusted.MirHelper",
+                    "Trusted.MirSemantics",
+                    "Trusted.MirSemantics.SubHelper",
+                    "Trusted.Correspondence",
+                ] {
+                    expected_tiers.insert(
+                        module.to_string(),
+                        TrustTier::Candidate(CandidateFeature::MirSemantics),
+                    );
+                }
+                assert_eq!(module_tiers, expected_tiers);
+            }
+            other => panic!("expected CorrespondenceAudit request, got {other:?}"),
+        }
+    }
+}
