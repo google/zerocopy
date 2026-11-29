@@ -12,6 +12,8 @@ Assurance, sandboxing, and semantic-grounding references:
 
 - [How Anneal Earns Your Trust](../how-anneal-earns-trust.md) (Current)
 - [Trust model and boundary enforcement](../trust-model.md) (Current)
+- [Workspace composition and role binding](../workspace-composition.md)
+  (Current)
 - [Elaborator containment and Receipt v3](elaborator-containment-design.md)
   (Current)
 - [MIR correspondence design](mir-correspondence-design.md) (Current)

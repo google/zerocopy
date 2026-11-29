@@ -11,6 +11,7 @@ those terms. -->
 Build harnesses, review gates, performance tracking, and proof tooling:
 
 - [Scaffolding and testing](scaffolding.md) (Current)
+- [Automated red-teaming harness](../red-teaming.md) (Current)
 - [Gate 2 review guide](../codex-review.md) (Current)
 - [Review policy design](../review-policy-design.md) (Current)
 - [Upstream `rustc` workarounds](../rustc-workarounds.md) (Current)
