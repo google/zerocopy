@@ -91,3 +91,91 @@ pub(super) fn format_report_manifest_path(anneal_root: &Path, manifest_path: &Pa
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "manifest.toml".to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_anneal_root_walks_up_for_regular_files_and_falls_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("synth_anneal");
+        let mid_only_toml = root.join("mid_toml");
+        let mid_dir_toml = root.join("mid_dir_toml");
+        let leaf = mid_dir_toml.join("nested/corpus.toml");
+
+        fs::create_dir_all(root.join("trusted/lean")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(root.join("trusted/lean/lean-toolchain"), "leanprover/lean4:v4.34.1\n").unwrap();
+
+        // Skip ancestors missing `trusted/lean/lean-toolchain`.
+        fs::create_dir_all(&mid_only_toml).unwrap();
+        fs::write(mid_only_toml.join("Cargo.toml"), "[package]\n").unwrap();
+        assert_eq!(find_anneal_root(&mid_only_toml).unwrap(), fs::canonicalize(&root).unwrap());
+
+        // Intermediate directory where `Cargo.toml` is a directory (not a file)
+        // must not stop the walk even when `lean-toolchain` is present.
+        fs::create_dir_all(mid_dir_toml.join("Cargo.toml")).unwrap();
+        fs::create_dir_all(mid_dir_toml.join("trusted/lean")).unwrap();
+        fs::write(mid_dir_toml.join("trusted/lean/lean-toolchain"), "leanprover/lean4:v4.34.1\n")
+            .unwrap();
+        fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+        fs::write(&leaf, "title = \"x\"\n").unwrap();
+        assert_eq!(find_anneal_root(&leaf).unwrap(), fs::canonicalize(&root).unwrap());
+
+        // Fall back when canonicalization fails.
+        let missing = tmp.path().join("does_not_exist/corpus.toml");
+        let expected_fallback =
+            ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(find_anneal_root(&missing).unwrap(), expected_fallback);
+    }
+
+    #[test]
+    fn default_manifest_path_and_report_formatting_cover_all_branches() {
+        let manifest = default_manifest_path().unwrap();
+        assert!(
+            manifest.ends_with(DEFAULT_CORPUS_MANIFEST_REL),
+            "expected suffix {DEFAULT_CORPUS_MANIFEST_REL}, got {}",
+            manifest.display()
+        );
+        assert!(manifest.is_file(), "missing default manifest at {}", manifest.display());
+
+        let root = Path::new("/repo/anneal");
+        assert_eq!(
+            format_report_manifest_path(root, Path::new("/repo/anneal/tests/corpus/a.toml")),
+            "tests/corpus/a.toml"
+        );
+        assert_eq!(
+            format_report_manifest_path(root, Path::new("/outside/dir/custom.toml")),
+            "custom.toml"
+        );
+        assert_eq!(format_report_manifest_path(root, Path::new("/")), "manifest.toml");
+    }
+
+    #[test]
+    fn resolve_cache_root_honors_explicit_dir_and_rejects_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let anneal_root = tmp.path().join("anneal");
+        fs::create_dir_all(&anneal_root).unwrap();
+
+        let explicit_dir = tmp.path().join("explicit-cache");
+        fs::create_dir_all(&explicit_dir).unwrap();
+        let (resolved, guard) = resolve_cache_root(&anneal_root, Some(&explicit_dir)).unwrap();
+        assert!(guard.is_none());
+        assert_eq!(resolved, fs::canonicalize(&explicit_dir).unwrap());
+
+        let uncreated_dir = tmp.path().join("fresh-cache");
+        let (resolved_new, guard_new) =
+            resolve_cache_root(&anneal_root, Some(&uncreated_dir)).unwrap();
+        assert!(guard_new.is_none());
+        assert!(resolved_new.ends_with("fresh-cache"));
+
+        #[cfg(unix)]
+        {
+            let link_path = tmp.path().join("cache-symlink");
+            std::os::unix::fs::symlink(&explicit_dir, &link_path).unwrap();
+            let err = resolve_cache_root(&anneal_root, Some(&link_path)).unwrap_err();
+            assert!(err.contains("symlink"), "expected symlink error, got: {err}");
+        }
+    }
+}
