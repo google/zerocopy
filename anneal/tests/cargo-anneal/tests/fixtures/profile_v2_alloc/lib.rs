@@ -40,8 +40,9 @@ pub fn read_slice_and_box_len(s: &[u8], b: &Box<[u8]>) -> (usize, usize) {
 /// # Safety
 ///
 /// `push` panics with "capacity overflow" when growing `v` would exceed
-/// `isize::MAX` bytes, and Profile v2 does not model panics, so the caller
-/// must guarantee `2 * v.capacity() < 2^63`.
+/// `isize::MAX` bytes (aborting under `--panic abort`). The caller
+/// guarantees `2 * v.capacity() < 2^63` so `push_one` returns normally
+/// without aborting.
 pub unsafe fn push_one(v: &mut Vec<u8>) {
     v.push(1);
 }

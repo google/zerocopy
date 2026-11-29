@@ -23,6 +23,20 @@ namespace GuardMutation
 
 open Trusted.MirAst Trusted.MirSemantics
 
+/-- Refutation-local `Except` projection over `CoreCallOutcome`, mapping
+`.panicked` to `corePanicTrap`. -/
+private noncomputable def coreOutcomeToExcept :
+    CoreCallOutcome → Except FaultKind (Val × MemoryState)
+  | .ok v m => .ok (v, m)
+  | .panicked => .error corePanicTrap
+  | .fault k => .error k
+
+/-- Refutation-local `Except` projection over `execCoreContractOpOutcome`. -/
+private noncomputable def execCoreContractOp (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  coreOutcomeToExcept (execCoreContractOpOutcome m op args dstTy)
+
 /-- Program reading a dead `.unit` local via `Operand.copy`. Using `.unit`
 ensures the weakened mutant returns a type-compatible `Val.unit` rather than
 failing a downstream type check. -/
@@ -1301,12 +1315,13 @@ theorem refute_step_v2_array_eq_dangling_ref :
      | _ => False) :=
   trivial
 
-/-- Guard `step_v2_core_call_partial_eq_ne_routed`: `execCoreCallOpWithMem`
-routes `CoreCallOp.partialEqNe` to `execCoreCallOp`, so `ne` on two equal
-`[u8; 2]` values returns `false` (dropping the route falls through to the
-`core` contracts, which fault `.unsupported`). -/
+/-- Guard `step_v2_core_call_partial_eq_ne_routed`:
+`execCoreCallOpWithMemOutcome` routes `CoreCallOp.partialEqNe` to
+`execCoreCallOp`, so `ne` on two equal `[u8; 2]` values returns `false`
+(dropping the route falls through to the `core` contracts, which fault
+`.unsupported`). -/
 theorem refute_step_v2_core_call_partial_eq_ne_routed :
-    (match execCoreCallOpWithMem
+    (match execCoreCallOpWithMemOutcome
         { allocations := [{
             allocId := 1
             alignLog2 := 0
@@ -1318,7 +1333,7 @@ theorem refute_step_v2_core_call_partial_eq_ne_routed :
         [(.ref .shared (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩),
          (.ref .shared (.array (.int .i8 false) 2), .ptr ⟨some 1, 0, .isize⟩)]
         .bool with
-     | .ok (.bool false, _) => True
+     | .ok (.bool false) _ => True
      | _ => False) :=
   trivial
 
@@ -2168,8 +2183,8 @@ theorem refute_step_v2_fake_address_of_ref_validity :
 
 /-- Guard `core_contracts_slice_subslice_in_mut`: `Index::index(0..1)` on a
 `&mut [u8]` input over a `.shared` allocation faults with `.undefined` even
-though `reqMut = .shared`, because `execSliceSubslice` validates the input at
-`inMut`. -/
+though `reqMut = .shared`, because `execSliceSubsliceOutcome` validates the
+input at `inMut`. -/
 theorem refute_core_contracts_slice_subslice_in_mut :
     (match execCoreContractOp sharedInit2Mem
         (.sliceIndexRange .shared (.int .i8 false))
@@ -4549,132 +4564,29 @@ theorem refute_step_v2_core_call_dead_destination :
       .abort false = .fault .undefined :=
   rfl
 
-/-- Guard `step_v2_split_at_panic_dispatch`: `.sliceSplitAt` `.panicked`
-routes through `evalCorePanicAbort`, so `--panic unwind`, a crate-local
-`#[panic_handler]`, and `.cleanup` unwinds all stay `.fault .unsupported`. -/
-theorem refute_step_v2_split_at_panic_dispatch :
-    let mutSliceTy : MirTy := .ref .mut (.slice (.int .i8 false))
-    let pairTy : MirTy := .tuple [mutSliceTy, mutSliceTy]
-    let mkBb (uw : UnwindAction) : BasicBlock := {
-      statements := []
-      terminator :=
-        .coreCall (.sliceSplitAt .mut (.int .i8 false))
-          [.copy { localId := 1, projection := [] },
-           .copy { localId := 2, projection := [] }]
-          { localId := 0, projection := [] } (some 1) uw
-    }
-    let mkBody (uw : UnwindAction) : Body := {
-      argumentCount := 2
-      locals := [pairTy, mutSliceTy, .int .isize false]
-      basicBlocks := [mkBb uw, { statements := [], terminator := .return_ }]
-    }
-    let frame : FrameState := {
-      defId := 0
-      blockIdx := 0
-      stmtIdx := 0
-      locals := [
-        .immediate none,
-        .immediate (some (.slicePtr ⟨some 1, 0, .isize⟩ 3)),
-        .immediate (some (.scalar ⟨.isize, false, BitVec.ofNat 128 4⟩))
-      ]
-    }
-    evalTerminatorV2 (mkBody .unreachable) (mkBb .unreachable) frame
-        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .unwind false =
-      .fault .unsupported ∧
-    evalTerminatorV2 (mkBody .unreachable) (mkBb .unreachable) frame
-        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .abort true =
-      .fault .unsupported ∧
-    evalTerminatorV2 (mkBody (.cleanup 1)) (mkBb (.cleanup 1)) frame
-        mutInit3Mem ⟨mutInit3Mem.allocations⟩ .abort false =
-      .fault .unsupported :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Profile v2 program under `--panic abort` writing `7 : u8` through `&mut u8`
-before executing an out-of-bounds `.coreCall (.sliceSplitAt .mut u8)`. -/
-private noncomputable def progMutBeforeSplitAtV2 : Program :=
-  let mutSliceTy : MirTy := .ref .mut (.slice u8Ty)
-  let pairTy : MirTy := .tuple [mutSliceTy, mutSliceTy]
-  {
-    scope := .unit
-    pointerWidthBits := 64
-    mirProfileVersion := 2
-    panicStrategy := .abort
-    hasLocalPanicHandler := false
-    bodies := [{
-      argumentCount := 2
-      locals := [pairTy, .ref .mut u8Ty, mutSliceTy]
-      basicBlocks := [{
-        statements := [
-          .assign { localId := 1, projection := [.deref] }
-            (.use (.constant ⟨u8Ty, .scalar (BitVec.ofNat 128 7)⟩))
-        ]
-        terminator :=
-          .coreCall (.sliceSplitAt .mut u8Ty)
-            [.copy { localId := 2, projection := [] },
-             .constant ⟨.int .isize false, .scalar (BitVec.ofNat 128 4)⟩]
-            { localId := 0, projection := [] } (some 1) .unreachable
-      }, {
-        statements := []
-        terminator := .return_
-      }]
-      isUnsafe := false
-      identity := "guard_mutation::mut_before_split_at_v2"
-    }]
-  }
-
-/-- Guard `step_v2_split_at_abort_extract_caller_mem`: pre-abort `&mut`
-mutations must survive in `.aborted (extractCallerMemory callerMem mem1)` when
-stepping an out-of-bounds `.coreCall (.sliceSplitAt ...)`. -/
-theorem refute_step_v2_split_at_abort_extract_caller_mem :
-    let cmBefore : CallerMemory := {
-      allocations := [
-        { allocId := 2, alignLog2 := 0, mutability := .mut,
-          bytes := [.init 0 none], live := true },
-        { allocId := 3, alignLog2 := 0, mutability := .mut,
-          bytes := [.init 10 none, .init 20 none, .init 30 none], live := true }
-      ]
-    }
-    let cmAfter : CallerMemory := {
-      allocations := [
-        { allocId := 2, alignLog2 := 0, mutability := .mut,
-          bytes := [.init 7 none], live := true },
-        { allocId := 3, alignLog2 := 0, mutability := .mut,
-          bytes := [.init 10 none, .init 20 none, .init 30 none], live := true }
-      ]
-    }
-    (match initStateV2 progMutBeforeSplitAtV2
-        { args := [.ptr ⟨some 2, 0, .isize⟩, .slicePtr ⟨some 3, 0, .isize⟩ 3],
-          callerMem := cmBefore } with
-     | .ok s₀ =>
-       match evalStepV2 progMutBeforeSplitAtV2 s₀ with
-       | .step s₁ =>
-         match evalStepV2 progMutBeforeSplitAtV2 s₁ with
-         | .done (.aborted cm') => cm' = cmAfter
-         | _ => False
-       | _ => False
-     | .error _ => False) :=
-  rfl
-
-/-- Guard `core_contracts_array_subslice_len_u64_bound`: `execArraySubslice`
-rejects synthetic array lengths `>= 2^64` as `.unsupported` before entering
-`refValidInMem` (which would fault `.undefined` on a null pointer). -/
+/-- Guard `core_contracts_array_subslice_len_u64_bound`:
+`execArraySubsliceOutcome` rejects synthetic array lengths `>= 2^64` as
+`.unsupported` before entering `refValidInMem` (which would fault `.undefined`
+on a null pointer). -/
 theorem refute_core_contracts_array_subslice_len_u64_bound :
-    execArraySubslice mutInit3Mem .shared .shared .unit (Nat.pow 2 64)
-      ⟨none, 0, .isize⟩ 0 0 = .error .unsupported :=
+    execArraySubsliceOutcome mutInit3Mem .shared .shared .unit (Nat.pow 2 64)
+      ⟨none, 0, .isize⟩ 0 0 = .fault .unsupported :=
   rfl
 
 /-- Guard `core_contracts_array_subslice_no_shared_upgrade`:
-`execArraySubslice` rejects `&[T; N]` -> `&mut [T]` upgrades as `.undefined`
-before array-pointee admission checks. -/
+`execArraySubsliceOutcome` rejects `&[T; N]` -> `&mut [T]` upgrades as
+`.undefined` before array-pointee admission checks. -/
 theorem refute_core_contracts_array_subslice_no_shared_upgrade :
-    execArraySubslice mutInit3Mem .mut .shared (.option (.int .i64 false)) 1
-      ⟨some 1, 0, .isize⟩ 0 1 = .error .undefined :=
+    execArraySubsliceOutcome mutInit3Mem .mut .shared
+      (.option (.int .i64 false)) 1 ⟨some 1, 0, .isize⟩ 0 1 =
+      .fault .undefined :=
   rfl
 
-/-- Guard `core_contracts_array_subslice_ref_valid`: `execArraySubslice`
+/-- Guard `core_contracts_array_subslice_ref_valid`: `execArraySubsliceOutcome`
 validates `&[T; N]` via `refValidInMem` before delegating to
-`execSliceSubslice`, rejecting unmodeled `[Option<u64>; 1]` array pointees as
-`.unsupported` even when `&[Option<u64>]` slice validation would succeed. -/
+`execSliceSubsliceOutcome`, rejecting unmodeled `[Option<u64>; 1]` array
+pointees as `.unsupported` even when `&[Option<u64>]` slice validation would
+succeed. -/
 theorem refute_core_contracts_array_subslice_ref_valid :
     let optNoneArrMem : MemoryState := {
       allocations := [{
@@ -4683,25 +4595,127 @@ theorem refute_core_contracts_array_subslice_ref_valid :
         live := true
       }], nextAllocId := 2
     }
-    execArraySubslice optNoneArrMem .shared .shared (.option (.int .i64 false))
-      1 ⟨some 1, 0, .isize⟩ 0 1 = .error .unsupported :=
+    execArraySubsliceOutcome optNoneArrMem .shared .shared
+      (.option (.int .i64 false)) 1 ⟨some 1, 0, .isize⟩ 0 1 =
+      .fault .unsupported :=
+  rfl
+
+/-- Guard `core_contracts_subslice_oob_panics`: `&s[1..4]` on a 3-element
+`&mut [u8]` panics rather than faulting. -/
+theorem refute_core_contracts_subslice_oob_panics :
+    execSliceSubsliceOutcome mutInit3Mem .mut .mut (.int .i8 false)
+      ⟨some 1, 0, .isize⟩ 3 1 4 = .panicked :=
+  rfl
+
+/-- Guard `core_contracts_split_at_oob_panics`: `split_at(4)` on a 3-element
+`&[u8]` panics (`mid > len`) rather than faulting. -/
+theorem refute_core_contracts_split_at_oob_panics :
+    (match execSliceSplitAtOutcome mutInit3Mem .shared .shared (.int .i8 false)
+        ⟨some 1, 0, .isize⟩ 3 4 with
+     | .fault _ => false
+     | _ => true) = true :=
+  rfl
+
+/-- Guard `core_contracts_option_unwrap_none_panics`: `Option::<u8>::unwrap`
+on `None` panics rather than faulting. -/
+theorem refute_core_contracts_option_unwrap_none_panics :
+    (match execCoreContractOpOutcome MemoryState.empty
+        (.optionUnwrap (.int .i8 false))
+        [(.option (.int .i8 false), .optionVal none)] (.int .i8 false) with
+     | .panicked => true
+     | _ => false) = true :=
+  rfl
+
+/-- A returning `Option::<u8>::unwrap` call on local `_1`. -/
+noncomputable def unwrapNoneBody : Body := {
+  argumentCount := 0
+  locals := [.int .i8 false, .option (.int .i8 false)]
+  basicBlocks := [{
+    statements := []
+    terminator :=
+      .coreCall (.optionUnwrap (.int .i8 false))
+        [.copy { localId := 1, projection := [] }]
+        { localId := 0, projection := [] } (some 0) .continue_
+  }]
+}
+
+/-- The frame of `unwrapNoneBody` with `_1 = None`. -/
+noncomputable def unwrapNoneFrame : FrameState := {
+  defId := 0
+  blockIdx := 0
+  stmtIdx := 0
+  locals := [.immediate none, .immediate (some (.optionVal none))]
+}
+
+/-- Guard `step_v2_core_call_panic_dispatch`: a returning `core` call that
+panics (`Option::unwrap` on `None`) aborts under `--panic abort` without a
+local panic handler, but stays `.fault .unsupported` under `--panic unwind`,
+with a crate-local `#[panic_handler]`, or on a `.cleanup` unwind edge. -/
+theorem refute_step_v2_core_call_panic_dispatch :
+    let cleanupBb : BasicBlock := {
+      statements := []
+      terminator :=
+        .coreCall (.optionUnwrap (.int .i8 false))
+          [.copy { localId := 1, projection := [] }]
+          { localId := 0, projection := [] } (some 0) (.cleanup 0)
+    }
+    let cleanupBody : Body := { unwrapNoneBody with basicBlocks := [cleanupBb] }
+    (match unwrapNoneBody.basicBlocks with
+     | [bb] =>
+       (match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
+           MemoryState.empty ⟨[]⟩ .abort false with
+        | .done (.aborted _) => true
+        | _ => false) &&
+       (match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
+           MemoryState.empty ⟨[]⟩ .unwind false with
+        | .fault .unsupported => true
+        | _ => false) &&
+       (match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
+           MemoryState.empty ⟨[]⟩ .abort true with
+        | .fault .unsupported => true
+        | _ => false) &&
+       (match evalTerminatorV2 cleanupBody cleanupBb unwrapNoneFrame
+           MemoryState.empty ⟨[]⟩ .abort false with
+        | .fault .unsupported => true
+        | _ => false)
+     | _ => false) = true :=
+  rfl
+
+/-- Guard `step_v2_core_call_panic_caller_mem`: an aborting `core` call panic
+reports caller memory as it is at the call
+(`extractCallerMemory callerMem mem1`), not the entry snapshot. Here caller
+allocation `1` holds `9` in memory but `7` in the snapshot. -/
+theorem refute_step_v2_core_call_panic_caller_mem :
+    (match unwrapNoneBody.basicBlocks with
+     | [bb] =>
+       match evalTerminatorV2 unwrapNoneBody bb unwrapNoneFrame
+           { nextAllocId := 2
+             allocations :=
+               [{ allocId := 1, alignLog2 := 0, mutability := .mut,
+                  bytes := [.init 9 none], live := true }] }
+           ⟨[{ allocId := 1, alignLog2 := 0, mutability := .mut,
+               bytes := [.init 7 none], live := true }]⟩ .abort false with
+       | .done (.aborted cm') =>
+         cm'.allocations.map (·.bytes) = [[.init 9 none]]
+       | _ => False
+     | _ => False) :=
   rfl
 
 /-- Guard `alloc_resize_data_only`: `Vec::resize` on `Box` elements would copy
 an owned handle, so it is `.unsupported` before any memory access. -/
 theorem refute_alloc_resize_data_only :
-    (match evalVecResize emptyMemory (.box .bool) ⟨none, 8, .isize⟩ 0
+    (match evalVecResizeOutcome emptyMemory (.box .bool) ⟨none, 8, .isize⟩ 0
         (.boxPtr ⟨some 1, 0, .isize⟩ none) with
-     | .error .unsupported => True
+     | .fault .unsupported => True
      | _ => False) :=
   trivial
 
 /-- Guard `alloc_extend_from_slice_data_only`: `Vec::extend_from_slice` on
 `Box` elements would copy owned handles, so it is `.unsupported`. -/
 theorem refute_alloc_extend_from_slice_data_only :
-    (match evalVecExtendFromSlice emptyMemory (.box .bool) ⟨none, 8, .isize⟩
-        ⟨none, 8, .isize⟩ 0 with
-     | .error .unsupported => True
+    (match evalVecExtendFromSliceOutcome emptyMemory (.box .bool)
+        ⟨none, 8, .isize⟩ ⟨none, 8, .isize⟩ 0 with
+     | .fault .unsupported => True
      | _ => False) :=
   trivial
 
@@ -4809,9 +4823,9 @@ theorem refute_alloc_vec_grow_zst_pin :
 of `2^63` allocates nothing and stores capacity `0`, not the requested value
 (which is the `None` niche of `Option<Vec<()>>`). -/
 theorem refute_alloc_vec_with_capacity_zero_bytes_cap :
-    (match evalVecWithCapacity emptyMemory .unit
+    (match evalVecWithCapacityOutcome emptyMemory .unit
         (UInt64.ofNat (Nat.pow 2 63)) with
-     | .ok (.vec _ c _, _) => Nat.beq c.toNat 0
+     | .ok (.vec _ c _) _ => Nat.beq c.toNat 0
      | _ => false) = true :=
   rfl
 

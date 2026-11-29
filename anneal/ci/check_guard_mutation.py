@@ -188,6 +188,7 @@ SEMANTICS_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     ),
     "Trusted/MirSemantics/CoreContracts": (
         "Trusted/MirSemantics/CoreContracts",
+        "Trusted/MirSemantics/AllocContracts",
         "Trusted/MirSemantics/Step",
         "Trusted/MirSemantics/Boundary",
     ),
@@ -3844,18 +3845,19 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execSliceSubslice validates the input slice reference at its own "
+            "execSliceSubsliceOutcome validates the input slice reference at its "
+            "own "
             "mutability"
         ),
         anchor=(
             "    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with\n"
-            "    | .error k => .error k\n"
+            "    | .error k => .fault k\n"
             "    | .ok () =>\n"
             "      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then"
         ),
         replacement=(
             "    match refValidInMem m reqMut (.slice elem) (.slicePtr p len) with\n"
-            "    | .error k => .error k\n"
+            "    | .error k => .fault k\n"
             "    | .ok () =>\n"
             "      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then"
         ),
@@ -4422,22 +4424,22 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="step_v2_core_call_partial_eq_ne_routed",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
-        description="execCoreCallWithMem routes CoreCallOp.partialEqNe to execCoreCallOp",
+        description="execCoreCallWithMemOutcome routes CoreCallOp.partialEqNe to execCoreCallOp",
         anchor=(
             "  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _\n"
             "  | .arrayEq _ _\n"
             "  | .partialEqNe _ =>\n"
             "    match execCoreCallOp m op args dstTy with\n"
-            "    | .ok v => .ok (v, m)\n"
-            "    | .error k => .error k\n"
+            "    | .ok v => .ok v m\n"
+            "    | .error k => .fault k\n"
             "  | .sliceIndexRange _ _"
         ),
         replacement=(
             "  | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _\n"
             "  | .arrayEq _ _ =>\n"
             "    match execCoreCallOp m op args dstTy with\n"
-            "    | .ok v => .ok (v, m)\n"
-            "    | .error k => .error k\n"
+            "    | .ok v => .ok v m\n"
+            "    | .error k => .fault k\n"
             "  | .partialEqNe _ | .sliceIndexRange _ _"
         ),
         fixture_module="StepRefutations",
@@ -5443,8 +5445,8 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description="Vec::with_capacity stores capacity 0 when it allocates no bytes",
-        anchor="        .ok (.vec (danglingAligned lay.alignLog2) 0 0, m)",
-        replacement="        .ok (.vec (danglingAligned lay.alignLog2) cap 0, m)",
+        anchor="        .ok (.vec (danglingAligned lay.alignLog2) 0 0) m",
+        replacement="        .ok (.vec (danglingAligned lay.alignLog2) cap 0) m",
         fixture_module="StepRefutations",
         theorem_name="refute_alloc_vec_with_capacity_zero_bytes_cap",
     ),
@@ -5452,7 +5454,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="alloc_resize_data_only",
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
-        description="evalVecResize admits only data elements",
+        description="evalVecResizeOutcome admits only data elements",
         anchor=(
             "  if !isSupportedV2DataTy elem || !checkValV2 value elem then"
         ),
@@ -5466,16 +5468,16 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="alloc_extend_from_slice_data_only",
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
-        description="evalVecExtendFromSlice admits only data elements",
+        description="evalVecExtendFromSliceOutcome admits only data elements",
         anchor=(
             "  if !isSupportedV2DataTy elem then\n"
-            "    .error .unsupported\n"
+            "    .fault .unsupported\n"
             "  else\n"
             "    match readVecFromRef m true elem selfPtr,"
         ),
         replacement=(
             "  if false then\n"
-            "    .error .unsupported\n"
+            "    .fault .unsupported\n"
             "  else\n"
             "    match readVecFromRef m true elem selfPtr,"
         ),
@@ -5839,7 +5841,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
     ),
     # ------------------------------------------------------------------
     # Additional Profile v2 silent-saturation, aliasing, negative-offset,
-    # slice/thin-ref validity, and provenance-free deref guards (63 guards)
+    # slice/thin-ref validity, and provenance-free deref guards (69 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="mem_v2_slice_get_unchecked_inverted",
@@ -6615,22 +6617,23 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp .optionUnwrap validates unwrapped Option<&T> "
+            "execCoreContractOpOutcome .optionUnwrap validates unwrapped "
+            "Option<&T> "
             "reference payloads via refsValidInMem"
         ),
         anchor=(
             "      | some v =>\n"
             "        if !refsValidInMem m inner v then\n"
-            "          .error .undefined\n"
+            "          .fault .undefined\n"
             "        else\n"
-            "          .ok (v, m)"
+            "          .ok v m"
         ),
         replacement=(
             "      | some v =>\n"
             "        if false then\n"
-            "          .error .undefined\n"
+            "          .fault .undefined\n"
             "        else\n"
-            "          .ok (v, m)"
+            "          .ok v m"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_core_contracts_option_unwrap_refs_valid",
@@ -6746,7 +6749,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp rejects signed operands on .numNextPowerOfTwo "
+            "execCoreContractOpOutcome rejects signed operands on .numNextPowerOfTwo "
             "as .unsupported"
         ),
         anchor=(
@@ -6766,7 +6769,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp rejects signed operands on .numNextMultipleOf "
+            "execCoreContractOpOutcome rejects signed operands on .numNextMultipleOf "
             "as .unsupported"
         ),
         anchor=(
@@ -6809,7 +6812,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="core_contracts_div_ceil_div_zero_trap",
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
-        description="execCoreContractOp .numDivCeil traps via corePanicTrap when rhs = 0",
+        description="execCoreContractOpOutcome .numDivCeil traps via corePanicTrap when rhs = 0",
         anchor=(
             "      if Nat.beq r 0 then\n"
             "        .error corePanicTrap\n"
@@ -6831,7 +6834,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp rejects signed operands on .numDivCeil as "
+            "execCoreContractOpOutcome rejects signed operands on .numDivCeil as "
             ".unsupported"
         ),
         anchor=(
@@ -6853,7 +6856,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp .numCheckedShl returns None when rhs >= BITS"
+            "execCoreContractOpOutcome .numCheckedShl returns None when rhs >= BITS"
         ),
         anchor=(
             "      let amt := (truncateBits .i32 rSv.bits).toNat\n"
@@ -6937,7 +6940,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execCoreContractOp .numIsMultipleOf rejects signed integers as "
+            "execCoreContractOpOutcome .numIsMultipleOf rejects signed integers as "
             ".unsupported"
         ),
         anchor=(
@@ -6984,11 +6987,21 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         anchor=(
             "  else if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then\n"
-            "    .fault .undefined"
+            "    .fault .undefined\n"
+            "  else\n"
+            "    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with\n"
+            "    | .error k => .fault k\n"
+            "    | .ok () =>\n"
+            "      if !Nat.ble mid len.toNat then"
         ),
         replacement=(
             "  else if false then\n"
-            "    .fault .undefined"
+            "    .fault .undefined\n"
+            "  else\n"
+            "    match refValidInMem m inMut (.slice elem) (.slicePtr p len) with\n"
+            "    | .error k => .fault k\n"
+            "    | .ok () =>\n"
+            "      if !Nat.ble mid len.toNat then"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_core_contracts_split_at_mut_no_shared_upgrade",
@@ -7046,67 +7059,23 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
-        guard_id="step_v2_split_at_panic_dispatch",
-        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
-        target_module="Trusted/MirSemantics/Step",
-        description=(
-            "evalTerminatorV2 routes .sliceSplitAt .panicked through "
-            "evalCorePanicAbort so --panic unwind, local panic handlers, and "
-            "cleanup unwinds stay .fault .unsupported"
-        ),
-        anchor=(
-            "              | .panicked =>\n"
-            "                evalCorePanicAbort panicStrategy unwind\n"
-            "                  (extractCallerMemory callerMem mem1) hasLocalPanicHandler"
-        ),
-        replacement=(
-            "              | .panicked =>\n"
-            "                .done (.aborted (extractCallerMemory callerMem mem1))"
-        ),
-        fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_split_at_panic_dispatch",
-        needs_wf_helper=False,
-    ),
-    MirSemanticsGuard(
-        guard_id="step_v2_split_at_abort_extract_caller_mem",
-        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
-        target_module="Trusted/MirSemantics/Step",
-        description=(
-            "evalTerminatorV2 .sliceSplitAt panic-abort preserves pre-abort "
-            "caller memory mutations via extractCallerMemory"
-        ),
-        anchor=(
-            "              | .panicked =>\n"
-            "                evalCorePanicAbort panicStrategy unwind\n"
-            "                  (extractCallerMemory callerMem mem1) hasLocalPanicHandler"
-        ),
-        replacement=(
-            "              | .panicked =>\n"
-            "                evalCorePanicAbort panicStrategy unwind\n"
-            "                  callerMem hasLocalPanicHandler"
-        ),
-        fixture_module="StepRefutations",
-        theorem_name="refute_step_v2_split_at_abort_extract_caller_mem",
-        needs_wf_helper=False,
-    ),
-    MirSemanticsGuard(
         guard_id="core_contracts_array_subslice_len_u64_bound",
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execArraySubslice rejects array lengths >= 2^64 before "
+            "execArraySubsliceOutcome rejects array lengths >= 2^64 before "
             "converting len to UInt64"
         ),
         anchor=(
-            "noncomputable def execArraySubslice (m : MemoryState)\n"
+            "noncomputable def execArraySubsliceOutcome (m : MemoryState)\n"
             "    (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)\n"
-            "    (startOff endOff : Nat) : Except FaultKind (Val × MemoryState) :=\n"
+            "    (startOff endOff : Nat) : CoreCallOutcome :=\n"
             "  if !isSizedNoRefV2Ty elem || !Nat.blt len (Nat.pow 2 64) then"
         ),
         replacement=(
-            "noncomputable def execArraySubslice (m : MemoryState)\n"
+            "noncomputable def execArraySubsliceOutcome (m : MemoryState)\n"
             "    (reqMut inMut : Mutability) (elem : MirTy) (len : Nat) (p : PtrVal)\n"
-            "    (startOff endOff : Nat) : Except FaultKind (Val × MemoryState) :=\n"
+            "    (startOff endOff : Nat) : CoreCallOutcome :=\n"
             "  if !isSizedNoRefV2Ty elem then"
         ),
         fixture_module="StepRefutations",
@@ -7118,22 +7087,22 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execArraySubslice rejects upgrading a shared &[T; N] reference "
+            "execArraySubsliceOutcome rejects upgrading a shared &[T; N] reference "
             "to &mut [T]"
         ),
         anchor=(
             "  if !isSizedNoRefV2Ty elem || !Nat.blt len (Nat.pow 2 64) then\n"
-            "    .error .unsupported\n"
+            "    .fault .unsupported\n"
             "  else if Mutability.beq inMut .shared && Mutability.beq reqMut .mut then\n"
-            "    .error .undefined\n"
+            "    .fault .undefined\n"
             "  else\n"
             "    match refValidInMem m inMut (.array elem len) (.ptr p) with"
         ),
         replacement=(
             "  if !isSizedNoRefV2Ty elem || !Nat.blt len (Nat.pow 2 64) then\n"
-            "    .error .unsupported\n"
+            "    .fault .unsupported\n"
             "  else if false then\n"
-            "    .error .undefined\n"
+            "    .fault .undefined\n"
             "  else\n"
             "    match refValidInMem m inMut (.array elem len) (.ptr p) with"
         ),
@@ -7146,30 +7115,130 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
         target_module="Trusted/MirSemantics/CoreContracts",
         description=(
-            "execArraySubslice validates the full &[T; N] array extent via "
-            "refValidInMem before delegating to execSliceSubslice"
+            "execArraySubsliceOutcome validates the full &[T; N] array extent via "
+            "refValidInMem before delegating to execSliceSubsliceOutcome"
         ),
         anchor=(
             "    match refValidInMem m inMut (.array elem len) (.ptr p) with\n"
-            "    | .error k => .error k\n"
+            "    | .error k => .fault k\n"
             "    | .ok () =>\n"
-            "      execSliceSubslice m reqMut inMut elem p (UInt64.ofNat len) startOff\n"
-            "        endOff"
+            "      execSliceSubsliceOutcome m reqMut inMut elem p (UInt64.ofNat len)\n"
+            "        startOff endOff"
         ),
         replacement=(
             "    match Except.ok () with\n"
-            "    | .error k => .error k\n"
+            "    | .error k => .fault k\n"
             "    | .ok () =>\n"
-            "      execSliceSubslice m reqMut inMut elem p (UInt64.ofNat len) startOff\n"
-            "        endOff"
+            "      execSliceSubsliceOutcome m reqMut inMut elem p (UInt64.ofNat len)\n"
+            "        startOff endOff"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_core_contracts_array_subslice_ref_valid",
         needs_wf_helper=False,
     ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_subslice_oob_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "execSliceSubsliceOutcome reports an out-of-bounds range as a panic, "
+            "not a fault"
+        ),
+        anchor=(
+            "      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then\n"
+            "        .panicked"
+        ),
+        replacement=(
+            "      if !Nat.ble startOff endOff || !Nat.ble endOff len.toNat then\n"
+            "        .fault .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_subslice_oob_panics",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_split_at_oob_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "execSliceSplitAtOutcome reports mid > len as a panic, not a fault"
+        ),
+        anchor=(
+            "      if !Nat.ble mid len.toNat then\n"
+            "        .panicked"
+        ),
+        replacement=(
+            "      if !Nat.ble mid len.toNat then\n"
+            "        .fault .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_split_at_oob_panics",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_option_unwrap_none_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "execCoreContractOpOutcome reports Option::unwrap on None as a panic, "
+            "not a fault"
+        ),
+        anchor=(
+            "      | none => .panicked"
+        ),
+        replacement=(
+            "      | none => .fault .unsupported"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_option_unwrap_none_panics",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_core_call_panic_dispatch",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalTerminatorV2 routes a returning core call panic through "
+            "evalCorePanicAbort, so it stays .unsupported under --panic unwind"
+        ),
+        anchor=(
+            "            | .panicked =>\n"
+            "              evalCorePanicAbort panicStrategy unwind\n"
+            "                (extractCallerMemory callerMem mem1) hasLocalPanicHandler"
+        ),
+        replacement=(
+            "            | .panicked =>\n"
+            "              .done (.aborted (extractCallerMemory callerMem mem1))"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_core_call_panic_dispatch",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_core_call_panic_caller_mem",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "evalTerminatorV2 reports post-call caller memory when a returning "
+            "core call panic aborts"
+        ),
+        anchor=(
+            "            | .panicked =>\n"
+            "              evalCorePanicAbort panicStrategy unwind\n"
+            "                (extractCallerMemory callerMem mem1) hasLocalPanicHandler"
+        ),
+        replacement=(
+            "            | .panicked =>\n"
+            "              evalCorePanicAbort panicStrategy unwind\n"
+            "                callerMem hasLocalPanicHandler"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_core_call_panic_caller_mem",
+        needs_wf_helper=False,
+    ),
     # ------------------------------------------------------------------
     # Profile v2 heap allocation (`Vec`/`Box`), unit aggregate, sysroot call,
-    # and core call guards (26 guards)
+    # and core call guards (34 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="alloc_vec_valid_unsupported_elem",
@@ -7230,7 +7299,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "ensureVecCapacity allows ZST Vec growth up to 2^64 - 1 without "
+            "ensureVecCapacityOutcome allows ZST Vec growth up to 2^64 - 1 without "
             "mutating self.cap (matching RawVecInner::capacity(0) = usize::MAX)"
         ),
         anchor=(
@@ -7303,18 +7372,18 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "evalVecWithCapacity faults .unsupported (capacity-overflow "
-            "panic) when capacity * size exceeds isize::MAX"
+            "evalVecWithCapacityOutcome panics (capacity overflow) when "
+            "capacity * size exceeds isize::MAX"
         ),
         anchor=(
             "      let totalBytes := cap.toNat * lay.size\n"
             "      if !Nat.blt totalBytes isizeMaxBytes then\n"
-            "        .error .unsupported"
+            "        .panicked"
         ),
         replacement=(
             "      let totalBytes := cap.toNat * lay.size\n"
             "      if false then\n"
-            "        .error .unsupported"
+            "        .panicked"
         ),
         fixture_module="AllocRefutations",
         theorem_name="refute_alloc_vec_with_capacity_overflow",
@@ -7326,19 +7395,124 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
         target_module="Trusted/MirSemantics/AllocContracts",
         description=(
-            "evalVecIndex faults .unsupported (bounds-check panic) when "
-            "idx >= len, even inside the capacity"
+            "evalVecIndexOutcome panics (bounds check) when idx >= len, even "
+            "inside the capacity"
         ),
         anchor=(
             "    if !Nat.blt idx.toNat v.len.toNat then\n"
-            "      .error .unsupported"
+            "      .panicked"
         ),
         replacement=(
             "    if false then\n"
-            "      .error .unsupported"
+            "      .panicked"
         ),
         fixture_module="AllocRefutations",
         theorem_name="refute_alloc_vec_index_oob",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_with_capacity_overflow_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "evalVecWithCapacityOutcome reports a capacity overflow as a panic, "
+            "which aborts under --panic abort, not a fault"
+        ),
+        anchor=(
+            "      if !Nat.blt totalBytes isizeMaxBytes then\n"
+            "        .panicked"
+        ),
+        replacement=(
+            "      if !Nat.blt totalBytes isizeMaxBytes then\n"
+            "        .fault .unsupported"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_with_capacity_overflow_panics",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_index_oob_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "evalVecIndexOutcome reports an out-of-bounds index as a panic, not "
+            "a fault"
+        ),
+        anchor=(
+            "    if !Nat.blt idx.toNat v.len.toNat then\n"
+            "      .panicked"
+        ),
+        replacement=(
+            "    if !Nat.blt idx.toNat v.len.toNat then\n"
+            "      .fault .unsupported"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_index_oob_panics",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_grow_capacity_overflow_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "ensureVecCapacityOutcome reports a failed vecGrowCap as a panic "
+            "(none), not a fault"
+        ),
+        anchor=(
+            "    match vecGrowCap lay.size v.cap.toNat minCap with\n"
+            "    | none => none"
+        ),
+        replacement=(
+            "    match vecGrowCap lay.size v.cap.toNat minCap with\n"
+            "    | none => some (.error .unsupported)"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_grow_capacity_overflow_panics",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_reserve_len_overflow_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "evalVecReserveOutcome reports an overflowing len + additional as a "
+            "panic, not a fault"
+        ),
+        anchor=(
+            "    if !Nat.blt minCap (Nat.pow 2 64) then\n"
+            "      .panicked"
+        ),
+        replacement=(
+            "    if !Nat.blt minCap (Nat.pow 2 64) then\n"
+            "      .fault .unsupported"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_reserve_len_overflow_panics",
+        sanity_module="AllocSanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="alloc_vec_extend_len_overflow_panics",
+        target_file="trusted/lean/Trusted/MirSemantics/AllocContracts.lean",
+        target_module="Trusted/MirSemantics/AllocContracts",
+        description=(
+            "evalVecExtendFromSliceOutcome reports an overflowing len + srcLen "
+            "as a panic, not a fault"
+        ),
+        anchor=(
+            "      if !Nat.blt newLen (Nat.pow 2 64) then\n"
+            "        .panicked"
+        ),
+        replacement=(
+            "      if !Nat.blt newLen (Nat.pow 2 64) then\n"
+            "        .fault .unsupported"
+        ),
+        fixture_module="AllocRefutations",
+        theorem_name="refute_alloc_vec_extend_len_overflow_panics",
         sanity_module="AllocSanity",
         needs_wf_helper=False,
     ),

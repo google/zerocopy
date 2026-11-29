@@ -1864,8 +1864,9 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
-      dsimp only [argValues, execCoreCallOpWithMem, execAllocCoreCall, execCoreCallWithMem,
-        execCoreCallOp]
+      dsimp only [argValues, execCoreCallOpWithMemOutcome,
+        execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+        execCoreCallWithMemOutcome, execCoreCallOp]
       rw [ite_bool_false]; rotate_left; decide
       rw [pb_refValid_arr_of
         (p := { allocId := some aa, offsetBytes := UInt64.ofNat (pa.offsetBytes.toNat + 0) })
@@ -2077,8 +2078,9 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
       dsimp only [evalArgOperandsV2, evalOperandToSlotV2]
       rw [readPlaceV2_move_local (by rfl) (by rfl) (by decide) (by rfl)]
-      dsimp only [argValues, execCoreCallOpWithMem, execAllocCoreCall, execCoreCallWithMem,
-        execCoreCallOp]
+      dsimp only [argValues, execCoreCallOpWithMemOutcome,
+        execAllocCoreCallOutcome, execAllocCoreCallInfallible,
+        execCoreCallWithMemOutcome, execCoreCallOp]
       rw [ite_bool_false]; rotate_left; decide
       rw [pb_refValid_arr_of
         (p := { allocId := some aa, offsetBytes := UInt64.ofNat (pa.offsetBytes.toNat + 0) })

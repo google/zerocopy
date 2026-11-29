@@ -26,9 +26,10 @@ Three facts about the Profile v2 `Vec` contracts of
 `.ok` (a failing call is a fault and needs no proof):
 
 1. `vecPush_len_lt`: a successful `Vec::push` started from a length `len`
-   with `len + 1 < 2^64`, because `ensureVecCapacity` with `minCap = len + 1`
-   either finds `minCap ≤ cap` or passes the first check of `vecGrowCap`.
-   `vecPush_shape` gives the shape of the arguments of a successful push.
+   with `len + 1 < 2^64`, because `ensureVecCapacityOutcome` with
+   `minCap = len + 1` either finds `minCap ≤ cap` or passes the first check of
+   `vecGrowCap`. `vecPush_shape` gives the shape of the arguments of a
+   successful push.
 2. `vecIndexMut_elem`: `Vec::index_mut` returns a pointer `k * size` bytes
    past the start of the buffer, for an index `k < len`, without wrapping.
 3. `vecPush_bytes_frame`: a successful `Vec::push` leaves every typed load
@@ -41,11 +42,11 @@ Three facts about the Profile v2 `Vec` contracts of
 /-- The arguments of a successful `Vec::push`. -/
 theorem vecPush_shape {m m' : MemoryState} {ta : List (MirTy × Val)}
     {ty : MirTy} {v : Val}
-    (h : execCoreCallOpWithMem m .vecPush ta ty = .ok (v, m')) :
+    (h : execCoreCallOpWithMemOutcome m .vecPush ta ty = .ok v m') :
     ∃ elem sp valTy val,
       ta = [(.ref .mut (.vec elem), .ptr sp), (valTy, val)] := by
   revert h
-  unfold execCoreCallOpWithMem execAllocCoreCall
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
   cases ta with
   | nil => intro h; cases h
   | cons a rest =>
@@ -72,20 +73,21 @@ theorem vecPush_shape {m m' : MemoryState} {ta : List (MirTy × Val)}
           | _ => intro h; cases h
       | _ => intro h; cases h
 
-/-- The steps of a successful `evalVecPush`: read the handle, ensure
+/-- The steps of a successful `evalVecPushOutcome`: read the handle, ensure
 capacity, write the element (unless it is zero-sized), and write the handle
 back. -/
 theorem evalVecPush_parts {m m' : MemoryState} {elem : MirTy} {sp : PtrVal}
-    {val : Val} (h : evalVecPush m elem sp val = .ok m') :
+    {val v : Val} (h : evalVecPushOutcome m elem sp val = .ok v m') :
     ∃ vm lay m1 v1 m2, readVecFromRef m true elem sp = .ok vm ∧
       layoutOfTyV2 elem = some lay ∧
-      ensureVecCapacity m lay vm (vm.len.toNat + 1) = .ok (m1, v1) ∧
+      ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) =
+        some (.ok (m1, v1)) ∧
       (m2 = m1 ∨ ∃ baid off bs, v1.ptr.allocId = some baid ∧
         writeBytes m1 ⟨baid, off⟩ lay.alignLog2 bs = .ok m2) ∧
       writeVecToRef m2 sp
         { elem := v1.elem, ptr := v1.ptr, cap := v1.cap,
           len := UInt64.ofNat (vm.len.toNat + 1) } = .ok m' := by
-  unfold evalVecPush at h
+  unfold evalVecPushOutcome at h
   cases hC : (!checkValV2 val elem) with
   | true => rw [iteT _ hC] at h; cases h
   | false =>
@@ -103,33 +105,38 @@ theorem evalVecPush_parts {m m' : MemoryState} {elem : MirTy} {sp : PtrVal}
         | ok valBytes =>
           rw [hE] at h
           dsimp only at h
-          cases hEn : ensureVecCapacity m lay vm (vm.len.toNat + 1) with
-          | error k => rw [hEn] at h; cases h
-          | ok r1 =>
-            cases r1 with
-            | mk m1 v1 =>
-              rw [hEn] at h
-              dsimp only at h
-              cases hZ : Nat.beq lay.size 0 with
-              | true =>
-                rw [iteT _ hZ] at h
+          cases hEn : ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) with
+          | none => rw [hEn] at h; cases h
+          | some r0 =>
+            cases r0 with
+            | error k => rw [hEn] at h; cases h
+            | ok r1 =>
+              cases r1 with
+              | mk m1 v1 =>
+                rw [hEn] at h
                 dsimp only at h
-                exact ⟨vm, lay, m1, v1, m1, rfl, rfl, hEn, .inl rfl, h⟩
-              | false =>
-                rw [iteF _ hZ] at h
-                cases hp1 : v1.ptr.allocId with
-                | none => rw [hp1] at h; cases h
-                | some baid =>
-                  rw [hp1] at h
+                cases hZ : Nat.beq lay.size 0 with
+                | true =>
+                  rw [iteT _ hZ] at h
                   dsimp only at h
-                  cases hW : writeBytes m1 ⟨baid, v1.ptr.offsetBytes.toNat +
-                      v1.len.toNat * lay.size⟩ lay.alignLog2 valBytes with
-                  | error k => rw [hW] at h; cases h
-                  | ok m2 =>
-                    rw [hW] at h
+                  exact ⟨vm, lay, m1, v1, m1, rfl, rfl, hEn, .inl rfl,
+                    (unitOutcomeOfExcept_ok h).2⟩
+                | false =>
+                  rw [iteF _ hZ] at h
+                  cases hp1 : v1.ptr.allocId with
+                  | none => rw [hp1] at h; cases h
+                  | some baid =>
+                    rw [hp1] at h
                     dsimp only at h
-                    exact ⟨vm, lay, m1, v1, m2, rfl, rfl, hEn,
-                      .inr ⟨baid, _, _, hp1, hW⟩, h⟩
+                    cases hW : writeBytes m1 ⟨baid, v1.ptr.offsetBytes.toNat +
+                        v1.len.toNat * lay.size⟩ lay.alignLog2 valBytes with
+                    | error k => rw [hW] at h; cases h
+                    | ok m2 =>
+                      rw [hW] at h
+                      dsimp only at h
+                      exact ⟨vm, lay, m1, v1, m2, rfl, rfl, hEn,
+                        .inr ⟨baid, _, _, hp1, hW⟩,
+                        (unitOutcomeOfExcept_ok h).2⟩
 
 /-! ## Part II: The Length Bound of `Vec::push` -/
 
@@ -141,12 +148,13 @@ theorem vecGrowCap_lt {s c mc n : Nat} (h : vecGrowCap s c mc = some n) :
   | true => exact Nat.le_of_ble_eq_true hb
   | false => rw [hb] at h; cases h
 
-/-- A successful `ensureVecCapacity` asked for fewer than `2^64` slots. -/
+/-- A successful `ensureVecCapacityOutcome` asked for fewer than `2^64` slots.
+-/
 theorem ensureVecCapacity_lt {m m1 : MemoryState} {lay : LayoutData}
     {v v1 : VecModel} {minCap : Nat}
-    (h : ensureVecCapacity m lay v minCap = .ok (m1, v1)) :
+    (h : ensureVecCapacityOutcome m lay v minCap = some (.ok (m1, v1))) :
     minCap < Nat.pow 2 64 := by
-  unfold ensureVecCapacity at h
+  unfold ensureVecCapacityOutcome at h
   cases hA : (!Nat.ble v.len.toNat minCap) with
   | true => rw [iteT _ hA] at h; cases h
   | false =>
@@ -174,8 +182,8 @@ theorem ensureVecCapacity_lt {m m1 : MemoryState} {lay : LayoutData}
 /-- A successful `Vec::push` started from a length below `2^64 - 1`. -/
 theorem vecPush_len_lt {m m' : MemoryState} {elem valTy dstTy : MirTy}
     {sp : PtrVal} {val v : Val} {vm : VecModel}
-    (h : execCoreCallOpWithMem m .vecPush
-      [(.ref .mut (.vec elem), .ptr sp), (valTy, val)] dstTy = .ok (v, m'))
+    (h : execCoreCallOpWithMemOutcome m .vecPush
+      [(.ref .mut (.vec elem), .ptr sp), (valTy, val)] dstTy = .ok v m')
     (hR : readVecFromRef m true elem sp = .ok vm) :
     vm.len.toNat + 1 < Nat.pow 2 64 := by
   let ⟨_, hP⟩ := vecPush_eval h
@@ -187,17 +195,18 @@ theorem vecPush_len_lt {m m' : MemoryState} {elem valTy dstTy : MirTy}
 
 /-! ## Part III: `Vec::index_mut` Offsets -/
 
-/-- A successful `Vec::index_mut` call runs `evalVecIndex`. -/
+/-- A successful `Vec::index_mut` call runs `evalVecIndexOutcome`. -/
 theorem vecIndexMut_eval {m m' : MemoryState} {ta : List (MirTy × Val)}
     {ty : MirTy} {v : Val}
-    (h : execCoreCallOpWithMem m .vecIndexMut ta ty = .ok (v, m')) :
-    m' = m ∧ ∃ elem sp sv,
+    (h : execCoreCallOpWithMemOutcome m .vecIndexMut ta ty = .ok v m') :
+    ∃ elem sp sv,
       ta = [(.ref .mut (.vec elem), .ptr sp),
         (.int .isize false, .scalar sv)] ∧
       MirTy.beq ty (.ref .mut elem) = true ∧
-      evalVecIndex m .mut elem sp (UInt64.ofNat sv.bits.toNat) = .ok v := by
+      evalVecIndexOutcome m .mut elem sp (UInt64.ofNat sv.bits.toNat) =
+        .ok v m' := by
   revert h
-  unfold execCoreCallOpWithMem execAllocCoreCall
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
   cases ta with
   | nil => intro h; cases h
   | cons a rest =>
@@ -233,13 +242,8 @@ theorem vecIndexMut_eval {m m' : MemoryState} {ta : List (MirTy × Val)}
                             cases hT : MirTy.beq ty (.ref .mut elem) with
                             | false => intro h; cases h
                             | true =>
-                              cases hV : evalVecIndex m .mut elem sp
-                                  (UInt64.ofNat sv.bits.toNat) with
-                              | error e => intro h; cases h
-                              | ok w =>
-                                intro h
-                                cases h
-                                exact ⟨rfl, elem, sp, sv, rfl, hT, hV⟩
+                              intro h
+                              exact ⟨elem, sp, sv, rfl, hT, h⟩
                         | _ => intro h; cases h
                     | _ => intro h; cases h
                   | _ => intro h; cases h
@@ -247,14 +251,15 @@ theorem vecIndexMut_eval {m m' : MemoryState} {ta : List (MirTy × Val)}
           | _ => intro h; cases h
       | _ => intro h; cases h
 
-/-- The steps of a successful `evalVecIndex` through `&mut`. -/
-theorem evalVecIndex_mut_parts {m : MemoryState} {elem : MirTy} {sp : PtrVal}
-    {i : UInt64} {v : Val} (h : evalVecIndex m .mut elem sp i = .ok v) :
-    ∃ vm lay q, readVecFromRef m true elem sp = .ok vm ∧
+/-- The steps of a successful `evalVecIndexOutcome` through `&mut`. -/
+theorem evalVecIndex_mut_parts {m m' : MemoryState} {elem : MirTy}
+    {sp : PtrVal} {i : UInt64} {v : Val}
+    (h : evalVecIndexOutcome m .mut elem sp i = .ok v m') :
+    m' = m ∧ ∃ vm lay q, readVecFromRef m true elem sp = .ok vm ∧
       layoutOfTyV2 elem = some lay ∧ i.toNat < vm.len.toNat ∧
       ptrAdvanceElem m lay.size vm.ptr i.toNat = .ok q ∧ v = .ptr q := by
   revert h
-  unfold evalVecIndex
+  unfold evalVecIndexOutcome
   dsimp only
   have hb : Mutability.beq Mutability.mut Mutability.mut = true := rfl
   rw [hb]
@@ -279,11 +284,11 @@ theorem evalVecIndex_mut_parts {m : MemoryState} {elem : MirTy} {sp : PtrVal}
           | error e => rw [hV] at h; cases h
           | ok u =>
             rw [hV] at h
-            injection h with h
-            exact ⟨vm, lay, q, rfl, rfl,
+            injection h with hv hm
+            exact ⟨hm.symm, vm, lay, q, rfl, rfl,
               Nat.le_of_ble_eq_true
                 (Anneal.InitLemmas.bool_not_false_eq_true hB),
-              hP, h.symm⟩
+              hP, hv.symm⟩
 
 /-- `ptrAdvanceElem` adds `n * sz` bytes without wrapping, provided that the
 pointer starts at offset `0` whenever the elements are not zero-sized. -/
@@ -422,7 +427,7 @@ theorem readVec_off_zero {m : MemoryState} {r : Bool} {elem : MirTy}
 destination-type check. -/
 theorem vecIndexMut_elem_ty {m m' : MemoryState} {ta : List (MirTy × Val)}
     {ty : MirTy} {v : Val}
-    (h : execCoreCallOpWithMem m .vecIndexMut ta ty = .ok (v, m')) :
+    (h : execCoreCallOpWithMemOutcome m .vecIndexMut ta ty = .ok v m') :
     m' = m ∧ ∃ sp rest elem vm lay k q,
       ta = (.ref .mut (.vec elem), .ptr sp) :: rest ∧
       MirTy.beq ty (.ref .mut elem) = true ∧
@@ -430,8 +435,8 @@ theorem vecIndexMut_elem_ty {m m' : MemoryState} {ta : List (MirTy × Val)}
       layoutOfTyV2 elem = some lay ∧ k < vm.len.toNat ∧ v = .ptr q ∧
       q.allocId = vm.ptr.allocId ∧
       q.offsetBytes.toNat = vm.ptr.offsetBytes.toNat + k * lay.size := by
-  let ⟨hm, elem, sp, sv, hta, hT, hE⟩ := vecIndexMut_eval h
-  let ⟨vm, lay, q, hR, hL, hk, hP, hv⟩ := evalVecIndex_mut_parts hE
+  let ⟨elem, sp, sv, hta, hT, hE⟩ := vecIndexMut_eval h
+  let ⟨hm, vm, lay, q, hR, hL, hk, hP, hv⟩ := evalVecIndex_mut_parts hE
   have hn : vm.len.toNat ≠ 0 := by
     intro h0
     rw [h0] at hk
@@ -445,7 +450,7 @@ valid `Vec`, for an index `k` below its length, and leaves memory
 unchanged. -/
 theorem vecIndexMut_elem {m m' : MemoryState} {ta : List (MirTy × Val)}
     {ty : MirTy} {v : Val}
-    (h : execCoreCallOpWithMem m .vecIndexMut ta ty = .ok (v, m')) :
+    (h : execCoreCallOpWithMemOutcome m .vecIndexMut ta ty = .ok v m') :
     m' = m ∧ ∃ t1 sp rest elem vm lay k q, ta = (t1, .ptr sp) :: rest ∧
       readVecFromRef m true elem sp = .ok vm ∧
       layoutOfTyV2 elem = some lay ∧ k < vm.len.toNat ∧ v = .ptr q ∧
@@ -480,8 +485,8 @@ allocation `b` leaves every typed load from `b` that is disjoint from the 24
 handle bytes unchanged. -/
 theorem vecPush_bytes_frame {m m' : MemoryState} {elem valTy dstTy : MirTy}
     {sp : PtrVal} {val v : Val} {vm : VecModel} {b : AllocId}
-    (h : execCoreCallOpWithMem m .vecPush
-      [(.ref .mut (.vec elem), .ptr sp), (valTy, val)] dstTy = .ok (v, m'))
+    (h : execCoreCallOpWithMemOutcome m .vecPush
+      [(.ref .mut (.vec elem), .ptr sp), (valTy, val)] dstTy = .ok v m')
     (hFresh : FreshV2 m) (hR : readVecFromRef m true elem sp = .ok vm)
     (hb : sp.allocId = some b) (hNe : vm.ptr.allocId ≠ some b)
     {ty : MirTy} {lay' : LayoutData} (hL' : layoutOfTyV2 ty = some lay')

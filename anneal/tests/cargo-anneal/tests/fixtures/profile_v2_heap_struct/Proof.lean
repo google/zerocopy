@@ -529,7 +529,7 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     (hArgs : evalArgOperandsV2 body.locals frame.locals mem args =
       .ok (typedArgs, locals1, mem))
     (hCall :
-      execCoreCallOpWithMem mem op typedArgs dstTy = .ok (resVal, mem2))
+      execCoreCallOpWithMemOutcome mem op typedArgs dstTy = .ok resVal mem2)
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
       .ok (locals2, mem3)) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
@@ -546,20 +546,7 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
   | immediate _ | indirect _ | partialTuple _ =>
-    dsimp only
-    cases op
-    case sliceSplitAt reqMut elem =>
-      have hC : execSliceSplitAtCall mem reqMut elem typedArgs dstTy =
-          .ok resVal mem2 := by
-        unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-          execCoreContractOp at hCall
-        dsimp only at hCall
-        cases h : execSliceSplitAtCall mem reqMut elem typedArgs dstTy with
-        | ok v m' => rw [h] at hCall; cases hCall; rfl
-        | panicked => rw [h] at hCall; cases hCall
-        | fault k => rw [h] at hCall; cases hCall
-      dsimp only; rw [hC]; dsimp only; rw [hWp]; rfl
-    all_goals (dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl)
+    dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl
 
 private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
     {mem : MemoryState} {cm : CallerMemory} {body : Body} {bb : BasicBlock}
@@ -1711,12 +1698,14 @@ private theorem evalStepV2_assign_ref_box_field {p : Program}
 private theorem execCoreCallOpWithMem_sliceLen {m : MemoryState}
     {p : PtrVal} {len : UInt64}
     (hRef : refValidInMem m .shared (.slice hashT) (.slicePtr p len) = .ok ()) :
-    execCoreCallOpWithMem m .sliceLen [(sliceRefT, .slicePtr p len)] usizeT =
+    execCoreCallOpWithMemOutcome m .sliceLen [(sliceRefT, .slicePtr p len)]
+        usizeT =
       .ok (.scalar
-        ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
-        m) := by
-  unfold execCoreCallOpWithMem execAllocCoreCall; dsimp only
-  unfold execCoreCallWithMem; dsimp only
+        ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
+        m := by
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+    execAllocCoreCallInfallible; dsimp only
+  unfold execCoreCallWithMemOutcome; dsimp only
   unfold execCoreCallOp; dsimp only
   rw [ib_false (!MirTy.beq usizeT usizeT) rfl]
   rw [hRef]

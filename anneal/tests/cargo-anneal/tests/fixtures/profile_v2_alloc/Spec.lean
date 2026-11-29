@@ -30,7 +30,8 @@ def vecWithCapSafety (q : Query) : Prop :=
   | _ => False
 
 /-- `push_one`'s caller obligation: growing the `Vec<u8>` behind the argument
-cannot overflow `isize::MAX` bytes, so `push` cannot panic. -/
+cannot overflow `isize::MAX` bytes, so `push` returns normally rather than
+aborting with capacity overflow under `--panic abort`. -/
 def pushOneSafety (q : Query) : Prop :=
   match q.args with
   | [.ptr selfPtr] =>
@@ -100,6 +101,8 @@ def boxNewDerefPost (p : Program) : Prop :=
                     , .init 0 none, .init 0 none, .init 0 none
                     , .init 0 none, .init 0 none ], true⟩ ]⟩⟩)
 
+/-- `vec_with_cap_arg` never faults and returns normally (without aborting
+with capacity overflow) whenever `vecWithCapSafety` holds. -/
 def vecWithCapPost (p : Program) : Prop :=
   match Trusted.MirSemantics.getElem? p.bodies 2 with
   | none => False
@@ -107,7 +110,9 @@ def vecWithCapPost (p : Program) : Prop :=
     ∀ (q : Query),
       ValidEntryArgsV2 body q →
       vecWithCapSafety q →
-      WellFormedV2 (entryProgForBody p 2) q
+      WellFormedV2 (entryProgForBody p 2) q ∧
+      ∃ (out : Out),
+        BehaviorV2 (entryProgForBody p 2) q (TerminalOut.returned out)
 
 def readSliceBoxLenPost (p : Program) : Prop :=
   match Trusted.MirSemantics.getElem? p.bodies 3 with
@@ -134,10 +139,10 @@ def readSliceBoxLenPost (p : Program) : Prop :=
                 ], q.callerMem⟩)
       | _ => False
 
-/-- `push_one` never faults, and on every normal return the `Vec<u8>` read back
-through the same `&mut` argument has one more element; its buffer starts with
-the old elements followed by `1`. This covers both the in-place and the
-growing `push`. -/
+/-- `push_one` never faults, returns normally (without aborting with capacity
+overflow), and on every normal return the `Vec<u8>` read back through the same
+`&mut` argument has one more element; its buffer starts with the old elements
+followed by `1`. This covers both the in-place and the growing `push`. -/
 def pushOnePost (p : Program) : Prop :=
   match Trusted.MirSemantics.getElem? p.bodies 4 with
   | none => False
@@ -146,6 +151,8 @@ def pushOnePost (p : Program) : Prop :=
       ValidEntryArgsV2 body q →
       pushOneSafety q →
       WellFormedV2 (entryProgForBody p 4) q ∧
+      (∃ (out : Out),
+        BehaviorV2 (entryProgForBody p 4) q (TerminalOut.returned out)) ∧
       ∀ (out : Out),
         BehaviorV2 (entryProgForBody p 4) q (TerminalOut.returned out) →
         match q.args with

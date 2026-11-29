@@ -479,14 +479,16 @@ result:
   which a contract with `EffectMaskV2.noAbort` rules out.
 - Under default `--panic unwind` (or in a crate with a crate-local
   `#[panic_handler]`), capture leaves `core::panicking` calls unlowered and
-  every failing `Assert`, `core::panicking` call, or out-of-bounds
-  `slice::{split_at, split_at_mut}` call faults (`.unsupported` or
-  `.undefined`), so a verified function never reaches one. Under
-  `--panic abort` (when the crate defines no crate-local `#[panic_handler]`),
-  failing non-optional safe `Assert`s, admitted `core::panicking` calls,
-  out-of-bounds `slice::{split_at, split_at_mut}` calls, and failing overflow
-  checks under `--overflow-checks` terminate as `.aborted` carrying
-  post-mutation caller memory; this satisfies
+  every failing `Assert`, `core::panicking` call, or safe panic of an admitted
+  `core`/`alloc` contract faults (`.unsupported` or `.undefined`), so a verified
+  function never reaches one. Under `--panic abort` (when the crate defines no
+  crate-local `#[panic_handler]`), failing non-optional safe `Assert`s, admitted
+  `core::panicking` calls, safe panics of admitted `core`/`alloc` contracts
+  (out-of-bounds slice and array ranges and `Vec` indices,
+  `slice::{split_at, split_at_mut}` past length, `Option::unwrap` on `None`, and
+  `Vec` capacity overflow), and failing overflow checks under
+  `--overflow-checks` terminate as `.aborted` carrying post-mutation caller
+  memory; this satisfies
   `WellFormed`/`BodyVerified`/`BodyVerifiedV2` without ruling out panics and
   leaves panic hooks and handlers (including downstream `#![no_std]` binary
   `#[panic_handler]`s) unverified. Proving panic-freedom under `--panic abort`
@@ -540,11 +542,11 @@ runtime behavior to the same panicking paths—than the one Anneal verified:
 - With `-Cpanic=unwind` in production when capture used `--panic abort`
   (without an explicit panic-freedom obligation such as
   `EffectMaskV2.noAbort`), failing non-optional safe assertions, admitted
-  `core::panicking` calls, out-of-bounds `slice::{split_at, split_at_mut}`
-  calls, and (under `--overflow-checks`) failing overflow checks that Anneal
-  admitted as terminal `.aborted` instead unwind across callers and run `Drop`
-  glue, which Anneal does not model; `cfg(panic = ...)` can also select
-  different code.
+  `core::panicking` calls, safe panics of admitted `core`/`alloc` contracts,
+  and (under `--overflow-checks`) failing overflow checks that Anneal admitted
+  as terminal `.aborted` instead unwind across callers and run `Drop` glue,
+  which Anneal does not model; `cfg(panic = ...)` can also select different
+  code.
 
 The production binary can therefore contain panic sites, unwinding paths, or
 other code that the verified MIR does not cover, and the proof says nothing
