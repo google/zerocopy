@@ -53,3 +53,72 @@ pub fn parse_miri_ret_line(line: &str) -> Result<MirValue, String> {
     }
     Err(format!("unknown Miri return line {line:?}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_bool_char_and_ordering_variants_parse_and_reject_invalid_inputs() {
+        assert_eq!(parse_miri_ret_line("UNIT"), Ok(MirValue::Unit));
+        for bad in ["UNIT ", "UNKNOWN"] {
+            let err = parse_miri_ret_line(bad).unwrap_err();
+            assert!(err.contains("unknown Miri return line"), "{bad}: {err}");
+        }
+
+        assert_eq!(parse_miri_ret_line("BOOL:true"), Ok(MirValue::Bool { value: true }));
+        assert_eq!(parse_miri_ret_line("BOOL: false "), Ok(MirValue::Bool { value: false }));
+        let bool_err = parse_miri_ret_line("BOOL:1").unwrap_err();
+        assert!(bool_err.contains("invalid BOOL payload"), "{bool_err}");
+
+        assert_eq!(parse_miri_ret_line("CHAR:65"), Ok(MirValue::Char { scalar: 65 }));
+        assert_eq!(parse_miri_ret_line("CHAR: 65 "), Ok(MirValue::Char { scalar: 65 }));
+        let char_err = parse_miri_ret_line("CHAR:abc").unwrap_err();
+        assert!(char_err.contains("invalid CHAR scalar"), "{char_err}");
+        let surr_err = parse_miri_ret_line("CHAR:55296").unwrap_err();
+        assert!(surr_err.contains("CHAR 55296 is not a Unicode scalar"), "{surr_err}");
+
+        for (raw, expected) in [
+            ("ORDERING:Less", OrderingKind::Less),
+            ("ORDERING:Equal", OrderingKind::Equal),
+            ("ORDERING:Greater", OrderingKind::Greater),
+        ] {
+            assert_eq!(parse_miri_ret_line(raw), Ok(MirValue::Ordering { value: expected }));
+        }
+        assert!(parse_miri_ret_line("ORDERING:Unordered").is_err());
+    }
+
+    #[test]
+    fn int_and_overflow_pair_variants_parse_and_reject_malformed_payloads() {
+        assert_eq!(
+            parse_miri_ret_line("INT:i32:-5"),
+            Ok(MirValue::Int { int_kind: IntKind::I32, bits: 0xFFFF_FFFB })
+        );
+        assert_eq!(
+            parse_miri_ret_line("INT:u64:42"),
+            Ok(MirValue::Int { int_kind: IntKind::U64, bits: 42 })
+        );
+        let int_malformed = parse_miri_ret_line("INT:i32").unwrap_err();
+        assert!(int_malformed.contains("malformed INT payload"), "{int_malformed}");
+        assert!(parse_miri_ret_line("INT:f32:1").is_err());
+        assert!(parse_miri_ret_line("INT:u8:256").is_err());
+        assert!(parse_miri_ret_line("INT:i32:abc").is_err());
+
+        assert_eq!(
+            parse_miri_ret_line("OVF:u8:12:true"),
+            Ok(MirValue::OverflowPair { int_kind: IntKind::U8, bits: 12, overflow: true })
+        );
+        assert_eq!(
+            parse_miri_ret_line("OVF:i16:-3: false "),
+            Ok(MirValue::OverflowPair { int_kind: IntKind::I16, bits: 0xFFFD, overflow: false })
+        );
+        for bad in ["OVF:u8", "OVF:u8:12"] {
+            let err = parse_miri_ret_line(bad).unwrap_err();
+            assert!(err.contains("malformed OVF payload"), "{bad}: {err}");
+        }
+        assert!(parse_miri_ret_line("OVF:f32:1:true").is_err());
+        assert!(parse_miri_ret_line("OVF:u8:256:true").is_err());
+        let flag_err = parse_miri_ret_line("OVF:u8:12:maybe").unwrap_err();
+        assert!(flag_err.contains("invalid OVF flag"), "{flag_err}");
+    }
+}
