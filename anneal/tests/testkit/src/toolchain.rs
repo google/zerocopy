@@ -631,18 +631,35 @@ mod tests {
         rel
     }
 
+    /// Stage an executable Unix script inside a short-lived `/bin/sh -ceu`
+    /// child process so the test runner itself never holds an `O_WRONLY`
+    /// descriptor to the script in its shared file-descriptor table while
+    /// sibling test threads call `Command::output()` (`fork()`/`execve()`
+    /// on Linux), avoiding intermittent `ETXTBSY` failures.
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        let out = Command::new("/bin/sh")
+            .arg("-ceu")
+            .arg("printf '%s' \"$2\" > \"$1\" && chmod 0755 \"$1\"")
+            .arg("sh")
+            .arg(path)
+            .arg(body)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stage executable script {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     #[test]
     fn cargo_subcommand_invocation_canonicalizes_relative_binary_and_workdir() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("rel-tool-bin");
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(&bin, b"#!/bin/sh\nprintf 'ran-from:%s' \"$CARGO_HOME\"\n")
-                .unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))
-                .unwrap();
-        }
+        write_executable_script(&bin, "#!/bin/sh\nprintf 'ran-from:%s' \"$CARGO_HOME\"\n");
         #[cfg(not(unix))]
         fs::write(&bin, b"stub").unwrap();
 
@@ -658,11 +675,8 @@ mod tests {
 
         #[cfg(unix)]
         let cargo_stub = {
-            use std::os::unix::fs::PermissionsExt;
             let stub = dir.path().join("fake-cargo");
-            fs::write(&stub, b"#!/bin/sh\nexec \"cargo-$1\"\n").unwrap();
-            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))
-                .unwrap();
+            write_executable_script(&stub, "#!/bin/sh\nexec \"cargo-$1\"\n");
             fs::canonicalize(&stub).unwrap()
         };
         #[cfg(not(unix))]
