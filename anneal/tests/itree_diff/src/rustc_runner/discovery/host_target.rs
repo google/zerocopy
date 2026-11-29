@@ -188,3 +188,36 @@ fn query_rustc_host_target_for_platform_with_timeout(
     validate_host_target_matches_platform(&triple, native_arch, native_os)?;
     Ok(triple)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_triple_rejects_invalid_chars_after_valid_arch_prefix() {
+        assert_eq!(
+            parse_and_validate_host_target_triple("host: x86_64-unknown-linux-gnu\n").unwrap(),
+            "x86_64-unknown-linux-gnu"
+        );
+        for line in [
+            "host: x86_64-unknown-linux/gnu",
+            "host: x86_64-unknown-linux\\gnu",
+            "host: x86_64-unknown-linux gnu",
+            "host: x86_64-unknown-linux\tgnu",
+            "host: x86_64-unknown-linux\x07gnu",
+        ] {
+            let err = parse_and_validate_host_target_triple(line).unwrap_err();
+            assert!(
+                err.contains("invalid characters in `rustc -vV` host triple"),
+                "unexpected error for {line:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn expected_native_os_maps_exe_suffix_case_insensitively() {
+        assert_eq!(expected_native_os_for_suffix(".exe"), "windows");
+        assert_eq!(expected_native_os_for_suffix(".EXE"), "windows");
+        assert_eq!(expected_native_os_for_suffix(""), env::consts::OS);
+    }
+}
