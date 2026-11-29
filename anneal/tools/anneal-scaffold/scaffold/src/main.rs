@@ -142,3 +142,70 @@ fn check_path(path: &Path) -> Result<(), Failure> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_usage(res: Result<(), Failure>, expected_substr: &str) {
+        match res {
+            Err(Failure::Usage(msg)) => {
+                assert!(
+                    msg.contains(expected_substr),
+                    "expected substring {expected_substr:?} in Usage({msg:?})"
+                );
+            }
+            Err(Failure::Rejected(msg)) => panic!("expected Failure::Usage, got Rejected({msg:?})"),
+            Ok(()) => panic!("expected Failure::Usage, got Ok(())"),
+        }
+    }
+
+    #[test]
+    fn set_mode_accepts_first_mode_and_rejects_conflicting_or_duplicate_modes() {
+        let mut write_slot = None;
+        assert!(set_mode(&mut write_slot, Mode::Write(PathBuf::from("out.lean"))).is_ok());
+        assert!(matches!(write_slot, Some(Mode::Write(ref p)) if p == Path::new("out.lean")));
+
+        let mut check_slot = None;
+        assert!(set_mode(&mut check_slot, Mode::Check(PathBuf::from("chk.lean"))).is_ok());
+        assert!(matches!(check_slot, Some(Mode::Check(ref p)) if p == Path::new("chk.lean")));
+
+        for (initial, second) in [
+            (Mode::Write("a.lean".into()), Mode::Check("b.lean".into())),
+            (Mode::Write("a.lean".into()), Mode::Write("b.lean".into())),
+            (Mode::Check("a.lean".into()), Mode::Write("b.lean".into())),
+            (Mode::Check("a.lean".into()), Mode::Check("b.lean".into())),
+        ] {
+            let mut slot = Some(initial);
+            let res = set_mode(&mut slot, second);
+            assert_usage(res, "give exactly one of --out or --check");
+        }
+
+        let mut dup_slot = None;
+        assert!(set_mode(&mut dup_slot, Mode::Write("a.lean".into())).is_ok());
+        assert_usage(set_mode(&mut dup_slot, Mode::Check("b.lean".into())), USAGE);
+    }
+
+    #[test]
+    fn check_path_rejects_empty_and_parent_dirs_while_accepting_normal_paths() {
+        for bad in ["", "..", "../out.lean", "a/../b.lean", "a/.."] {
+            let res = check_path(Path::new(bad));
+            assert_usage(res, "path must be non-empty and contain no `..` component:");
+            if !bad.is_empty() {
+                assert_usage(check_path(Path::new(bad)), bad);
+            }
+        }
+
+        for good in ["AutoScaffold.lean", "./dir/AutoScaffold.lean", "/tmp/a..b/out.lean"] {
+            assert!(check_path(Path::new(good)).is_ok(), "expected {good:?} to be accepted");
+        }
+    }
+
+    #[test]
+    fn constants_pin_usage_flags_and_capture_limit() {
+        assert_eq!(MAX_CAPTURE_BYTES, 512 * 1024 * 1024);
+        for required in ["--capture", "--out", "--check", "--module"] {
+            assert!(USAGE.contains(required), "USAGE missing {required}");
+        }
+    }
+}
