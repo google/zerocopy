@@ -146,3 +146,105 @@ fn copy_regular_tree_contents(source: &Path, destination: &Path) -> TestResult {
     }
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use super::*;
+
+    #[test]
+    fn owned_path_and_validate_case_name_reject_unsafe_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(owned_path(dir.path(), Path::new("a/b")).unwrap(), dir.path().join("a/b"));
+        for bad in ["", ".", "..", "a/../b", "/a"] {
+            assert!(owned_path(dir.path(), Path::new(bad)).is_err(), "{bad:?}");
+        }
+        let link = dir.path().join("link");
+        symlink(dir.path(), &link).unwrap();
+        assert!(owned_path(dir.path(), Path::new("link/file")).is_err());
+
+        assert!(validate_case_name("case_1").is_ok());
+        for bad in ["", ".", "..", "/a", "a/b", "a/"] {
+            assert!(validate_case_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn copy_regular_tree_checks_disjoint_symlinks_and_hardlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let sub = src_dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let src_file = sub.join("f.txt");
+        fs::write(&src_file, "new").unwrap();
+
+        // Overlapping source/destination directly and via symlink + `..`.
+        assert!(copy_regular_tree(&src_dir, &sub).is_err());
+        assert!(copy_regular_tree(&sub, &src_dir).is_err());
+        let src_link = dir.path().join("src_link");
+        symlink(&src_dir, &src_link).unwrap();
+        let other = dir.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        let alias = other.join("alias");
+        symlink(&src_dir, &alias).unwrap();
+        let aliased_out = alias.join("../src/out");
+        assert_eq!(
+            resolve_destination(&aliased_out).unwrap(),
+            src_dir.canonicalize().unwrap().join("out")
+        );
+        assert!(export_evidence(&src_dir, &aliased_out).unwrap_err().contains("disjoint"));
+
+        // Reject symlink source (direct, broken, and nested) and symlink dest.
+        let broken = dir.path().join("broken");
+        symlink(dir.path().join("missing"), &broken).unwrap();
+        assert!(
+            copy_regular_tree(&broken, &dir.path().join("d0"))
+                .unwrap_err()
+                .contains("expected regular fixture")
+        );
+        assert!(copy_regular_tree(&src_link, &dir.path().join("d1")).is_err());
+        let nested_src = dir.path().join("nested_src");
+        fs::create_dir_all(&nested_src).unwrap();
+        symlink(&src_file, nested_src.join("bad_link")).unwrap();
+        assert!(copy_regular_tree(&nested_src, &dir.path().join("d2")).is_err());
+        assert!(copy_regular_tree(&src_file, &src_link.join("x")).is_err());
+
+        // Replacing hard-linked destination preserves outside alias inode.
+        let outside = dir.path().join("outside.txt");
+        let dst_file = dir.path().join("dst.txt");
+        fs::write(&outside, "old").unwrap();
+        fs::hard_link(&outside, &dst_file).unwrap();
+        copy_regular_tree(&src_file, &dst_file).unwrap();
+        assert_eq!(fs::read_to_string(&dst_file).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "old");
+
+        // Recursive directory copy preserves subtrees.
+        let dst_dir = dir.path().join("dst_dir");
+        copy_regular_tree(&src_dir, &dst_dir).unwrap();
+        assert_eq!(fs::read_to_string(dst_dir.join("sub/f.txt")).unwrap(), "new");
+    }
+
+    #[test]
+    fn export_evidence_skips_installation_enforces_0700_and_disjoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("run");
+        fs::create_dir_all(src.join("installation/bin")).unwrap();
+        fs::create_dir_all(src.join("logs")).unwrap();
+        fs::write(src.join("installation/bin/tool"), "big").unwrap();
+        fs::write(src.join("logs/out.log"), "ok").unwrap();
+        fs::write(src.join("receipt.json"), "{}").unwrap();
+
+        assert!(export_evidence(&src, &src.join("sub")).is_err());
+        assert!(export_evidence(&src.join("logs"), &src).is_err());
+
+        let dst = dir.path().join("export");
+        fs::create_dir_all(&dst).unwrap();
+        fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+        export_evidence(&src, &dst).unwrap();
+        assert_eq!(fs::metadata(&dst).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!dst.join("installation").exists());
+        assert_eq!(fs::read_to_string(dst.join("logs/out.log")).unwrap(), "ok");
+        assert_eq!(fs::read_to_string(dst.join("receipt.json")).unwrap(), "{}");
+    }
+}
