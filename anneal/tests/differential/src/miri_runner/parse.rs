@@ -138,3 +138,66 @@ mod diag_origin;
 mod json_stderr;
 #[path = "parse/ret_line.rs"]
 mod ret_line;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_stderr_requires_aborting_summary_alongside_fatal_diagnostic() {
+        let ub_diag = "{\"$message_type\":\"diagnostic\",\
+            \"message\":\"Undefined Behavior: entering unreachable code\",\
+            \"level\":\"error\",\
+            \"spans\":[{\"file_name\":\"/tmp/h/harness.rs\"}],\
+            \"children\":[],\
+            \"rendered\":\"...\"}\n";
+        let missing_summary = parse_miri_output_with_token(Some(1), "", ub_diag, Some("deadbeef"));
+        assert!(
+            matches!(
+                missing_summary,
+                ObservedOutcome::ToolError { ref detail }
+                    if detail.contains("lacked clean aborting summary")
+            ),
+            "{missing_summary:?}"
+        );
+
+        let with_summary = format!(
+            "{ub_diag}{{\"$message_type\":\"diagnostic\",\
+             \"message\":\"aborting due to 1 previous error\",\
+             \"level\":\"error\",\"spans\":[],\"children\":[],\"rendered\":\"...\"}}\n"
+        );
+        let classified = parse_miri_output_with_token(Some(1), "", &with_summary, Some("deadbeef"));
+        assert!(
+            matches!(
+                classified,
+                ObservedOutcome::UndefinedBehavior { ref detail }
+                    if detail == "error: Undefined Behavior: entering unreachable code"
+            ),
+            "{classified:?}"
+        );
+    }
+
+    #[test]
+    fn ret_line_rejects_non_unicode_scalar_char_payloads() {
+        for bad in ["CHAR:55296", "CHAR:57343", "CHAR:1114112"] {
+            let err = parse_miri_ret_line(bad).unwrap_err();
+            assert!(err.contains("not a Unicode scalar"), "{bad}: {err}");
+        }
+        let outcome = parse_miri_output_with_token(
+            Some(0),
+            "ANNEAL_MIRI_RET:deadbeef=CHAR:55296\n",
+            "",
+            Some("deadbeef"),
+        );
+        assert!(
+            matches!(
+                outcome,
+                ObservedOutcome::ToolError { ref detail }
+                    if detail.contains("not a Unicode scalar")
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(parse_miri_ret_line("CHAR:97"), Ok(MirValue::Char { scalar: 97 }));
+        assert_eq!(parse_miri_ret_line("CHAR:1114111"), Ok(MirValue::Char { scalar: 1114111 }));
+    }
+}
