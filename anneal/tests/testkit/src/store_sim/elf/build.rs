@@ -119,3 +119,122 @@ pub fn build_elf64_image(spec: &Elf64Spec) -> Vec<u8> {
 fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::store_sim::elf::{Elf64Info, inspect_elf64};
+
+    fn u16_le(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes(b[off..off + 2].try_into().unwrap())
+    }
+    fn u32_le(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+    }
+    fn u64_le(b: &[u8], off: usize) -> u64 {
+        u64::from_le_bytes(b[off..off + 8].try_into().unwrap())
+    }
+    fn i64_le(b: &[u8], off: usize) -> i64 {
+        i64::from_le_bytes(b[off..off + 8].try_into().unwrap())
+    }
+
+    #[test]
+    fn align8_rounds_up_multiples_and_non_multiples() {
+        for (n, want) in [(0, 0), (1, 8), (7, 8), (8, 8), (9, 16), (16, 16)] {
+            assert_eq!(align8(n), want, "align8({n})");
+        }
+    }
+
+    #[test]
+    fn build_elf64_image_headers_dynamic_entries_and_inspect_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exec_spec = Elf64Spec {
+            is_shared_object: false,
+            pt_interp: Some("/lib/ld-test.so.2".into()),
+            dt_needed: vec!["liba.so".into(), "libb.so".into()],
+            dt_runpath: Some("/run/p".into()),
+            dt_rpath: Some("/old/p".into()),
+        };
+        let img = build_elf64_image(&exec_spec);
+        assert_eq!(&img[0..7], b"\x7fELF\x02\x01\x01");
+        assert_eq!((u16_le(&img, 16), u16_le(&img, 18), u32_le(&img, 20)), (2, 62, 1));
+        assert_eq!((u64_le(&img, 24), u64_le(&img, 32)), (0x0040_0000, 64));
+        assert_eq!((u16_le(&img, 52), u16_le(&img, 54), u16_le(&img, 56)), (64, 56, 3));
+
+        // PT_LOAD (0), PT_INTERP (1), PT_DYNAMIC (2)
+        let ph0 = (u32_le(&img, 64), u32_le(&img, 68), u64_le(&img, 72), u64_le(&img, 96));
+        assert_eq!(ph0, (1, 5, 0, img.len() as u64));
+        assert_eq!((u64_le(&img, 80), u64_le(&img, 88)), (0x0040_0000, 0x0040_0000));
+        assert_eq!((u64_le(&img, 104), u64_le(&img, 112)), (img.len() as u64, 0x1000));
+
+        let ph1_off = 64 + 56;
+        let interp_off = u64_le(&img, ph1_off + 8) as usize;
+        let interp_sz = u64_le(&img, ph1_off + 32) as usize;
+        assert_eq!((u32_le(&img, ph1_off), u32_le(&img, ph1_off + 4)), (3, 4));
+        assert_eq!(interp_off, 64 + 3 * 56);
+        assert_eq!(&img[interp_off..interp_off + interp_sz], b"/lib/ld-test.so.2\0");
+
+        let ph2_off = 64 + 2 * 56;
+        let dyn_off = u64_le(&img, ph2_off + 8) as usize;
+        let dyn_sz = u64_le(&img, ph2_off + 32) as usize;
+        assert_eq!((u32_le(&img, ph2_off), u32_le(&img, ph2_off + 4)), (2, 6));
+        assert_eq!(dyn_off, align8(interp_off + interp_sz));
+        assert_eq!(dyn_sz, 7 * 16);
+
+        let entries: Vec<(i64, u64)> = (0..7)
+            .map(|i| (i64_le(&img, dyn_off + i * 16), u64_le(&img, dyn_off + i * 16 + 8)))
+            .collect();
+        let strtab_off = (entries[4].1 - 0x0040_0000) as usize;
+        let strtab_len = entries[5].1 as usize;
+        let strtab = &img[strtab_off..strtab_off + strtab_len];
+        let cstr = |off: u64| {
+            let s = &strtab[off as usize..];
+            let nul = s.iter().position(|&b| b == 0).unwrap();
+            std::str::from_utf8(&s[..nul]).unwrap().to_string()
+        };
+        assert_eq!(strtab[0], 0);
+        assert_eq!(strtab_off + strtab_len, img.len());
+        assert_eq!(entries[0].0, 1);
+        assert_eq!(cstr(entries[0].1), "liba.so");
+        assert_eq!(entries[1].0, 1);
+        assert_eq!(cstr(entries[1].1), "libb.so");
+        assert_eq!(entries[2].0, 29);
+        assert_eq!(cstr(entries[2].1), "/run/p");
+        assert_eq!(entries[3].0, 15);
+        assert_eq!(cstr(entries[3].1), "/old/p");
+        assert_eq!((entries[4].0, entries[5].0, entries[6]), (5, 10, (0, 0)));
+
+        let exec_path = tmp.path().join("app");
+        fs::write(&exec_path, &img).unwrap();
+        assert_eq!(
+            inspect_elf64(&exec_path).unwrap(),
+            Elf64Info {
+                is_executable_or_dyn: true,
+                pt_interp: Some("/lib/ld-test.so.2".into()),
+                dt_needed: vec!["liba.so".into(), "libb.so".into()],
+                dt_runpath: Some("/run/p".into()),
+                dt_rpath: Some("/old/p".into()),
+            }
+        );
+
+        let dso_spec = Elf64Spec { is_shared_object: true, ..Default::default() };
+        let dso = build_elf64_image(&dso_spec);
+        assert_eq!((u16_le(&dso, 16), u16_le(&dso, 56)), (3, 2));
+        let dso_dyn = 64 + 56;
+        assert_eq!((u32_le(&dso, dso_dyn), u64_le(&dso, dso_dyn + 32)), (2, 3 * 16));
+        let dso_path = tmp.path().join("libfoo.so");
+        fs::write(&dso_path, &dso).unwrap();
+        assert_eq!(
+            inspect_elf64(&dso_path).unwrap(),
+            Elf64Info {
+                is_executable_or_dyn: true,
+                pt_interp: None,
+                dt_needed: Vec::new(),
+                dt_runpath: None,
+                dt_rpath: None,
+            }
+        );
+    }
+}
