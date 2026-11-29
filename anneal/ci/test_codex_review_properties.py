@@ -30,12 +30,16 @@ from codex_review_property_tests.carry_forward_probes import (
 from codex_review_property_tests.context_and_anchors import (
     ContextAndAnchorPropertyCases,
 )
+from codex_review_property_tests.delta_mutants import (
+    DeltaMutationPropertyCases,
+)
 
 
 class CodexReviewPropertyTests(
     CarryForwardPropertyCases,
     CarryForwardProbeSuite,
     ContextAndAnchorPropertyCases,
+    DeltaMutationPropertyCases,
     unittest.TestCase,
 ):
     pass

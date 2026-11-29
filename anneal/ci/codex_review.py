@@ -17,15 +17,20 @@ The default mode reads live inputs and prints proposed statuses. Explicit
 """
 
 import argparse
+import base64
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import difflib
+import functools
 import hashlib
 import json
 import io
 import os
+from pathlib import Path
 import re
 import sys
+import tomllib
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -78,9 +83,37 @@ GATE2_PANEL_SEAT_KEYS = frozenset({
 })
 GATE2_REVIEW_MODES = frozenset({"full", "delta"})
 # A delta review reads only the fix since the preceding full review, so it is
-# limited to non-TCB risk tiers and must seat both of these families.
-GATE2_DELTA_RISK_TIERS = frozenset({"tier0_docs", "tier1_code"})
+# restricted strictly to non-TCB, non-policy risk tiers (`tier0_docs` and
+# `tier1_code`), risk tier may never escalate, and both frontier families
+# must complete.
+GATE2_DELTA_TIER_RANK = {
+    "tier0_docs": 0,
+    "tier1_code": 1,
+}
+GATE2_DELTA_RISK_TIERS = frozenset(GATE2_DELTA_TIER_RANK)
 GATE2_DELTA_FAMILIES = frozenset({"claude", "gemini"})
+DELTA_MAX_FIX_LINES = 400
+DELTA_MAX_FIX_FILES = 25
+DELTA_MAX_FIX_FRACTION = 0.30
+DELTA_MAX_BLOB_BYTES = 4 * 1024 * 1024
+DELTA_MAX_BLOB_LINES = 50_000
+DELTA_MAX_MATCHER_WORK = 10_000_000
+DELTA_GENERATED_BASENAMES = frozenset({
+    "bundled_theory.json",
+})
+DELTA_GENERATED_SUFFIXES = (".stderr", ".expected")
+# Whole-blob fail-closed directive, waiver, and proof-escape scanners.
+# Any edited file containing one of these tokens in either its base or head
+# blob is rejected from delta mode and requires a full Gate 2 panel.
+_DELTA_ANNEAL_IDENT_RE = re.compile(r"\b(?:r#)?anneal\b")
+_DELTA_TRUSTED_IDENT_RE = re.compile(r"\b(?:r#)?trusted\b")
+DELTA_DIRECTIVE_RE = re.compile(
+    r"anneal-trust-tier:"
+    r"|\b(?:sorry|sorryAx|admit|axiom|native_decide|bv_decide|bv_check"
+    r"|implemented_by|csimp|ofReduceBool|trustCompiler)\b"
+)
+_DELTA_LEAN_EXTERN_RE = re.compile(r"\bextern\b")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 GATE2_PRIOR_FINDING_STATUSES = frozenset({"closed", "still_open", "unclear"})
 # Deletions remove evidence from the comments API. Record each deletion as an
 # immutable, uniquely named commit status on Anneal's initial commit. This
@@ -176,21 +209,10 @@ def review_snapshot(comments, reviews=(), authorized_reviewers=None):
                     item.get("state"), item.get("commit_id"), item.get("body"),
                 ))
     gate2_items.sort(key=lambda row: (row[0], str(row[1])))
-    # A delta review depends on every legacy Codex summary on the PR, not
-    # only the latest one or those with findings, so while any Gate 2 item is
-    # present an edit to any summary forces a recheck.
-    all_summaries = ()
-    if gate2_items:
-        all_summaries = tuple(sorted(
-            ((c.get("id"), c.get("created_at"), c.get("body"))
-             for c in comments if authentic_summary(c)),
-            key=lambda row: str(row[0]),
-        ))
     return (
         summary_snapshot(comments),
         codex_findings_snapshot(comments),
         tuple(gate2_items),
-        all_summaries,
     )
 
 
@@ -597,6 +619,51 @@ CARRY_FORWARD_POLICY_BASENAMES = frozenset({
 CARRY_FORWARD_POLICY_PREFIXES = (
     ".github/", "anneal/.github/", "skills/", "anneal/skills/",
 )
+# Review-governing config basenames blocked on delta base advances alongside
+# any dot-prefixed file or directory.
+DELTA_CONFIG_BASENAMES = CARRY_FORWARD_POLICY_BASENAMES | frozenset({
+    ".mcp.json", ".cursorrules", ".windsurfrules", ".clinerules",
+    ".envrc", ".gitattributes", ".gitmodules", ".dockerignore",
+})
+CI_POLICY_CONFIG_PATHS = frozenset({"ci/checks.toml", ".github/CODEOWNERS"})
+# Static defense-in-depth TCB, CI, workflow, policy, build/manifest/lock/pin,
+# skill, vendor, proc-macro, and executable-script surfaces excluded from delta
+# mode (in addition to every `.github/CODEOWNERS` and `ci/checks.toml` rule and
+# every dot-prefixed path).
+DELTA_PROTECTED_PATHS = CARRY_FORWARD_POLICY_PATHS | CI_POLICY_CONFIG_PATHS | frozenset({
+    "cargo.sh", "zerocopy/cargo.sh",
+    "anneal/theory/bundle-manifest.json",
+    "anneal/tests/cargo-anneal/tests/fixtures/starnix/source.json",
+})
+DELTA_PROTECTED_BASENAMES = CARRY_FORWARD_POLICY_BASENAMES | frozenset({
+    "root-manifest.sha256", "foundation-lock.json", "lake-manifest.json",
+    "library-lock.json", "bundle-manifest.json", "miri_oracle_pin.json",
+    "UPSTREAM_PIN.json",
+    "build.rs", "Makefile", "GNUmakefile", "Justfile",
+    "Dockerfile", "SKILL.md", "rustfmt.toml", "clippy.toml",
+})
+DELTA_PROTECTED_BASENAME_PREFIXES = (
+    "Cargo.toml", "Cargo.lock", "flake.",
+    "lakefile", "lean-toolchain", "rust-toolchain",
+)
+DELTA_PROTECTED_PREFIXES = CARRY_FORWARD_POLICY_PREFIXES + (
+    "anneal/trusted/",
+    "anneal/ci/", "ci/", "zerocopy/ci/",
+    "anneal/vendor/", "vendor/", "zerocopy/vendor/",
+    "zerocopy/zerocopy-derive/", "zerocopy-derive/",
+    "githooks/",
+    "tools/", "anneal/tools/",
+)
+DELTA_PROTECTED_SUFFIXES = (
+    "styleguide.md", "codex-review.md", "review-policy-design.md",
+    ".Dockerfile", ".sh", ".py", ".bat", ".cmd", ".ps1",
+    ".nix", ".yml", ".yaml",
+)
+DELTA_TIER1_CODE_PREFIXES = (
+    "anneal/theory/", "anneal/correspondence/", "anneal/tests/", "exocrate/",
+    "verification/", "zerocopy/", "src/", "tests/",
+)
+DELTA_TIER1_CODE_EXTS = (".rs", ".lean", ".toml")
 # GitHub truncates a commit's or comparison's file list at 300 entries.
 MAX_API_FILES = 300
 _DIFF_HEADER_RE = re.compile(r"^diff --git a/(.*) b/(.*)$")
@@ -748,6 +815,356 @@ def base_drift_allows_carry_forward(compare_status, base_files, paths):
             relaxed.add(path)
     return frozenset(relaxed)
 
+
+def _is_delta_generated_path(path):
+    return (path.rsplit("/", 1)[-1] in DELTA_GENERATED_BASENAMES
+            or path.endswith(DELTA_GENERATED_SUFFIXES))
+
+
+def _is_delta_dot_path(path):
+    """Whether any path component is dot-prefixed (hidden config/meta)."""
+    return any(seg.startswith(".") for seg in path.split("/"))
+
+
+def _min_path_risk_tier(path):
+    """Minimum Gate 2 risk tier for `path`, or `'tier2'` when protected.
+
+    Returns `'tier2'` (outside `GATE2_DELTA_TIER_RANK`) for every TCB, CI,
+    workflow, CODEOWNERS, policy, build/manifest/lock/pin, skill, vendor,
+    proc-macro, dot-prefixed, or script/config path, as well as when
+    `ci/checks.toml` or `.github/CODEOWNERS` cannot be loaded.
+    """
+    rules = _get_ci_policy_rules()
+    if rules is None:
+        return "tier2"
+    name = path.rsplit("/", 1)[-1]
+    if (_is_delta_dot_path(path)
+            or path in DELTA_PROTECTED_PATHS
+            or path.startswith(DELTA_PROTECTED_PREFIXES)
+            or "skills/trust-review/" in path
+            or name in DELTA_PROTECTED_BASENAMES
+            or name.startswith(DELTA_PROTECTED_BASENAME_PREFIXES)
+            or name.endswith(DELTA_PROTECTED_SUFFIXES)
+            or any(_match_path_pattern(path, pat)
+                   for pat in rules.protected_patterns)):
+        return "tier2"
+    if ((path.startswith(DELTA_TIER1_CODE_PREFIXES)
+         or path.endswith(DELTA_TIER1_CODE_EXTS))
+            and not path.endswith((".stderr", ".expected"))):
+        return "tier1_code"
+    return "tier0_docs"
+
+
+def _delta_base_advance_allows(status, files, paths):
+    """Whether `a_base..d_base` allows a Tier 0/1 delta review."""
+    relaxed = base_drift_allows_carry_forward(status, files, paths)
+    if relaxed != frozenset():
+        return False
+    for entry in files:
+        for cand in (entry.get("filename"), entry.get("previous_filename")):
+            if cand and (
+                cand in CI_POLICY_CONFIG_PATHS
+                or _is_delta_dot_path(cand)
+                or cand.rsplit("/", 1)[-1] in DELTA_CONFIG_BASENAMES
+            ):
+                return False
+    return True
+
+
+def _git_blob_sha(raw):
+    """Return the lowercase 40-hex Git blob SHA-1 for `raw` bytes."""
+    return hashlib.sha1(
+        f"blob {len(raw)}\0".encode("ascii") + raw
+    ).hexdigest()
+
+
+@dataclass(frozen=True)
+class _CiPolicyRules:
+    """Trusted CI build-input and CODEOWNERS rules parsed from repo config."""
+
+    protected_patterns: tuple
+    config_blob_shas: tuple
+
+
+def _parse_glob_pattern(raw, *, codeowners=False):
+    """Compile a validated repo-relative glob or CODEOWNERS rule, or None."""
+    if (not _is_non_empty_str(raw) or raw != raw.strip()
+            or any(ch in raw for ch in ("\\", "!", "[", "]"))
+            or any(ord(ch) < 32 or ch.isspace() for ch in raw)):
+        return None
+    if codeowners:
+        anchored = raw.startswith("/") or ("/" in raw[:-1])
+        body = raw.lstrip("/").rstrip("/")
+        match_dir_prefix = True
+    else:
+        if raw.startswith("/") or raw.endswith("/"):
+            return None
+        anchored = True
+        body = raw
+        match_dir_prefix = False
+    if not body or "//" in body:
+        return None
+    segs = tuple(body.split("/"))
+    if any(seg in ("", ".", "..") or ("**" in seg and seg != "**")
+           for seg in segs):
+        return None
+    return (segs, anchored, match_dir_prefix)
+
+
+def _match_segment(seg, pat):
+    """Linear-time wildcard matcher (`*`, `?`) for a single path segment."""
+    si = pi = 0
+    star_pi = -1
+    star_si = 0
+    sn, pn = len(seg), len(pat)
+    while si < sn:
+        if pi < pn and (pat[pi] == "?" or pat[pi] == seg[si]):
+            si += 1
+            pi += 1
+        elif pi < pn and pat[pi] == "*":
+            star_pi = pi
+            star_si = si
+            pi += 1
+        elif star_pi != -1:
+            pi = star_pi + 1
+            star_si += 1
+            si = star_si
+        else:
+            return False
+    while pi < pn and pat[pi] == "*":
+        pi += 1
+    return pi == pn
+
+
+def _segs_match(path_segs, pat_segs):
+    """Iterative O(|path| * |pat|) segment matcher supporting `**`, `*`, `?`."""
+    m = len(pat_segs)
+    dp = [False] * (m + 1)
+    dp[0] = True
+    for j in range(m):
+        if pat_segs[j] == "**" and dp[j]:
+            dp[j + 1] = True
+    for seg in path_segs:
+        nxt = [False] * (m + 1)
+        for j in range(m):
+            if pat_segs[j] == "**":
+                if dp[j] or dp[j + 1] or nxt[j]:
+                    nxt[j + 1] = True
+            elif dp[j] and _match_segment(seg, pat_segs[j]):
+                nxt[j + 1] = True
+        dp = nxt
+    return dp[m]
+
+
+def _match_path_pattern(path, spec):
+    """Whether repo-relative `path` matches a compiled `_parse_glob_pattern`."""
+    segs, anchored, match_dir_prefix = spec
+    p_segs = tuple(path.split("/"))
+    if anchored:
+        if _segs_match(p_segs, segs):
+            return True
+        return match_dir_prefix and _segs_match(p_segs, segs + ("**",))
+    if _segs_match(p_segs, ("**",) + segs):
+        return True
+    return match_dir_prefix and _segs_match(p_segs, ("**",) + segs + ("**",))
+
+
+def _load_ci_policy_rules(repo_root=None):
+    """Load protected CI/CODEOWNERS rules from `ci/checks.toml` & `CODEOWNERS`.
+
+    Returns `None` on any missing file, parse error, or unknown schema so
+    callers fail closed to `'tier2'` and reject delta reviews.
+    """
+    root = _REPO_ROOT if repo_root is None else Path(repo_root)
+    checks_path = root / "ci" / "checks.toml"
+    codeowners_path = root / ".github" / "CODEOWNERS"
+    try:
+        checks_raw = checks_path.read_bytes()
+        codeowners_raw = codeowners_path.read_bytes()
+        cfg = tomllib.loads(checks_raw.decode("utf-8"))
+        codeowners_text = codeowners_raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    if not isinstance(cfg, dict) or cfg.get("schema_version") != 1:
+        return None
+    tcb = cfg.get("tcb")
+    pins = cfg.get("pins")
+    images = cfg.get("images")
+    caches = cfg.get("caches", {})
+    if (not isinstance(tcb, dict) or not isinstance(pins, dict)
+            or not isinstance(images, dict) or not images
+            or not isinstance(caches, dict)):
+        return None
+    caller = tcb.get("caller")
+    caller_wfs = (caller.get("caller_workflows")
+                  if isinstance(caller, dict) else None)
+    extra_exec = tcb.get("extra_executable_paths")
+    if (not isinstance(caller_wfs, list)
+            or not all(_is_non_empty_str(p) for p in caller_wfs)
+            or not isinstance(extra_exec, list)
+            or not all(_is_non_empty_str(p) for p in extra_exec)):
+        return None
+    protected_raw = list(caller_wfs) + list(extra_exec)
+    for pin in pins.values():
+        if not isinstance(pin, dict) or not _is_non_empty_str(pin.get("path")):
+            return None
+        protected_raw.append(pin["path"])
+    for img in images.values():
+        if (not isinstance(img, dict)
+                or not _is_non_empty_str(img.get("dockerfile"))):
+            return None
+        protected_raw.append(img["dockerfile"])
+        if "pins" in img:
+            img_pins = img["pins"]
+            if (not isinstance(img_pins, list)
+                    or not all(isinstance(k, str) and k in pins
+                               for k in img_pins)):
+                return None
+        ctx = img.get("context", [])
+        if not isinstance(ctx, list):
+            return None
+        for entry in ctx:
+            if not isinstance(entry, dict) or entry.get("kind") != "glob":
+                return None
+            inc = entry.get("include")
+            if (not isinstance(inc, list)
+                    or not all(_is_non_empty_str(p) for p in inc)):
+                return None
+            protected_raw.extend(inc)
+    for cache in caches.values():
+        if not isinstance(cache, dict):
+            return None
+        if "inputs" not in cache and "cargo_locked" not in cache:
+            return None
+        if "inputs" in cache:
+            inps = cache["inputs"]
+            if not isinstance(inps, list):
+                return None
+            for entry in inps:
+                if not isinstance(entry, dict) or entry.get("kind") != "glob":
+                    return None
+                inc = entry.get("include")
+                if (not isinstance(inc, list)
+                        or not all(_is_non_empty_str(p) for p in inc)):
+                    return None
+                protected_raw.extend(inc)
+        if "cargo_locked" in cache:
+            cl = cache["cargo_locked"]
+            ws = cl.get("workspace") if isinstance(cl, dict) else None
+            if (not _is_non_empty_str(ws)
+                    or not (ws == "Cargo.toml" or ws.endswith("/Cargo.toml"))):
+                return None
+            lock = ws[:-len("Cargo.toml")] + "Cargo.lock"
+            protected_raw.extend((ws, lock))
+    protected_patterns = []
+    for pat in dict.fromkeys(protected_raw):
+        parsed = _parse_glob_pattern(pat, codeowners=False)
+        if parsed is None:
+            return None
+        protected_patterns.append(parsed)
+    codeowner_count = 0
+    for raw_line in codeowners_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 2 or parts[1].startswith("#"):
+            return None
+        parsed = _parse_glob_pattern(parts[0], codeowners=True)
+        if parsed is None:
+            return None
+        protected_patterns.append(parsed)
+        codeowner_count += 1
+    if codeowner_count == 0:
+        return None
+    return _CiPolicyRules(
+        protected_patterns=tuple(protected_patterns),
+        config_blob_shas=(
+            ("ci/checks.toml", _git_blob_sha(checks_raw)),
+            (".github/CODEOWNERS", _git_blob_sha(codeowners_raw)),
+        ),
+    )
+
+
+@functools.lru_cache(maxsize=8)
+def _load_ci_policy_rules_cached(repo_root_str):
+    return _load_ci_policy_rules(Path(repo_root_str))
+
+
+def _get_ci_policy_rules():
+    return _load_ci_policy_rules_cached(str(_REPO_ROOT))
+
+
+def _policy_configs_match_trees(a_entries, d_entries):
+    """Whether both Git trees match `_REPO_ROOT`'s loaded CI policy configs."""
+    rules = _get_ci_policy_rules()
+    if rules is None:
+        return False
+    return all(
+        a_entries.get(path) == ("100644", "blob", sha)
+        and d_entries.get(path) == ("100644", "blob", sha)
+        for path, sha in rules.config_blob_shas
+    )
+
+
+def _blob_has_delta_sensitive_token(text, path=""):
+    """Whether `text` contains a waiver, trust-tier, or proof-escape token."""
+    if DELTA_DIRECTIVE_RE.search(text) is not None:
+        return True
+    if ("::" in text
+            and _DELTA_ANNEAL_IDENT_RE.search(text) is not None
+            and _DELTA_TRUSTED_IDENT_RE.search(text) is not None):
+        return True
+    if (path.endswith(".lean")
+            and _DELTA_LEAN_EXTERN_RE.search(text) is not None):
+        return True
+    return False
+
+
+def _sequence_delta_lines(old_lines, new_lines):
+    """Counts symmetric changed lines across bounded full-blob line diffs."""
+    if (len(old_lines) > DELTA_MAX_BLOB_LINES
+            or len(new_lines) > DELTA_MAX_BLOB_LINES):
+        return None
+    p = 0
+    limit = min(len(old_lines), len(new_lines))
+    while p < limit and old_lines[p] == new_lines[p]:
+        p += 1
+    s = 0
+    old_rem = len(old_lines) - p
+    new_rem = len(new_lines) - p
+    while (s < old_rem and s < new_rem
+           and old_lines[len(old_lines) - 1 - s]
+           == new_lines[len(new_lines) - 1 - s]):
+        s += 1
+    old_mid = old_lines[p:len(old_lines) - s]
+    new_mid = new_lines[p:len(new_lines) - s]
+    if (abs(len(old_mid) - len(new_mid)) > DELTA_MAX_FIX_LINES
+            or len(old_mid) * len(new_mid) > DELTA_MAX_MATCHER_WORK):
+        return None
+    altered = 0
+    matcher = difflib.SequenceMatcher(None, old_mid, new_mid)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        altered += max(i2 - i1, j2 - j1)
+    return altered
+
+
+def _blob_delta_lines(old_text, new_text, path=""):
+    """Position-sensitive symmetric line delta between two full file blobs.
+
+    Fails closed (`None`) whenever either the base or head blob of an edited
+    file contains any waiver, trust-tier directive, or Lean proof-escape
+    token, avoiding syntactic or scope-movement heuristics entirely.
+    """
+    if (_blob_has_delta_sensitive_token(old_text, path=path)
+            or _blob_has_delta_sensitive_token(new_text, path=path)):
+        return None
+    return _sequence_delta_lines(
+        old_text.splitlines(keepends=True),
+        new_text.splitlines(keepends=True),
+    )
 
 def _is_valid_cross_family_gate2_item(source, item, authorized_reviewers,
                                       deleted_through=0):
@@ -1019,7 +1436,8 @@ def _evaluate_gate2_item(source, item, head, base_sha, tree_sha, base_changed_at
                 and _is_structured_identity_key(payload_ik)
                 and payload_ik != identity_key):
             return Result("failure", "Gate 2 review identity_key does not match commit identity"), payload
-        if (payload.get("merge_base") is not None
+        if (payload.get("review_mode") != "delta"
+                and payload.get("merge_base") is not None
                 and payload["merge_base"] != payload["base_sha"]):
             return Result("failure", "Gate 2 review merge_base does not match base_sha"), payload
 
@@ -1041,15 +1459,17 @@ def _evaluate_gate2_item(source, item, head, base_sha, tree_sha, base_changed_at
     # A stable pull.base.sha does not prove which base was reviewed, so a
     # review recorded against the current base_sha must postdate the last
     # base change, with or without a matching one-commit identity. Only
-    # transfers from a different, GitHub-verified base_sha skip this check.
-    # It runs after every failure above, so a base change can turn a would-be
-    # pass into pending but never makes a failing review stop blocking.
-    if payload["base_sha"] == base_sha and base_changed_at is not None:
+    # transfers from a different, GitHub-verified base_sha skip the freshness
+    # comparison, while any supplied base_changed_at timestamp is always
+    # validated fail-closed. This runs after every failure above, so a base
+    # change can turn a would-be pass into pending but never makes a failing
+    # review stop blocking.
+    if base_changed_at is not None:
         try:
             changed = timestamp(base_changed_at)
         except ValueError:
             return Result("failure", "Cannot establish Gate 2 freshness after base change"), payload
-        if entry_ts <= changed:
+        if payload["base_sha"] == base_sha and entry_ts <= changed:
             return Result("pending", "Base changed; request a new Gate 2 review"), payload
     if payload["verdict"] == "incomplete":
         return Result("pending", "Waiting for a completed Gate 2 review"), payload
@@ -1071,15 +1491,17 @@ def _gate2_item_sort_key(entry):
 def _is_blocking_non_finding_failure(source, item, p_head, p_base, p_tree):
     """Whether an item fails on its own recorded (head, base, tree).
 
-    Mirrors _find_active_gate2_failure: malformed non-finding items and items
-    with a stale merge_base never block, so they need no verification.
+    Mirrors _find_active_gate2_failure: malformed non-finding items and
+    non-delta items with a stale merge_base never block, so they need no
+    verification.
     """
     res, payload = _evaluate_gate2_item(
         source, item, p_head, p_base, p_tree, None,
     )
     if payload is None or res.state != "failure":
         return False
-    return (payload.get("merge_base") is None
+    return (payload.get("review_mode") == "delta"
+            or payload.get("merge_base") is None
             or payload["merge_base"] == payload["base_sha"])
 
 
@@ -1160,7 +1582,8 @@ def _find_active_gate2_failure(entries, head, base_sha, tree_sha,
             and payload_ik != identity_key
         )
         merge_base_applicable = (
-            prior_payload.get("merge_base") is None
+            prior_payload.get("review_mode") == "delta"
+            or prior_payload.get("merge_base") is None
             or prior_payload["merge_base"] == prior_payload["base_sha"]
         )
         if identity_applicable and ik_applicable and merge_base_applicable:
@@ -1171,7 +1594,8 @@ def _find_active_gate2_failure(entries, head, base_sha, tree_sha,
 def review_gate2_result(head, comments, reviews=(), deleted_through=0,
                         base_changed_at=None, base_sha=None, tree_sha=None,
                         authorized_reviewers=None, identity_key=None,
-                        historical_identities=None, historical_trees=None):
+                        historical_identities=None, historical_trees=None,
+                        delta_base_verifier=None):
     """Evaluate structured anneal-gate2-review:v1 reviews and comments."""
     comment_candidates = [c for c in comments if authentic_gate2_item(c, authorized_reviewers)]
     review_candidates = [r for r in reviews if authentic_gate2_item(r, authorized_reviewers)]
@@ -1228,6 +1652,7 @@ def review_gate2_result(head, comments, reviews=(), deleted_through=0,
         problem = _delta_review_problem(
             all_items, comments, latest_item, latest_payload,
             deleted_through, historical_trees, base_sha, base_changed_at,
+            delta_base_verifier=delta_base_verifier,
         )
         if problem is not None:
             return Result("pending", f"{problem}; request a full Gate 2 review"), latest_payload
@@ -1236,7 +1661,7 @@ def review_gate2_result(head, comments, reviews=(), deleted_through=0,
 
 def _delta_review_problem(entries, comments, delta_item, delta_payload,
                           deleted_through, historical_trees, base_sha,
-                          base_changed_at):
+                          base_changed_at, *, delta_base_verifier=None):
     """Why a passing delta review is not a complete review, or None.
 
     `entries` are every authentic Gate 2 item on the PR, deleted comments
@@ -1246,6 +1671,7 @@ def _delta_review_problem(entries, comments, delta_item, delta_payload,
     `historical_trees` maps commits to their GitHub-verified trees and must
     hold the anchor's head.
     """
+    del comments
     _, _, _, completed_seat_families = parse_gate2_payload(
         delta_item.get("body") or "",
     )
@@ -1277,15 +1703,20 @@ def _delta_review_problem(entries, comments, delta_item, delta_payload,
         return "Delta Gate 2 review must directly follow a full review"
     if anchor["head_sha"] != delta_payload["delta_from"]:
         return "Delta Gate 2 review delta_from is not the preceding review's head"
-    if anchor["base_sha"] != delta_payload["base_sha"]:
-        return "Delta Gate 2 review spans a base change"
-    # Like any review recorded against the current base, the anchor must
-    # postdate the last base change (see `_evaluate_gate2_item`). The delta
-    # review, on the same base, passed that check, so `base_changed_at` is
-    # valid, and the anchor sorts before it, so its timestamp is valid too.
-    if (anchor["base_sha"] == base_sha and base_changed_at is not None
-            and _gate2_item_timestamp(source, item) <= timestamp(base_changed_at)):
-        return "Delta Gate 2 review spans a base change"
+    # Any retarget or force-push of the PR's base branch at or after the anchor
+    # forces a full review, even when `main` only advanced via merges or the
+    # delta review matches by one-commit identity (`timelineItems(last: 1)`
+    # retains only the latest base change, so a later event can hide an
+    # intervening one). Always validate `base_changed_at` fail-closed.
+    if base_changed_at is not None:
+        try:
+            changed = timestamp(base_changed_at)
+            anchor_ts = _gate2_item_timestamp(source, item)
+        except ValueError:
+            return "Cannot establish Gate 2 freshness after base change"
+        if anchor_ts <= changed:
+            return "Delta Gate 2 review spans a base change"
+    del base_sha
     if (item.get("state") != "COMMENTED"
             or item.get("commit_id") != anchor["head_sha"]
             or reviewer_norm == author_norm
@@ -1297,8 +1728,12 @@ def _delta_review_problem(entries, comments, delta_item, delta_payload,
                        for seat in anchor["panel_seats"])
             or (anchor.get("coverage") or {}).get("blocked", 0) != 0):
         return "Delta Gate 2 review's preceding review is not a complete panel"
-    if anchor.get("risk_tier") not in GATE2_DELTA_RISK_TIERS:
+    anchor_tier = anchor.get("risk_tier")
+    delta_tier = delta_payload["risk_tier"]
+    if anchor_tier not in GATE2_DELTA_RISK_TIERS:
         return "Delta Gate 2 review's preceding review lacks a non-TCB risk_tier"
+    if GATE2_DELTA_TIER_RANK[delta_tier] > GATE2_DELTA_TIER_RANK[anchor_tier]:
+        return "Delta Gate 2 review escalates risk_tier"
     # The anchor's recorded tree decides which earlier findings are on it,
     # so it must match the tree GitHub reports for the anchor's head.
     if (not isinstance(historical_trees, dict)
@@ -1323,17 +1758,21 @@ def _delta_review_problem(entries, comments, delta_item, delta_payload,
             if finding["id"] in seen:
                 return "Delta Gate 2 review follows findings that share an id"
             seen.add(finding["id"])
-    for comment in comments:
-        if not authentic_summary(comment):
-            continue
+    a_base = anchor["base_sha"]
+    a_mb = anchor.get("merge_base", a_base)
+    d_base = delta_payload["base_sha"]
+    d_mb = delta_payload.get("merge_base", d_base)
+    base_advanced = (a_base != d_base or a_mb != a_base or d_mb != d_base)
+    if base_advanced or delta_base_verifier is not None:
+        if delta_base_verifier is None:
+            return "Delta Gate 2 review spans a base change"
         try:
-            review = _parse_codex_summary(comment.get("body") or "")
-        except ValueError:
-            review = {}
-        if (review.get("status") != "completed"
-                or review.get("has_any_findings") is not False
-                or review.get("has_unresolved_findings") is not False):
-            return "Delta Gate 2 review follows a legacy Codex summary that is not clean"
+            verified = bool(delta_base_verifier(anchor, delta_payload))
+        except (RuntimeError, ValueError, OSError):
+            verified = False
+        if not verified:
+            return ("Delta Gate 2 review spans an unverified base or "
+                    "scope change")
     return None
 
 
@@ -1462,7 +1901,7 @@ def review_result(head, comments, deleted_through=0, base_changed_at=None, *,
                   reviews=None, base_sha=None, tree_sha=None,
                   authorized_reviewers=None, identity_key=None,
                   historical_identities=None, historical_trees=None,
-                  carry_forward_verifier=None):
+                  carry_forward_verifier=None, delta_base_verifier=None):
     """Evaluate Gate 2 cross-family reviews and legacy Codex summaries."""
     codex_res = review_codex_result(
         head, comments, deleted_through=deleted_through,
@@ -1481,6 +1920,7 @@ def review_result(head, comments, deleted_through=0, base_changed_at=None, *,
         identity_key=identity_key,
         historical_identities=historical_identities,
         historical_trees=historical_trees,
+        delta_base_verifier=delta_base_verifier,
     )
     if (gate2_res is not None and gate2_res.state == "pending"
             and carry_forward_verifier is not None):
@@ -1721,6 +2161,226 @@ class GitHub:
         if not isinstance(files, list):
             raise RuntimeError("GitHub returned invalid comparison files")
         return data["status"], files
+
+    def compare_with_merge_base(self, base, head):
+        for sha in (base, head):
+            if not isinstance(sha, str) or not SHA1_RE.fullmatch(sha):
+                raise ValueError(f"Invalid commit SHA: {sha!r}")
+        data = self.request(f"compare/{base}...{head}")
+        mb = ((data.get("merge_base_commit") or {}).get("sha")
+              if isinstance(data, dict) else None)
+        files = data.get("files", []) if isinstance(data, dict) else None
+        if (not isinstance(data, dict)
+                or not isinstance(data.get("status"), str)
+                or not isinstance(mb, str) or not SHA1_RE.fullmatch(mb)
+                or not isinstance(files, list)):
+            raise RuntimeError("GitHub returned invalid comparison")
+        return data["status"], mb, files
+
+    def blob_text(self, sha):
+        if not isinstance(sha, str) or not SHA1_RE.fullmatch(sha):
+            raise ValueError(f"Invalid blob SHA: {sha!r}")
+        blob = self.request(f"git/blobs/{sha}")
+        if (not isinstance(blob, dict) or blob.get("sha") != sha
+                or blob.get("encoding") != "base64"
+                or not isinstance(blob.get("content"), str)):
+            raise RuntimeError("GitHub returned invalid blob")
+        raw = base64.b64decode(blob["content"])
+        if len(raw) > DELTA_MAX_BLOB_BYTES:
+            raise ValueError("Blob exceeds delta verification limit")
+        return raw.decode("utf-8")
+
+    def tree_entries(self, tree_sha):
+        if not isinstance(tree_sha, str) or not SHA1_RE.fullmatch(tree_sha):
+            raise ValueError(f"Invalid tree SHA: {tree_sha!r}")
+        data = self.request(f"git/trees/{tree_sha}?recursive=1")
+        if (not isinstance(data, dict) or data.get("sha") != tree_sha
+                or data.get("truncated") is not False
+                or not isinstance(data.get("tree"), list)):
+            raise RuntimeError("GitHub returned invalid or truncated git tree")
+        entries = {}
+        for item in data["tree"]:
+            if not isinstance(item, dict):
+                raise RuntimeError("GitHub returned invalid tree entry")
+            typ = item.get("type")
+            if typ == "tree":
+                continue
+            path = item.get("path")
+            mode = item.get("mode")
+            sha = item.get("sha")
+            if (not _is_non_empty_str(path) or not _is_non_empty_str(mode)
+                    or not _is_non_empty_str(typ)
+                    or not isinstance(sha, str) or not SHA1_RE.fullmatch(sha)
+                    or path in entries):
+                raise RuntimeError("GitHub returned malformed tree entry")
+            entries[path] = (mode, typ, sha)
+        return entries
+
+    def verify_delta_base_advance(self, anchor, delta_payload):
+        """Confirm via GitHub comparisons and trees that a delta review is in
+        scope.
+
+        Restricts delta reviews strictly to `tier0_docs` and `tier1_code` PRs
+        (rejecting all Tier 2, TCB, CI, workflow, CODEOWNERS, build/manifest/
+        lock/pin, skill, vendor, dot-prefixed, and executable-script paths plus
+        non-`100644` modes). Accepts either an unchanged merge-base while
+        `main` moved forward independently or a clean zero-conflict rebase onto
+        a newer base, provided `anchor.base_sha..base_sha` touched no
+        review-governing file, policy config, or dot-path and stayed disjoint
+        from every PR file, `ci/checks.toml` and `.github/CODEOWNERS` match the
+        evaluator's checkout in both trees, and the full-blob interdiff stays
+        within the delta file, line, fraction, and whole-blob token caps.
+        """
+        a_head, a_base = anchor["head_sha"], anchor["base_sha"]
+        a_tree = anchor.get("tree_sha")
+        a_mb = anchor.get("merge_base", a_base)
+        d_head, d_base = delta_payload["head_sha"], delta_payload["base_sha"]
+        d_tree = delta_payload.get("tree_sha")
+        d_mb = delta_payload.get("merge_base", d_base)
+        a_tier = anchor.get("risk_tier")
+        d_tier = delta_payload.get("risk_tier")
+        if (_get_ci_policy_rules() is None
+                or a_tier not in GATE2_DELTA_TIER_RANK
+                or d_tier not in GATE2_DELTA_TIER_RANK
+                or GATE2_DELTA_TIER_RANK[d_tier] > GATE2_DELTA_TIER_RANK[a_tier]
+                or not isinstance(a_tree, str)
+                or not SHA1_RE.fullmatch(a_tree)
+                or not isinstance(d_tree, str)
+                or not SHA1_RE.fullmatch(d_tree)):
+            return False
+        a_status, a_actual_mb, prior_files = self.compare_with_merge_base(
+            a_base, a_head,
+        )
+        d_status, d_actual_mb, new_files = self.compare_with_merge_base(
+            d_base, d_head,
+        )
+        if (a_mb != a_base or a_actual_mb != a_base or d_actual_mb != d_mb
+                or a_status != "ahead"
+                or d_status not in ("ahead", "diverged")
+                or (d_base == a_base and d_mb != a_base)
+                or not prior_files or len(prior_files) >= MAX_API_FILES
+                or not new_files or len(new_files) >= MAX_API_FILES):
+            return False
+        prior_paths = pr_paths(prior_files)
+        new_paths = pr_paths(new_files)
+        if not new_paths <= prior_paths:
+            return False
+        all_pr_paths = prior_paths | new_paths
+        anchor_rank = GATE2_DELTA_TIER_RANK[a_tier]
+        delta_rank = GATE2_DELTA_TIER_RANK[d_tier]
+        if (any(GATE2_DELTA_TIER_RANK.get(_min_path_risk_tier(p), 2)
+                > anchor_rank for p in prior_paths)
+                or any(GATE2_DELTA_TIER_RANK.get(_min_path_risk_tier(p), 2)
+                       > delta_rank for p in new_paths)):
+            return False
+        if a_base != d_base:
+            if not _delta_base_advance_allows(
+                *self.compare(a_base, d_base), all_pr_paths,
+            ):
+                return False
+            if d_mb != a_mb and d_mb != d_base:
+                if (not _delta_base_advance_allows(
+                        *self.compare(a_mb, d_mb), all_pr_paths,
+                    )
+                    or not _delta_base_advance_allows(
+                        *self.compare(d_mb, d_base), all_pr_paths,
+                    )):
+                    return False
+        prior_by_name = {f["filename"]: f for f in prior_files}
+        new_by_name = {f["filename"]: f for f in new_files}
+        if (len(prior_by_name) != len(prior_files)
+                or len(new_by_name) != len(new_files)
+                or not set(new_by_name) <= set(prior_by_name)):
+            return False
+        a_entries = self.tree_entries(a_tree)
+        d_entries = self.tree_entries(d_tree)
+        if not _policy_configs_match_trees(a_entries, d_entries):
+            return False
+        pr_changed_lines = 0
+        for entry in new_files:
+            if _is_delta_generated_path(entry["filename"]):
+                continue
+            adds, dels = entry.get("additions"), entry.get("deletions")
+            if _is_int_ge(adds, 0) and _is_int_ge(dels, 0):
+                pr_changed_lines += adds + dels
+            elif isinstance(entry.get("patch"), str):
+                pr_changed_lines += sum(
+                    1 for ln in _patch_change_lines(entry["patch"])
+                    if ln.startswith(("+", "-"))
+                )
+            else:
+                return False
+        fix_files = []
+        altered_lines = 0
+        blob_cache = {}
+
+        def read_blob(sha):
+            if sha not in blob_cache:
+                if len(blob_cache) >= 2 * DELTA_MAX_FIX_FILES:
+                    return None
+                blob_cache[sha] = self.blob_text(sha)
+            return blob_cache[sha]
+
+        for name, old_entry in prior_by_name.items():
+            new_entry = new_by_name.get(name)
+            a_ent = a_entries.get(name)
+            d_ent = d_entries.get(name)
+            for ent in (a_ent, d_ent):
+                if ent is not None and (ent[0] != "100644" or ent[1] != "blob"):
+                    return False
+            old_status = old_entry.get("status")
+            old_prev = old_entry.get("previous_filename")
+            old_sha = old_entry.get("sha")
+            if old_status == "removed":
+                if a_ent is not None:
+                    return False
+            elif (a_ent is None or not isinstance(old_sha, str)
+                  or not SHA1_RE.fullmatch(old_sha) or a_ent[2] != old_sha):
+                return False
+            if old_prev is not None and a_entries.get(old_prev) is not None:
+                return False
+            if new_entry is not None:
+                new_status = new_entry.get("status")
+                new_prev = new_entry.get("previous_filename")
+                new_sha = new_entry.get("sha")
+                if new_status == "removed":
+                    if d_ent is not None:
+                        return False
+                elif (d_ent is None or not isinstance(new_sha, str)
+                      or not SHA1_RE.fullmatch(new_sha) or d_ent[2] != new_sha):
+                    return False
+                if new_prev is not None and d_entries.get(new_prev) is not None:
+                    return False
+                if (old_status != new_status or old_prev != new_prev
+                        or (a_ent is None) != (d_ent is None)):
+                    return False
+            else:
+                if old_prev is not None:
+                    return False
+                if old_status == "added":
+                    if d_ent is not None:
+                        return False
+                elif old_status == "modified":
+                    if d_ent is None:
+                        return False
+                else:
+                    return False
+            if new_entry is not None and a_ent == d_ent:
+                continue
+            fix_files.append(name)
+            if len(fix_files) > DELTA_MAX_FIX_FILES:
+                return False
+            old_text = read_blob(a_ent[2])
+            new_text = "" if d_ent is None else read_blob(d_ent[2])
+            if old_text is None or new_text is None:
+                return False
+            delta_n = _blob_delta_lines(old_text, new_text, path=name)
+            if delta_n is None:
+                return False
+            altered_lines += delta_n
+        if altered_lines > DELTA_MAX_FIX_LINES or pr_changed_lines <= 0:
+            return False
+        return (altered_lines / pr_changed_lines) <= DELTA_MAX_FIX_FRACTION
 
     def verify_rebase_carry_forward(self, old_head, old_base, old_tree,
                                     new_head, new_base, other_heads=()):
@@ -2123,6 +2783,7 @@ def reconcile(github, publish=False, requested_group=None):
                             raise
                     historical_trees[c_sha] = tree_cache[c_sha]
             verify = getattr(github, "verify_rebase_carry_forward", None)
+            verify_delta = getattr(github, "verify_delta_base_advance", None)
             results[number] = review_result(
                 head, pr_comments,
                 deleted_through, context.bases[number],
@@ -2134,6 +2795,7 @@ def reconcile(github, publish=False, requested_group=None):
                 historical_identities=historical_identities,
                 historical_trees=historical_trees,
                 carry_forward_verifier=verify,
+                delta_base_verifier=verify_delta,
             )
             snapshots[number] = review_snapshot(pr_comments, pr_reviews, authorized)
         except (RuntimeError, ValueError, OSError) as error:
