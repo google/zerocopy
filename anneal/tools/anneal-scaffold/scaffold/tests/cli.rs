@@ -118,3 +118,83 @@ fn non_utf8_arguments_are_usage_errors_or_paths() {
 fn refuses_an_output_that_names_the_capture() {
     path_validation_and_utf8::refuses_an_output_that_names_the_capture();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaffold_run_code_and_stderr_handle_cli_invocations() {
+        let cmd = scaffold();
+        assert_eq!(cmd.get_program(), env!("CARGO_BIN_EXE_anneal-scaffold"));
+        assert!(cmd.get_args().next().is_none());
+
+        let help = run(&[Path::new("--help")]);
+        assert_eq!(code(&help), Some(0));
+        assert_eq!(stderr(&help), "");
+
+        let bad = run(&[Path::new("--unknown-flag")]);
+        assert_eq!(code(&bad), Some(2));
+        assert!(stderr(&bad).contains("unknown argument"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_decodes_non_utf8_bytes_lossily() {
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+        let out = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"err:\xff".to_vec(),
+        };
+        assert_eq!(code(&out), Some(1));
+        assert_eq!(stderr(&out), "err:\u{fffd}");
+    }
+
+    #[test]
+    fn capture_builds_expected_schema_v5_json_payloads() {
+        let empty: serde_json::Value = serde_json::from_str(&capture(&[])).unwrap();
+        assert_eq!(empty["schema_version"], 5);
+        assert_eq!(empty["program"]["mir_profile_version"], 1);
+        assert_eq!(empty["program"]["bodies"], serde_json::json!([]));
+
+        let populated: serde_json::Value =
+            serde_json::from_str(&capture(&["crate::alpha", "crate::beta"])).unwrap();
+        let bodies = populated["program"]["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["identity"], "crate::alpha");
+        assert_eq!(bodies[1]["identity"], "crate::beta");
+        assert_eq!(bodies[0]["arg_count"], 1);
+        assert_eq!(bodies[0]["is_unsafe"], false);
+        assert_eq!(bodies[0]["local_tys"].as_array().unwrap().len(), 2);
+        assert_eq!(bodies[0]["blocks"][0]["terminator"]["kind"], "ret");
+    }
+
+    #[test]
+    fn dir_creates_clears_stale_writes_files_and_cleans_up_on_drop() {
+        let d1 = Dir::new("unit-one");
+        let d2 = Dir::new("unit-two");
+        assert_ne!(d1.dir, d2.dir);
+        assert!(d1.dir.is_dir());
+        assert_eq!(
+            d1.dir.file_name().unwrap().to_str().unwrap(),
+            format!("anneal-scaffold-test-{}-unit-one", std::process::id())
+        );
+
+        let expected_path = d1.path("nested.txt");
+        assert_eq!(expected_path, d1.dir.join("nested.txt"));
+        let written = d1.write("nested.txt", "scaffold-body");
+        assert_eq!(written, expected_path);
+        assert_eq!(fs::read_to_string(&written).unwrap(), "scaffold-body");
+
+        let saved_dir = d1.dir.clone();
+        drop(d1);
+        assert!(!saved_dir.exists());
+
+        fs::create_dir_all(&saved_dir).unwrap();
+        fs::write(saved_dir.join("stale.txt"), "old").unwrap();
+        let recreated = Dir::new("unit-one");
+        assert!(!recreated.path("stale.txt").exists());
+    }
+}
