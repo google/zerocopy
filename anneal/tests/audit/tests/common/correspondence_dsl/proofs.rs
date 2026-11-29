@@ -106,3 +106,69 @@ impl ProofsSpec {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_proof_spec_renders_header_all_theorems_and_trailer() {
+        let spec = ProofsSpec::valid();
+        let rendered = spec.render();
+        assert!(rendered.starts_with(
+            "prelude\nimport Trusted.Correspondence\n\
+             namespace Anneal.MirCorrespondenceProof\n\
+             open Trusted.Correspondence\n"
+        ));
+        assert!(rendered.ends_with("\nend Anneal.MirCorrespondenceProof\n"));
+        assert_eq!(rendered.lines().filter(|l| l.starts_with("theorem ")).count(), 39);
+        assert!(!rendered.contains("sorry"));
+        for field in [
+            &spec.corr_choices,
+            &spec.fault_choices,
+            &spec.wiring,
+            &spec.d6,
+            &spec.ref_step_allowed,
+            &spec.bytes_codec,
+        ] {
+            assert!(rendered.contains(field.as_str()), "missing field `{field}`");
+        }
+        assert!(
+            rendered
+                .contains("theorem decodeProg_encodeProg : DecodeProgEncodeProgClaim := Eq.refl _")
+        );
+    }
+
+    #[test]
+    fn render_substitutes_all_six_custom_and_invalid_field_overrides() {
+        let custom = ProofsSpec {
+            corr_choices: "CUST_CORR".to_string(),
+            fault_choices: "CUST_FAULT".to_string(),
+            wiring: "CUST_WIRING".to_string(),
+            d6: "CUST_D6".to_string(),
+            ref_step_allowed: "CUST_REF_STEP".to_string(),
+            bytes_codec: "CUST_BYTES".to_string(),
+        };
+        let rendered = custom.render();
+        for expected in [
+            "theorem correspondence_at_choices_claim_holds : CorrespondenceAtChoicesClaim :=\nCUST_CORR\n",
+            "theorem fault_equivalence_at_choices_claim_holds : FaultEquivalenceAtChoicesClaim :=\nCUST_FAULT\n",
+            "theorem miri_move_deinit_wiring_claim_holds : MiriMoveDeinitWiringClaim :=\nCUST_WIRING\n",
+            "theorem canary_D6_use_after_move_ub : CanaryD6UseAfterMoveUbClaim := CUST_D6\n",
+            "theorem refStep_sound_for_allowedStep_holds : RefStepSoundForAllowedStepClaim :=\nCUST_REF_STEP\n",
+            "theorem bytes_codec_matches_miri : BytesCodecMatchesMiriClaim :=\nCUST_BYTES\n",
+        ] {
+            assert!(rendered.contains(expected), "missing expected override `{expected}`");
+        }
+    }
+
+    #[test]
+    fn render_preserves_injected_theorem_and_invalid_override_verbatim() {
+        let mut spec = ProofsSpec::valid();
+        spec.bytes_codec = "sorry\ntheorem injected_claim : True := True.intro".to_string();
+        let rendered = spec.render();
+        assert_eq!(rendered.lines().filter(|l| l.starts_with("theorem ")).count(), 40);
+        assert!(rendered.contains("BytesCodecMatchesMiriClaim :=\nsorry\ntheorem injected_claim"));
+        assert!(rendered.contains(&spec.corr_choices));
+    }
+}
