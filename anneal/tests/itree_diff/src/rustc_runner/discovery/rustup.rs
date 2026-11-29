@@ -135,3 +135,84 @@ pub(in crate::rustc_runner) fn pin_toolchain_rustc_if_rustup_proxy_with_suffix(
 ) -> Result<PathBuf, String> {
     canonicalize_preserving_rustup_proxy_with_suffix(&rustc_bin, Some(sysroot), "rustc", exe_suffix)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn rustup_name_and_env_inference_handle_overrides_and_fallbacks() {
+        assert!(is_rustup_executable_name(OsStr::new("rustup")));
+        assert!(is_rustup_executable_name(OsStr::new("rustup.exe")));
+        assert!(is_rustup_executable_name(OsStr::new("RUSTUP.EXE")));
+        assert!(!is_rustup_executable_name(OsStr::new("rustc")));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ru_home = tmp.path().join("ru-home");
+        let tc = ru_home.join("toolchains").join("nightly-x86_64");
+        let pl = tmp.path().join("plain-sysroot");
+        let fh = tmp.path().join("home");
+        for d in [&tc, &pl, &fh] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        let canon_ru = fs::canonicalize(&ru_home).unwrap();
+        let fh_s = fh.as_os_str().to_os_string();
+        let make_env = |rh: Option<&'static str>, rt: Option<&'static str>| {
+            let h = fh_s.clone();
+            move |k: &str| match k {
+                "RUSTUP_HOME" => rh.map(Into::into),
+                "RUSTUP_TOOLCHAIN" => rt.map(Into::into),
+                "HOME" => Some(h.clone()),
+                _ => None,
+            }
+        };
+        let r = resolve_rustup_env_for_sysroot_with_env;
+        let exp = (Some(canon_ru.into()), Some("nightly-x86_64".into()));
+        assert_eq!(r(&tc, make_env(Some("/wrong"), Some("wrong"))), exp);
+
+        assert_eq!(r(&pl, make_env(Some(""), Some(""))), (None, None));
+        let dot_ru = fh.join(".rustup");
+        fs::write(&dot_ru, b"").unwrap();
+        assert_eq!(r(&pl, make_env(Some(""), Some(""))), (None, None));
+        fs::remove_file(&dot_ru).unwrap();
+
+        fs::create_dir_all(&dot_ru).unwrap();
+        let ok = make_env(None, Some("stable"));
+        assert_eq!(r(&pl, ok), (Some(dot_ru.into()), Some("stable".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_proxy_pins_concrete_sysroot_or_preserves_leaf() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cb = tmp.path().join("cargo-bin");
+        let sc = tmp.path().join("sr-concrete");
+        let se = tmp.path().join("sr-empty");
+        let sp = tmp.path().join("sr-proxy");
+        let (sc_b, sp_b) = (sc.join("bin"), sp.join("bin"));
+        for d in [&cb, &se, &sc_b, &sp_b] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        let (ru, pr_c) = (cb.join("rustup"), cb.join("rustc"));
+        let conc_c = sc_b.join("rustc");
+        fs::write(&ru, b"").unwrap();
+        fs::write(&conc_c, b"").unwrap();
+        symlink(&ru, &pr_c).unwrap();
+        symlink(&ru, sp_b.join("rustc")).unwrap();
+
+        let p = canonicalize_preserving_rustup_proxy_with_suffix;
+        let call = |sr| p(&pr_c, sr, "rustc", "").unwrap();
+        let canon_conc = fs::canonicalize(&conc_c).unwrap();
+        let kept = fs::canonicalize(&cb).unwrap().join("rustc");
+        assert_eq!(call(Some(&sc)), canon_conc);
+        assert_eq!(call(None), kept);
+        assert_eq!(call(Some(&se)), kept);
+        assert_eq!(call(Some(&sp)), kept);
+    }
+}
