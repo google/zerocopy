@@ -123,6 +123,238 @@ pub fn div_u8(x: u8) -> u8 {{ x / 16u8 }}\n"
     let mut linked = Fixture::new("#![no_std]\npub fn selected(x: u8) -> u8 { x }\n");
     let (output, dir) = linked.capture("core", &["--select=selected", "--stdlib-crate=core"]);
     assert_refused(&output, &dir, "unsupported", "loads no other crate");
+
+    // `--stdlib-crate=core` still strictly refuses ambient `static` reads in
+    // constants (including pre-folded match patterns) and `const_eval_select`
+    // compile-time arms calling ambient intrinsics (while non-selected lookup
+    // statics in verbatim `core` remain permitted).
+    let mut selected_static = Fixture::new(&format!(
+        "{NO_CORE}\
+#[lang = \"sync\"] pub unsafe trait Sync {{}}\n\
+unsafe impl Sync for u8 {{}}\n\
+static S: u8 = 7;\n\
+const C: u8 = S;\n\
+pub fn selected_static(_x: u8) -> u8 {{ C }}\n"
+    ));
+    let (output, dir) =
+        selected_static.capture("core", &["--select=selected_static", "--stdlib-crate=core"]);
+    assert_refused(&output, &dir, "unsupported", "static");
+
+    // Pre-folded match pattern reading a `static` must also fail closed even
+    // though `SwitchInt` folds `C` to scalar `7` before body extraction.
+    let mut folded_match_static = Fixture::new(&format!(
+        "{NO_CORE}\
+#[lang = \"sync\"] pub unsafe trait Sync {{}}\n\
+unsafe impl Sync for u8 {{}}\n\
+#[lang = \"eq\"] pub trait PartialEq<Rhs: ?Sized = Self> {{}}\n\
+impl PartialEq for u8 {{}}\n\
+#[lang = \"structural_peq\"] pub trait StructuralPartialEq {{}}\n\
+impl StructuralPartialEq for u8 {{}}\n\
+static S: u8 = 7;\n\
+const C: u8 = S;\n\
+pub fn selected_match(x: u8) -> u8 {{ match x {{ C => 1, _ => 0 }} }}\n"
+    ));
+    let (output, dir) =
+        folded_match_static.capture("core", &["--select=selected_match", "--stdlib-crate=core"]);
+    assert_refused(&output, &dir, "unsupported", "static");
+
+    let mut core_const_eval_select = Fixture::new(
+        "#![feature(no_core, lang_items, intrinsics, unboxed_closures, auto_traits)]\n\
+         #![no_core]\n\
+         #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+         #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+         #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+         #[lang = \"copy\"] pub trait Copy {}\n\
+         impl Copy for u8 {}\n\
+         #[lang = \"freeze\"] pub unsafe auto trait Freeze {}\n\
+         #[lang = \"destruct\"] pub trait Destruct {}\n\
+         #[lang = \"tuple_trait\"] pub trait Tuple {}\n\
+         #[lang = \"fn_once\"] pub trait FnOnce<Args: Tuple> { #[lang = \"fn_once_output\"] type Output; extern \"rust-call\" fn call_once(self, args: Args) -> Self::Output; }\n\
+         #[rustc_intrinsic] pub const fn const_eval_select<ARG: Tuple, F, G, RET>(arg: ARG, called_in_const: F, called_at_rt: G) -> RET where G: FnOnce<ARG, Output = RET>, F: FnOnce<ARG, Output = RET>;\n\
+         #[rustc_intrinsic] pub const fn type_name<T: ?Sized>() -> &'static str;\n\
+         const fn ct() -> u8 { let _ = type_name::<u8>(); 1 }\n\
+         fn rt() -> u8 { 2 }\n\
+         const N: u8 = const_eval_select((), ct, rt);\n\
+         pub fn selected(_x: u8) -> u8 { N }\n",
+    );
+    let (output, dir) =
+        core_const_eval_select.capture("core", &["--select=selected", "--stdlib-crate=core"]);
+    assert_refused(&output, &dir, "unsupported", "type_name");
+
+    // Pre-folded `ptr_guaranteed_cmp` constants (match patterns, const-generic
+    // valtrees, array lengths, and indirect helper calls) must also fail closed
+    // under `--stdlib-crate=core`, even when `rustc` folds them to raw scalars
+    // before MIR extraction.
+    let pgc_prelude = "\
+#![feature(no_core, lang_items, intrinsics, auto_traits)]\n\
+#![allow(internal_features)]\n\
+#![no_core]\n\
+#[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+#[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+#[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+#[lang = \"copy\"] pub trait Copy {}\n\
+impl Copy for u8 {}\n\
+impl Copy for usize {}\n\
+#[lang = \"freeze\"] pub unsafe auto trait Freeze {}\n\
+#[lang = \"eq\"] pub trait PartialEq<Rhs: ?Sized = Self> {}\n\
+impl PartialEq for u8 {}\n\
+#[lang = \"structural_peq\"] pub trait StructuralPartialEq {}\n\
+impl StructuralPartialEq for u8 {}\n\
+#[rustc_intrinsic] pub const fn ptr_guaranteed_cmp<T>(ptr: *const T, other: *const T) -> u8;\n";
+    let pgc_cases: &[(&str, &str)] = &[
+        (
+            "sel_match",
+            "const C: u8 = ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8);\n\
+             pub fn sel_match(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n",
+        ),
+        (
+            "sel_indirect_match",
+            "const fn helper() -> u8 { ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8) }\n\
+             const C: u8 = helper();\n\
+             pub fn sel_indirect_match(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n",
+        ),
+        (
+            "sel_array_len",
+            "const C: u8 = ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8);\n\
+             const LEN: u8 = { let _a = [0u8; C as usize]; 1 };\n\
+             pub fn sel_array_len(x: u8) -> u8 { match x { LEN => 1, _ => 0 } }\n",
+        ),
+        (
+            "sel_generic_valtree",
+            "const C: u8 = ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8);\n\
+             const fn pick<const N: u8>() -> u8 { N }\n\
+             const VAL: u8 = pick::<C>();\n\
+             pub fn sel_generic_valtree(x: u8) -> u8 { match x { VAL => 1, _ => 0 } }\n",
+        ),
+        (
+            "sel_direct",
+            "const C: u8 = ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8);\n\
+             pub fn sel_direct(_x: u8) -> u8 { C }\n",
+        ),
+    ];
+    for &(select_fn, body) in pgc_cases {
+        let mut pgc = Fixture::new(&format!("{pgc_prelude}{body}"));
+        let (output, dir) =
+            pgc.capture("core", &[&format!("--select={select_fn}"), "--stdlib-crate=core"]);
+        assert_refused(&output, &dir, "unsupported", "ptr_guaranteed_cmp");
+    }
+
+    // Static-initialized memoization regressions: under `--stdlib-crate=core`,
+    // `StaticRef` is exempted strictly on `DefKind::Static` initializer bodies
+    // (and their own promoted fragments)—never on callable `const fn`,
+    // `const_trait_impl`, or `const_destruct` (`impl const Drop`) bodies. When
+    // `static INIT` evaluates such a body before `const C`, `rustc` memoizes
+    // `mir_for_ctfe`, `mir_shims`, and `eval_static_initializer`, so `C` hits
+    // all query caches without re-invoking hooks; both direct and pre-folded
+    // match uses of `C` must still fail closed.
+    let const_trait_static_memo = "\
+#![feature(no_core, lang_items, auto_traits, const_trait_impl)]\n\
+#![allow(internal_features)]\n\
+#![no_core]\n\
+#[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+#[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+#[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+#[lang = \"copy\"] pub trait Copy {}\n\
+impl Copy for u8 {}\n\
+#[lang = \"freeze\"] pub unsafe auto trait Freeze {}\n\
+#[lang = \"sync\"] pub unsafe trait Sync {}\n\
+unsafe impl Sync for u8 {}\n\
+#[lang = \"eq\"] pub trait PartialEq<Rhs: ?Sized = Self> {}\n\
+impl PartialEq for u8 {}\n\
+#[lang = \"structural_peq\"] pub trait StructuralPartialEq {}\n\
+impl StructuralPartialEq for u8 {}\n\
+static S: u8 = 7;\n\
+pub const trait Read { fn read() -> u8; }\n\
+pub struct Reader;\n\
+impl const Read for Reader { fn read() -> u8 { S } }\n\
+const fn via_trait<T: [const] Read>() -> u8 { T::read() }\n\
+#[allow(dead_code)]\n\
+static INIT: u8 = via_trait::<Reader>();\n\
+const C: u8 = via_trait::<Reader>();\n\
+pub fn selected_direct(_x: u8) -> u8 { C }\n\
+pub fn selected_match(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n";
+    for select_fn in ["selected_direct", "selected_match"] {
+        let mut fixture = Fixture::new(const_trait_static_memo);
+        let (output, dir) =
+            fixture.capture("core", &[&format!("--select={select_fn}"), "--stdlib-crate=core"]);
+        assert_refused(&output, &dir, "unsupported", "static");
+    }
+
+    let const_destruct_static_memo = "\
+#![feature(no_core, lang_items, auto_traits, const_trait_impl, const_destruct)]\n\
+#![allow(internal_features)]\n\
+#![no_core]\n\
+#[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+#[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+#[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+#[lang = \"copy\"] pub trait Copy {}\n\
+impl Copy for u8 {}\n\
+#[lang = \"freeze\"] pub unsafe auto trait Freeze {}\n\
+#[lang = \"sync\"] pub unsafe trait Sync {}\n\
+unsafe impl Sync for u8 {}\n\
+#[lang = \"legacy_receiver\"] pub trait LegacyReceiver {}\n\
+impl<T: PointeeSized> LegacyReceiver for &mut T {}\n\
+#[lang = \"destruct\"] pub const trait Destruct {}\n\
+#[lang = \"drop\"] pub const trait Drop { fn drop(&mut self); }\n\
+#[lang = \"drop_glue\"] pub const unsafe fn drop_glue<T: PointeeSized>(_: &mut T) where T: [const] Destruct {}\n\
+#[lang = \"eq\"] pub trait PartialEq<Rhs: ?Sized = Self> {}\n\
+impl PartialEq for u8 {}\n\
+#[lang = \"structural_peq\"] pub trait StructuralPartialEq {}\n\
+impl StructuralPartialEq for u8 {}\n\
+static S: u8 = 7;\n\
+struct Bomb<'a>(&'a mut u8);\n\
+impl const Drop for Bomb<'_> { fn drop(&mut self) { *self.0 = S; } }\n\
+const fn via_drop() -> u8 { let mut out = 0u8; { let _b = Bomb(&mut out); } out }\n\
+#[allow(dead_code)]\n\
+static INIT: u8 = via_drop();\n\
+const C: u8 = via_drop();\n\
+pub fn selected_direct(_x: u8) -> u8 { C }\n\
+pub fn selected_match(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n";
+    for select_fn in ["selected_direct", "selected_match"] {
+        let mut fixture = Fixture::new(const_destruct_static_memo);
+        let (output, dir) =
+            fixture.capture("core", &[&format!("--select={select_fn}"), "--stdlib-crate=core"]);
+        assert_refused(&output, &dir, "unsupported", "static");
+    }
+
+    let mut core_diverging_caller_loc = Fixture::new(
+        "#![feature(no_core, lang_items, intrinsics, auto_traits)]\n\
+         #![allow(internal_features)]\n\
+         #![no_core]\n\
+         #[lang = \"pointee_sized\"] pub trait PointeeSized {}\n\
+         #[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n\
+         #[lang = \"sized\"] pub trait Sized: MetaSized {}\n\
+         #[lang = \"copy\"] pub trait Copy {}\n\
+         impl Copy for u8 {}\n\
+         #[lang = \"freeze\"] pub unsafe auto trait Freeze {}\n\
+         #[lang = \"panic_location\"]\n\
+         pub struct Location<'a> { _file: &'a str }\n\
+         #[rustc_intrinsic]\n\
+         pub const fn caller_location() -> &'static Location<'static>;\n\
+         fn diverge_any<F>(_f: F) -> ! { loop {} }\n\
+         pub fn selected(x: u8) -> u8 { match x { 255 => diverge_any(caller_location), _ => x } }\n",
+    );
+    let (output, dir) =
+        core_diverging_caller_loc.capture("core", &["--select=selected", "--stdlib-crate=core"]);
+    assert_refused(&output, &dir, "unsupported", "caller_location");
+
+    // Valid unselected static-to-static references inside promoted fragments
+    // (`B::promoted[0]`, `C::promoted[0]`, `D::promoted[0]`) remain admitted
+    // under `--stdlib-crate=core`.
+    let mut static_promoted = Fixture::new(&format!(
+        "{NO_CORE}\
+#[lang = \"sync\"] pub unsafe trait Sync {{}}\n\
+unsafe impl Sync for u8 {{}}\n\
+unsafe impl<T: Sync> Sync for &T {{}}\n\
+unsafe impl<T: Sync, const N: usize> Sync for [T; N] {{}}\n\
+static A: u8 = 7;\n\
+pub static B: &[&u8; 1] = &[&A];\n\
+pub static C: &&u8 = &&A;\n\
+pub static D: &[u8; 1] = &[A];\n"
+    ));
+    let (output, _) =
+        static_promoted.capture("core", &["--select=selected", "--stdlib-crate=core"]);
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]

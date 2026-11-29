@@ -11860,12 +11860,9 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
             "    let _ = verify_predicates_and_wf("
             'tcx, typing_env, target_def, args, "target");'
         ),
-        negative_source=(
-            "pub trait Marker {}\n"
-            "pub fn f<T: Marker>(x: u64) -> u64 { x }\n"
-        ),
+        negative_source="pub fn f<T: ?Sized>() -> u64 { 0 }\n",
         capture_scope="instantiate",
-        instantiate_json='{"path":"f","args":["bool"]}',
+        instantiate_json='{"path":"f","args":["[[u8]]"]}',
         expected_baseline_diagnostic="trait or well-formedness predicates unsatisfied",
     ),
     ExtractGuard(
@@ -12060,7 +12057,7 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         description='check_fn_ty elaborates instantiated predicates_of for non-local FnDefs to reject external callees with excluded-trait bounds',
         anchor='                if !def_id.is_local() {\n                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;',
         replacement='                if false && !def_id.is_local() {\n                    self.check_nonlocal_predicates(tcx, def_id, args, context)?;',
-        negative_source='#[derive(Debug)]\npub enum E { A }\npub const C: u64 = { let _ = core::result::Result::<u64, E>::unwrap; 42 };\npub fn zero() -> u64 { C }\n',
+        negative_source='#[derive(Debug)]\npub enum E { A }\npub const C: u64 = { let _ = core::fmt::DebugSet::entries::<E, Option<E>>; 42 };\npub fn zero() -> u64 { C }\n',
         capture_scope='crate',
         exclude_traits=('core::fmt::Debug',),
         expected_baseline_diagnostic='trait bound',
@@ -12209,8 +12206,471 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
             "ir::tests::niche_option_handle_layout_check_enforces_tag_niche_and_payload_offset"
         ),
     ),
+    # ------------------------------------------------------------------
+    # Ambient CTFE and built-in source-location macro guards
+    # ------------------------------------------------------------------
+    ExtractGuard(
+        guard_id="capture_reject_ambient_location_macros",
+        target_file="trusted/rustc-capture/src/capture.rs",
+        mode="capture",
+        description=(
+            "check_no_ambient_builtin_macros rejects file!/line!/column!/"
+            "module_path!"
+        ),
+        anchor=(
+            "        if let Some(name) = builtin\n"
+            "            && matches!(name, sym::file | sym::line | sym::column "
+            "| sym::module_path)\n"
+            "        {"
+        ),
+        replacement=(
+            "        if let Some(name) = builtin\n"
+            "            && false\n"
+            "        {"
+        ),
+        negative_source=(
+            "const F: usize = file!().len();\n"
+            "pub fn selected(x: usize) -> usize { x.wrapping_add(F) }\n"
+        ),
+        expected_baseline_diagnostic="macro is unsupported during capture",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_finalize_reject_violations",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "ctfe::check_current_violations fails closed whenever any CTFE "
+            "violation is recorded"
+        ),
+        anchor="    if !violations.is_empty() {",
+        replacement="    if false && !violations.is_empty() {",
+        negative_source=(
+            "const N: usize = core::panic::Location::caller().file().len();\n"
+            "pub fn selected(x: usize) -> usize { x.wrapping_add(N) }\n"
+        ),
+        expected_baseline_diagnostic="core::panic::Location",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_forbidden_intrinsics",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "is_forbidden_ctfe_intrinsic rejects TypeId/type_name/"
+            "caller_location/vtable/heap CTFE intrinsics"
+        ),
+        anchor=(
+            "fn is_forbidden_ctfe_intrinsic(name: Symbol) -> bool {\n"
+            "    matches!("
+        ),
+        replacement=(
+            "fn is_forbidden_ctfe_intrinsic(name: Symbol) -> bool {\n"
+            "    false && matches!("
+        ),
+        negative_source=(
+            "#[allow(dead_code)]\n"
+            "fn generic_only<T: 'static>() -> core::any::TypeId {\n"
+            "    const { core::any::TypeId::of::<T>() }\n"
+            "}\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="type_id",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_non_core_track_caller",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "check_def_identity rejects non-core #[track_caller] functions "
+            "reached in CTFE"
+        ),
+        anchor=(
+            "    if !is_exempt_core_tracked_helper(tcx, target) "
+            "&& def_requires_caller_location(tcx, target) {"
+        ),
+        replacement=(
+            "    if false && !is_exempt_core_tracked_helper(tcx, target) "
+            "&& def_requires_caller_location(tcx, target) {"
+        ),
+        negative_source=(
+            "#[track_caller]\n"
+            "const fn tracked(v: usize) -> usize { v }\n"
+            "const N: usize = tracked(7);\n"
+            "pub fn selected(x: usize) -> usize { x.wrapping_add(N) }\n"
+        ),
+        expected_baseline_diagnostic="#[track_caller]",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_panic_location_type",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "scan_ty rejects core::panic::Location ADT types appearing in CTFE"
+        ),
+        anchor=(
+            "                ty::Adt(adt, _) if is_panic_location_item(tcx, adt.did()) => {\n"
+            "                    summary.violations.push(CtfeViolation::ambient(format!("
+        ),
+        replacement=(
+            "                ty::Adt(adt, _) if false && is_panic_location_item(tcx, adt.did()) => {\n"
+            "                    summary.violations.push(CtfeViolation::ambient(format!("
+        ),
+        negative_source=(
+            "const SZ: usize = core::mem::size_of::<core::panic::Location<'static>>();\n"
+            "pub fn selected(x: usize) -> usize { x.wrapping_add(SZ) }\n"
+        ),
+        expected_baseline_diagnostic="core::panic::Location",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_static_ref_global_alloc",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "scan_alloc_ids rejects GlobalAlloc::Static references inside CTFE "
+            "constants"
+        ),
+        anchor=(
+            "            GlobalAlloc::Static(did) => {\n"
+            "                if !allow_static_refs {"
+        ),
+        replacement=(
+            "            GlobalAlloc::Static(did) => {\n"
+            "                if false && !allow_static_refs {"
+        ),
+        negative_source=(
+            "const C: usize = {\n"
+            "    static S: u8 = 7;\n"
+            "    let _p: &u8 = &S;\n"
+            "    1\n"
+            "};\n"
+            "pub fn selected(x: usize) -> usize { x.wrapping_add(C) }\n"
+        ),
+        expected_baseline_diagnostic="static",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_vtable_global_alloc",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "scan_alloc_ids rejects GlobalAlloc::VTable allocations inside "
+            "constants"
+        ),
+        anchor=(
+            "            GlobalAlloc::VTable(..) => {\n"
+            "                summary.violations.push(CtfeViolation::ambient(format!(\n"
+            '                    "vtable global allocations in `{owner_path}` are unsupported in constants",\n'
+            "                )));\n"
+            "            }"
+        ),
+        replacement=(
+            "            GlobalAlloc::VTable(..) => {\n"
+            "                let _ = owner_path;\n"
+            "            }"
+        ),
+        negative_source=(
+            "#[allow(dead_code)]\n"
+            "const V: &dyn core::fmt::Debug = &0u8;\n"
+            "pub fn selected(x: usize) -> usize { x }\n"
+        ),
+        expected_baseline_diagnostic="vtable",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_has_ctfe_mir_external_inline_const",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "has_ctfe_mir treats external InlineConst bodies (e.g. "
+            "core::any::TypeId::of::{constant#0}) as having mir_for_ctfe"
+        ),
+        anchor=(
+            "        DefKind::Const { is_type_const: false } "
+            "| DefKind::AnonConst | DefKind::InlineConst => {"
+        ),
+        replacement=(
+            "        DefKind::Const { is_type_const: false } "
+            "| DefKind::AnonConst => {"
+        ),
+        negative_source=(
+            "#[allow(dead_code)]\n"
+            "struct Generic<T>(T);\n"
+            "#[allow(dead_code)]\n"
+            "impl<T: 'static> Generic<T> {\n"
+            "    const ID: core::any::TypeId = core::any::TypeId::of::<T>();\n"
+            "}\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="type_id",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_local_const_closure",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "audit_after_analysis seeds crate-local AnonConst/Const/AssocConst/"
+            "InlineConst roots to catch unmonomorphized generic CTFE"
+        ),
+        anchor=(
+            "    let need_seed = stdlib_crate.is_none() "
+            "&& with_state(|s| !s.local_consts_seeded);"
+        ),
+        replacement="    let need_seed = false;",
+        negative_source=(
+            "#[allow(dead_code)]\n"
+            "fn generic_only<T: 'static>() -> &'static core::any::TypeId {\n"
+            "    &const { core::any::TypeId::of::<T>() }\n"
+            "}\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="type_id",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_promoted_mir_scan",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "audit_after_analysis seeds crate-local promoted_mir bodies to "
+            "catch unmonomorphized generic promoted constants"
+        ),
+        anchor=(
+            "                for p in tcx.promoted_mir(did).indices() {\n"
+            "                    target_roots.push(BodyKey::new(did, Some(p.as_u32())));\n"
+            "                }"
+        ),
+        replacement="                let _ = (did, target_roots);",
+        negative_source=(
+            "#[track_caller]\n"
+            "const fn tracked() -> u32 { 1 }\n"
+            "#[allow(dead_code)]\n"
+            "fn generic_only<T>() -> &'static fn() -> u32 {\n"
+            "    &(tracked as fn() -> u32)\n"
+            "}\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="#[track_caller]",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_bfs_transitive_callees",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "collect_bfs_violations traverses transitive CTFE callees so "
+            "helper const fn bodies with ambient intrinsics fail closed"
+        ),
+        anchor=(
+            "            for &callee in &summary.callees {\n"
+            "                if !visited.contains(&callee) {\n"
+            "                    queue.push_back(callee);\n"
+            "                }\n"
+            "            }"
+        ),
+        replacement="            let _ = &summary.callees;",
+        negative_source=(
+            "const fn helper() -> bool {\n"
+            "    let _ = core::any::TypeId::of::<u8>();\n"
+            "    true\n"
+            "}\n"
+            "#[allow(dead_code)]\n"
+            "fn generic_only<T>() { const { let _ = helper(); } }\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="type_id",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_static_root_ambient_audit",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "check_current_violations audits static_roots for ambient CTFE "
+            "channels such as #[track_caller]"
+        ),
+        anchor=(
+            "            collect_bfs_violations("
+            "s, s.static_roots.iter().copied(), true, false, &mut found);"
+        ),
+        replacement="            let _ = &s.static_roots;",
+        negative_source=(
+            "#[track_caller]\n"
+            "const fn tracked() -> usize { 1 }\n"
+            "static S: usize = tracked();\n"
+            "pub fn selected(x: u32) -> u32 { x }\n"
+        ),
+        expected_baseline_diagnostic="#[track_caller]",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_core_guaranteed_cmp_normal_crate",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "violation_matches refuses ptr_guaranteed_cmp (CoreGuaranteedCmp) "
+            "on normal crates"
+        ),
+        anchor=(
+            "        ViolationKind::CoreGuaranteedCmp => !allow_core_guaranteed_cmp,"
+        ),
+        replacement="        ViolationKind::CoreGuaranteedCmp => false,",
+        negative_source=(
+            "const B: bool = core::ptr::null::<u8>().is_null();\n"
+            "pub fn selected(x: u32) -> u32 { if B { x } else { 0 } }\n"
+        ),
+        expected_baseline_diagnostic="ptr_guaranteed_cmp",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_reject_core_guaranteed_cmp_stdlib_core",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "check_current_violations refuses dynamically loaded "
+            "ptr_guaranteed_cmp constants (including pre-folded match "
+            "patterns) under --stdlib-crate=core"
+        ),
+        anchor=(
+            "            for key in &s.dynamic_ctfe_bodies {\n"
+            "                if let Some(summary) = s.body_summaries.get(key) {\n"
+            "                    for v in &summary.violations {\n"
+            "                        if violation_matches(v.kind, summary.is_static_initializer, false) {\n"
+            "                            found.insert(v.message.clone());\n"
+            "                        }\n"
+            "                    }\n"
+            "                }\n"
+            "            }"
+        ),
+        replacement="            let _ = &s.dynamic_ctfe_bodies;",
+        negative_source=(
+            "#![feature(no_core, lang_items, intrinsics, auto_traits)]\n"
+            "#![allow(internal_features)]\n"
+            "#![no_core]\n"
+            '#[lang = "pointee_sized"] pub trait PointeeSized {}\n'
+            '#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}\n'
+            '#[lang = "sized"] pub trait Sized: MetaSized {}\n'
+            '#[lang = "copy"] pub trait Copy {}\n'
+            "impl Copy for u8 {}\n"
+            '#[lang = "freeze"] pub unsafe auto trait Freeze {}\n'
+            '#[lang = "eq"] pub trait PartialEq<Rhs: ?Sized = Self> {}\n'
+            "impl PartialEq for u8 {}\n"
+            '#[lang = "structural_peq"] pub trait StructuralPartialEq {}\n'
+            "impl StructuralPartialEq for u8 {}\n"
+            "#[rustc_intrinsic]\n"
+            "pub const fn ptr_guaranteed_cmp<T>(ptr: *const T, other: *const T) -> u8;\n"
+            "const C: u8 = ptr_guaranteed_cmp(0 as *const u8, 0 as *const u8);\n"
+            "pub fn selected(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n"
+        ),
+        stdlib_crate="core",
+        expected_baseline_diagnostic="ptr_guaranteed_cmp",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_static_ref_initializer_only_stdlib_core",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "summarize_mir_body restricts the StaticRef exemption strictly to "
+            "DefKind::Static initializer bodies so callable const_trait_impl "
+            "bodies memoized under static INIT cannot leak static reads into "
+            "const C under --stdlib-crate=core"
+        ),
+        anchor=(
+            "    let mut summary = "
+            "CtfeBodySummary { is_static_initializer, ..CtfeBodySummary::default() };"
+        ),
+        replacement=(
+            "    let mut summary = "
+            "CtfeBodySummary { is_static_initializer: true, ..CtfeBodySummary::default() };"
+        ),
+        negative_source=(
+            "#![feature(no_core, lang_items, auto_traits, const_trait_impl)]\n"
+            "#![allow(internal_features)]\n"
+            "#![no_core]\n"
+            '#[lang = "pointee_sized"] pub trait PointeeSized {}\n'
+            '#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}\n'
+            '#[lang = "sized"] pub trait Sized: MetaSized {}\n'
+            '#[lang = "copy"] pub trait Copy {}\n'
+            "impl Copy for u8 {}\n"
+            '#[lang = "freeze"] pub unsafe auto trait Freeze {}\n'
+            '#[lang = "sync"] pub unsafe trait Sync {}\n'
+            "unsafe impl Sync for u8 {}\n"
+            '#[lang = "eq"] pub trait PartialEq<Rhs: ?Sized = Self> {}\n'
+            "impl PartialEq for u8 {}\n"
+            '#[lang = "structural_peq"] pub trait StructuralPartialEq {}\n'
+            "impl StructuralPartialEq for u8 {}\n"
+            "static S: u8 = 7;\n"
+            "pub const trait Read { fn read() -> u8; }\n"
+            "pub struct Reader;\n"
+            "impl const Read for Reader { fn read() -> u8 { S } }\n"
+            "const fn via_trait<T: [const] Read>() -> u8 { T::read() }\n"
+            "#[allow(dead_code)]\n"
+            "static INIT: u8 = via_trait::<Reader>();\n"
+            "const C: u8 = via_trait::<Reader>();\n"
+            "pub fn selected(x: u8) -> u8 { match x { C => 1, _ => 0 } }\n"
+        ),
+        stdlib_crate="core",
+        expected_baseline_diagnostic="static",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_diverging_call_args_location",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "check_diverging_call_no_location refuses Location::caller, "
+            "caller_location, and non-exempt #[track_caller] FnDef references "
+            "on diverging runtime calls"
+        ),
+        anchor=(
+            "                check_diverging_fndef(tcx, typing_env, owner_def, did, fn_args)?;"
+        ),
+        replacement=(
+            "                let _ = (tcx, typing_env, owner_def, did, fn_args);"
+        ),
+        negative_source=(
+            "fn diverge_sink<F>(_f: F) -> ! { loop {} }\n"
+            "pub fn selected(x: u32) -> u32 {\n"
+            "    if x == u32::MAX { diverge_sink(core::panic::Location::caller); }\n"
+            "    x\n"
+            "}\n"
+        ),
+        expected_baseline_diagnostic="core::panic::Location",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_diverging_call_callee_track_caller",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="capture",
+        description=(
+            "check_diverging_call_no_location inspects the diverging callee "
+            "operand (not only args) to refuse non-exempt #[track_caller] callees"
+        ),
+        anchor=(
+            "    for op in core::iter::once(func).chain(args.iter().map(|spanned| &spanned.node)) {"
+        ),
+        replacement=(
+            "    let _ = func;\n"
+            "    for op in args.iter().map(|spanned| &spanned.node) {"
+        ),
+        negative_source=(
+            "#[track_caller]\n"
+            "fn diverge_tracked() -> ! { loop {} }\n"
+            "pub fn selected(x: u32) -> u32 {\n"
+            "    if x == u32::MAX { diverge_tracked(); }\n"
+            "    x\n"
+            "}\n"
+        ),
+        expected_baseline_diagnostic="#[track_caller]",
+    ),
+    ExtractGuard(
+        guard_id="ctfe_eval_mir_const_non_value_ty_const",
+        target_file="trusted/rustc-capture/src/ctfe.rs",
+        mode="unit",
+        description=(
+            "eval_mir_const_audited rejects non-value Const::Ty variants "
+            "(ConstKind::Expr / Placeholder) before Const::eval"
+        ),
+        anchor=(
+            "        mir::Const::Ty(_, ct) if matches!(ct.kind(), ty::ConstKind::Value(_)) => constant"
+        ),
+        replacement=(
+            "        mir::Const::Ty(_, _) => constant"
+        ),
+        unit_test_name=(
+            "ctfe::tests::eval_mir_const_audited_rejects_const_kind_expr_and_placeholder"
+        ),
+    ),
 )
-
 
 def apply_single_guard_mutation(
     source_text: str,

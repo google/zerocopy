@@ -30,6 +30,7 @@ use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::def_id::{DefId, LocalDefId};
 use sha2::{Digest, Sha256};
 
+use crate::ctfe;
 use crate::ir::{self, ConstLit, IntTy, IntWidth};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -592,8 +593,16 @@ fn ty_in<'tcx>(
                 .map_err(|err| format!("unsupported enum discriminant type for {t:?}: {err}"))?;
             let tag_repr = enum_tag_repr(tcx, t, adt.variants().len())?;
             // `discriminants` computes explicit and implicit discriminants;
-            // it is not safe to substitute the enumeration index here.
+            // it is not safe to substitute the enumeration index here. Record
+            // explicit discriminant `AnonConst`s as selected constant roots so
+            // `--stdlib-crate=core` audits them strictly alongside global CTFE
+            // interception.
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/adt.rs#L660-L679
+            for variant in adt.variants() {
+                if let ty::VariantDiscr::Explicit(discr_did) = variant.discr {
+                    ctfe::record_selected_const_root(discr_did, None);
+                }
+            }
             let discriminants = adt
                 .discriminants(tcx)
                 .map(|(_, entry)| {
@@ -923,24 +932,7 @@ fn eval_mir_const<'tcx>(
     constant: mir::Const<'tcx>,
     span: rustc_span::Span,
 ) -> Result<mir::ConstValue> {
-    if constant.has_non_region_param()
-        || constant.has_non_region_infer()
-        || constant.references_error()
-    {
-        return Err(format!("uninstantiated or erroneous constant: {constant:?}"));
-    }
-    match constant {
-        mir::Const::Val(value, _) => Ok(value),
-        mir::Const::Unevaluated(..) => constant
-            .eval(tcx, typing_env, span)
-            .map_err(|err| format!("unevaluated constant failed CTFE: {err:?}")),
-        mir::Const::Ty(_, ct) if matches!(ct.kind(), ty::ConstKind::Value(_)) => constant
-            .eval(tcx, typing_env, span)
-            .map_err(|err| format!("type-level constant failed evaluation: {err:?}")),
-        mir::Const::Ty(..) => Err(format!(
-            "unsupported non-value type-level constant: {constant:?}"
-        )),
-    }
+    ctfe::eval_mir_const_audited(tcx, typing_env, constant, span)
 }
 
 /// Evaluate every `required_consts` entry on a body under `typing_env` so
@@ -1899,7 +1891,7 @@ pub(crate) fn sysroot_core_crate(tcx: TyCtxt<'_>) -> Option<rustc_span::def_id::
 /// path.
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
 /// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/print/pretty.rs#L2191-L2210
-fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
+pub(crate) fn core_def_path(tcx: TyCtxt<'_>, def: DefId) -> Option<String> {
     if def.is_local() || Some(def.krate) != sysroot_core_crate(tcx) {
         return None;
     }
@@ -4377,6 +4369,7 @@ fn terminator<'tcx>(
                         unwind: uw,
                     }));
                 }
+                ctfe::check_diverging_call_no_location(tcx, typing_env, body, func, args)?;
                 return Ok(RawTerminator::Resolved(ir::Terminator::Unsupported));
             };
             let mir::Operand::Constant(const_op) = func else {
@@ -4469,11 +4462,7 @@ fn terminator<'tcx>(
                         "calls to generic or monomorphized functions (`{path}`) are unsupported"
                     ));
                 }
-                if tcx
-                    .codegen_fn_attrs(callee_did)
-                    .flags
-                    .contains(CodegenFnAttrFlags::TRACK_CALLER)
-                {
+                if ctfe::def_requires_caller_location(tcx, callee_did) {
                     return Err(format!(
                         "intra-crate calls to #[track_caller] function `{path}` are unsupported"
                     ));

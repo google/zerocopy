@@ -141,16 +141,16 @@ class GuardMutationUnitTests(unittest.TestCase):
         errors = check_guard_mutation.validate_catalog_invariants(ANNEAL_ROOT)
         self.assertEqual(errors, [], f"catalog invariant errors: {errors}")
         self.assertGreaterEqual(
-            len(check_guard_mutation.MIR_SEMANTICS_GUARDS), 342
+            len(check_guard_mutation.MIR_SEMANTICS_GUARDS), 418
         )
         self.assertGreaterEqual(
-            len(check_guard_mutation.AUDIT_HEADER_GUARDS), 8
+            len(check_guard_mutation.AUDIT_HEADER_GUARDS), 12
         )
         self.assertGreaterEqual(
-            len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS), 12
+            len(check_guard_mutation.AUDIT_BOUNDARY_GUARDS), 67
         )
         self.assertGreaterEqual(
-            len(check_guard_mutation.EXTRACT_GUARDS), 45
+            len(check_guard_mutation.EXTRACT_GUARDS), 77
         )
         # Derive the expected module set from `Trusted/MirSemantics/*.lean` on
         # disk rather than trusting `SEMANTICS_MODULES` alone: every file
@@ -1497,6 +1497,7 @@ class GuardMutationUnitTests(unittest.TestCase):
             )
 
             tracked = [
+                ANNEAL_ROOT / "trusted/rustc-capture/src/ctfe.rs",
                 ANNEAL_ROOT / "trusted/rustc-capture/src/extract.rs",
                 ANNEAL_ROOT / "trusted/rustc-capture/src/capture.rs",
                 ANNEAL_ROOT / "trusted/rustc-capture/src/ir.rs",
