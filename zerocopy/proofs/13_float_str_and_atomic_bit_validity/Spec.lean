@@ -46,9 +46,13 @@ feature-gated `f16`/`f128`/`simd` impls):
      `decodeUInt` byte codec;
    - an explicit `Spec`-local RFC 3629 §4 UTF-8 9-state byte DFA (8 live
      states `0..7` plus the rejecting sink `8`)
-     (`IsValidUtf8Bytes`) proved equivalent to the 4-width / 8-production
-     RFC 3629 head-scalar byte grammar (`ValidUtf8StepDecomp`), establishing
-     `StrFromZerosSound`, `StrIntoBytesSound`, multi-byte witnesses, and
+     (`IsValidUtf8Bytes`) proved equivalent both to
+     `Trusted.MirSemantics.validUtf8Bytes` (`strSliceUtf8InMem` on in-bounds
+     `Allocation` slices, `StrSliceUtf8InMemSound`) and to the 4-width /
+     8-production RFC 3629 head-scalar byte grammar (`ValidUtf8StepDecomp`),
+     establishing `StrFromZerosSound`, `StrIntoBytesSound`,
+     `core::str::split_at_checked` / `is_char_boundary` soundness and
+     completeness (`StrSplitAtCheckedSound`), multi-byte witnesses, and
      negative `FromBytes` model refutations (`[0xFF]`, lone continuation
      `[0x80]`, overlong NUL `[0xC0, 0x80]`, UTF-8 surrogate `[0xED, 0xA0, 0x80]`
      = `U+D800`, and every positive byte length `n + 1`); and
@@ -445,6 +449,40 @@ def StrIntoBytesSound : Prop :=
     IsValidUtf8AllocBytes (raw.map (fun b => AllocByte.init b none))) ∧
   IsUnaligned (.int .i8 false)
 
+/-- Executable UTF-8 code-point boundary predicate (`true` iff
+`idx = raw.length`, or `idx < raw.length` and byte `idx` is outside the UTF-8
+continuation range `0x80..0xBF`; agrees with `core::str::is_char_boundary` on
+all valid UTF-8 `raw`, where byte `0` is never a continuation byte). -/
+def isStrCharBoundary (raw : List UInt8) (idx : Nat) : Bool :=
+  match raw.drop idx with
+  | [] => Nat.beq idx raw.length
+  | b :: _ => !inByteRange 0x80 0xBF b
+
+/-- Exact correspondence between `Trusted.MirSemantics.strSliceUtf8InMem` and
+`IsValidUtf8AllocBytes` (`<str as TryFromBytes>::is_safe` byte contract in
+`zerocopy/src/impls.rs:175-180`) on every in-bounds slice `[off, off + len)`
+of an `Allocation` in `MemoryState`. -/
+def StrSliceUtf8InMemSound : Prop :=
+  ∀ (m : MemoryState) (p : PtrVal) (aid : AllocId) (a : Allocation)
+    (len : UInt64),
+    p.allocId = some aid →
+    findAllocation aid m.allocations = some a →
+    p.offsetBytes.toNat + len.toNat ≤ a.bytes.length →
+    (strSliceUtf8InMem m p len = true ↔
+      IsValidUtf8AllocBytes
+        ((a.bytes.drop p.offsetBytes.toNat).take len.toNat))
+
+/-- Exact `core::str::split_at_checked` and `is_char_boundary` soundness and
+completeness on `<str as TryFromBytes>`-validated UTF-8 bytes: splitting a
+valid UTF-8 byte sequence `raw` at `idx ≤ raw.length` produces two valid
+UTF-8 slices iff `isStrCharBoundary raw idx = true`. -/
+def StrSplitAtCheckedSound : Prop :=
+  ∀ (raw : List UInt8) (idx : Nat),
+    IsValidUtf8Bytes raw = true →
+    idx ≤ raw.length →
+    (IsValidUtf8Bytes (raw.take idx) && IsValidUtf8Bytes (raw.drop idx)) =
+      isStrCharBoundary raw idx
+
 /-! ### Section 2C: `Atomic*` Backing Scalars & `UnsafeCell` Classification -/
 
 /-- Spec-local tag indexing the scalar `Atomic*` representations in
@@ -573,6 +611,21 @@ def FloatStrAtomicBitValiditySpec : Prop :=
     IsValidUtf8Bytes (raw₁ ++ raw₂) = true) ∧
   StrFromZerosSound ∧
   StrIntoBytesSound ∧
+  -- `Trusted.MirSemantics.{validUtf8Bytes, strSliceUtf8InMem}` and
+  -- `core::str::{is_char_boundary, split_at_checked}` equivalences
+  (∀ raw : List UInt8,
+    IsValidUtf8Bytes raw = Trusted.MirSemantics.validUtf8Bytes raw) ∧
+  (∀ bs : List AllocByte,
+    IsValidUtf8AllocBytes bs ↔
+      ∃ raw : List UInt8,
+        initBytes? bs = some raw ∧
+        Trusted.MirSemantics.validUtf8Bytes raw = true) ∧
+  StrSliceUtf8InMemSound ∧
+  StrSplitAtCheckedSound ∧
+  isStrCharBoundary [0xE2, 0x82, 0xAC] 0 = true ∧
+  isStrCharBoundary [0xE2, 0x82, 0xAC] 1 = false ∧
+  isStrCharBoundary [0xE2, 0x82, 0xAC] 2 = false ∧
+  isStrCharBoundary [0xE2, 0x82, 0xAC] 3 = true ∧
   -- Positive 1-, 2-, 3-, and 4-byte UTF-8 boundary witnesses
   IsValidUtf8Bytes [] = true ∧
   IsValidUtf8Bytes [0x00] = true ∧

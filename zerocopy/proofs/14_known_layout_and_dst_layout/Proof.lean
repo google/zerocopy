@@ -10,6 +10,7 @@ prelude
 import Expected
 import Anneal.MirWp
 import Anneal.InitLemmas
+import Anneal.RepAlgebra.Dst
 
 set_option maxRecDepth 16384
 
@@ -2415,67 +2416,61 @@ private theorem roundUpNat_of_lt {x a : Nat} (hx : 0 < x) (hlt : x < a) :
   rw [ite_prop_false hNe, hMod]
   exact Nat.add_sub_of_le (Nat.le_of_lt hlt)
 
-private theorem roundUpNat_dvd (x : Nat) {a : Nat} (ha : 0 < a) :
-    a ∣ Spec.roundUpNat x a ∧ x ≤ Spec.roundUpNat x a := by
+private theorem roundUpNat_isRoundUp {x a : Nat} (ha : 0 < a) :
+    Anneal.RepAlgebra.IsRoundUp x a (Spec.roundUpNat x a) := by
   unfold Spec.roundUpNat
   cases hm : Nat.beq (x % a) 0 with
   | true =>
     have h0 := Nat.eq_of_beq_eq_true hm
     rw [ite_prop_true h0]
-    exact ⟨nat_dvd_of_mod_eq_zero h0, Nat.le_refl _⟩
+    exact ⟨ha, Anneal.RepAlgebra.isDvd_of_natMod_eq_zero h0,
+      Nat.le_refl x, fun _ _ h => h⟩
   | false =>
     have hNe : x % a ≠ 0 := fun h => by rw [h] at hm; cases hm
     rw [ite_prop_false hNe]
-    have hSplit : x = (x / a) * a + x % a := by
-      rw [Nat.mul_comm]; exact (Nat.div_add_mod x a).symm
-    have hSum : x + (a - x % a) = (x / a + 1) * a := by
+    have hDiv : a * (x / a) + x % a = x :=
+      Anneal.RepAlgebra.natDiv_add_mod x a
+    have hSum : x + (a - x % a) = a * (x / a + 1) := by
       calc x + (a - x % a)
-          = ((x / a) * a + x % a) + (a - x % a) :=
-              congrArg (fun z => z + (a - x % a)) hSplit
-        _ = (x / a) * a + (x % a + (a - x % a)) := Nat.add_assoc _ _ _
-        _ = (x / a) * a + a := by
-              rw [Nat.add_sub_of_le (Nat.le_of_lt (Nat.mod_lt x ha))]
-        _ = (x / a + 1) * a := by rw [Nat.add_mul, Nat.one_mul]
-    exact ⟨⟨x / a + 1, by rw [hSum, Nat.mul_comm]⟩, Nat.le_add_right _ _⟩
+          = (a * (x / a) + x % a) + (a - x % a) :=
+              congrArg (fun z => z + (a - x % a)) hDiv.symm
+        _ = a * (x / a) + (x % a + (a - x % a)) := Nat.add_assoc _ _ _
+        _ = a * (x / a) + a := by
+              rw [Anneal.RepAlgebra.natSub_add_cancel
+                (Nat.le_of_lt (Nat.mod_lt x ha))]
+        _ = a * (x / a + 1) := (Nat.mul_succ a (x / a)).symm
+    refine ⟨ha, ⟨x / a + 1, hSum⟩, Nat.le_add_right x (a - x % a), ?_⟩
+    intro m ⟨k, hk⟩ hLe
+    have hRemPos : 0 < x % a := Nat.pos_of_ne_zero hNe
+    have hStrict : (x / a) * a < k * a := by
+      calc (x / a) * a
+          = a * (x / a) := Nat.mul_comm _ _
+        _ < a * (x / a) + x % a := Nat.lt_add_of_pos_right hRemPos
+        _ = x := hDiv
+        _ ≤ m := hLe
+        _ = k * a := by rw [hk, Nat.mul_comm]
+    have hQLt : x / a < k := nat_lt_of_mul_lt_mul_right hStrict
+    rw [hSum, hk]
+    exact Nat.mul_le_mul_left a hQLt
+
+private theorem roundUpNat_eq_alignUp {x a : Nat} (ha : 0 < a) :
+    Spec.roundUpNat x a = Anneal.RepAlgebra.alignUp x a :=
+  Anneal.RepAlgebra.isRoundUp_unique (roundUpNat_isRoundUp ha)
+    (Anneal.RepAlgebra.alignUp_isRoundUp ha)
+
+private theorem roundUpNat_dvd (x : Nat) {a : Nat} (ha : 0 < a) :
+    a ∣ Spec.roundUpNat x a ∧ x ≤ Spec.roundUpNat x a := by
+  rw [roundUpNat_eq_alignUp ha]
+  let ⟨k, hk⟩ := Anneal.RepAlgebra.alignUp_dvd x a
+  exact ⟨⟨k, hk⟩, Anneal.RepAlgebra.alignUp_ge ha⟩
 
 private theorem roundUpNat_le_iff_of_dvd {x M a : Nat} (ha : 0 < a)
     (hDvd : a ∣ M) :
     Spec.roundUpNat x a ≤ M ↔ x ≤ M := by
-  constructor
-  · intro hLe
-    exact Nat.le_trans (roundUpNat_dvd x ha).2 hLe
-  · intro hLe
-    cases hm : Nat.beq (x % a) 0 with
-    | true =>
-      have h0 := Nat.eq_of_beq_eq_true hm
-      unfold Spec.roundUpNat
-      rw [ite_prop_true h0]
-      exact hLe
-    | false =>
-      have hNe : x % a ≠ 0 := fun h => by rw [h] at hm; cases hm
-      unfold Spec.roundUpNat
-      rw [ite_prop_false hNe]
-      have hRemPos : 0 < x % a := Nat.pos_of_ne_zero hNe
-      let ⟨m, hmEq⟩ := hDvd
-      have hSplit : x = (x / a) * a + x % a := by
-        rw [Nat.mul_comm]; exact (Nat.div_add_mod x a).symm
-      have hSum : x + (a - x % a) = (x / a + 1) * a := by
-        calc x + (a - x % a)
-            = ((x / a) * a + x % a) + (a - x % a) :=
-                congrArg (fun z => z + (a - x % a)) hSplit
-          _ = (x / a) * a + (x % a + (a - x % a)) := Nat.add_assoc _ _ _
-          _ = (x / a) * a + a := by
-                rw [Nat.add_sub_of_le (Nat.le_of_lt (Nat.mod_lt x ha))]
-          _ = (x / a + 1) * a := by rw [Nat.add_mul, Nat.one_mul]
-      have hStrict : (x / a) * a < m * a := by
-        calc (x / a) * a
-            < (x / a) * a + x % a := Nat.lt_add_of_pos_right hRemPos
-          _ = x := hSplit.symm
-          _ ≤ M := hLe
-          _ = m * a := by rw [hmEq, Nat.mul_comm]
-      have hQLt : x / a < m := nat_lt_of_mul_lt_mul_right hStrict
-      rw [hSum, hmEq, Nat.mul_comm a m]
-      exact Nat.mul_le_mul_right a hQLt
+  rw [roundUpNat_eq_alignUp ha]
+  let ⟨k, hk⟩ := hDvd
+  exact ⟨fun hLe => Nat.le_trans (Anneal.RepAlgebra.alignUp_ge ha) hLe,
+    fun hLe => Anneal.RepAlgebra.alignUp_minimal ha ⟨k, hk⟩ hLe⟩
 
 private theorem objectSizeNat_zero_eq (sb al ph : Nat) (hPh : ph < al) :
     Spec.objectSizeNat sb al ph 0 =
@@ -3186,6 +3181,261 @@ private theorem size_for_elems_spec
           rw [hPadNat]
           exact Nat.add_sub_of_le hLeNat
 
+/-! ### Cluster 5: Completed `DstLayout` & `SplitAt` via `Anneal.RepAlgebra` -/
+
+private theorem nested_packed_dst_normal_form (elems : Nat) :
+    Spec.roundUpNat (1 + Spec.roundUpNat (5 + elems * 1) 4) 1 =
+      Spec.objectSizeNat 5 4 1 (elems * 1) := by
+  unfold Spec.objectSizeNat
+  rw [roundUpNat_eq_alignUp (by decide : 0 < 1),
+      roundUpNat_eq_alignUp (by decide : 0 < 4),
+      roundUpNat_eq_alignUp (by decide : 0 < 4)]
+  exact Anneal.RepAlgebra.nested_packed_dst_eq_trailing_slice_layout elems
+
+private def toTrailingSliceSpec (outerAlignLog2 sizeAlignLog2 : Nat)
+    (sizeBase offset elemSize phase : BitVec 64) :
+    Anneal.RepAlgebra.TrailingSliceSpec :=
+  { outerAlignLog2 := outerAlignLog2
+    offset := offset.toNat
+    elemSize := elemSize.toNat
+    sizeBase := sizeBase.toNat
+    sizeAlignLog2 := sizeAlignLog2
+    sizePhase := phase.toNat }
+
+private theorem valid64_props
+    {outerAlignLog2 sizeAlignLog2 : Nat}
+    {sizeBase offset elemSize align phase : BitVec 64}
+    (hv : Spec.ValidDstTrailingSlice64 outerAlignLog2 sizeAlignLog2
+      sizeBase offset elemSize align phase) :
+    let s := toTrailingSliceSpec outerAlignLog2 sizeAlignLog2
+      sizeBase offset elemSize phase
+    align.toNat = s.sizeAlign ∧
+    Spec.isPowerOfTwo64 align ∧
+    Anneal.RepAlgebra.ValidTrailingSliceSpec s ∧
+    (∀ elems : Nat,
+      Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (elems * elemSize.toNat) =
+      Anneal.RepAlgebra.evalTrailingSliceSize s elems) := by
+  let ⟨hOutLe, hSzLt, hAlEq, hElPos, hPhLt, hBaseMod, hOffLe⟩ := hv
+  let s := toTrailingSliceSpec outerAlignLog2 sizeAlignLog2
+    sizeBase offset elemSize phase
+  have hAlNat : align.toNat = s.sizeAlign := by
+    change align.toNat = 2 ^ sizeAlignLog2
+    rw [hAlEq, bv64_toNat_ofNat]
+    exact Nat.mod_eq_of_lt (pow2_lt_64 hSzLt)
+  have hPow : Spec.isPowerOfTwo64 align :=
+    (isPowerOfTwo64_iff align).mpr ⟨sizeAlignLog2, hSzLt, hAlEq⟩
+  have hPhLtS : s.sizePhase < s.sizeAlign := by
+    change phase.toNat < s.sizeAlign
+    rw [← hAlNat]
+    exact hPhLt
+  have hBaseDvd : Anneal.RepAlgebra.IsDvd s.outerAlign s.sizeBase :=
+    Anneal.RepAlgebra.isDvd_of_natMod_eq_zero hBaseMod
+  have hValid : Anneal.RepAlgebra.ValidTrailingSliceSpec s :=
+    ⟨hElPos, hOutLe, hPhLtS, hBaseDvd, hOffLe⟩
+  refine ⟨hAlNat, hPow, hValid, fun elems => ?_⟩
+  unfold Spec.objectSizeNat Anneal.RepAlgebra.evalTrailingSliceSize
+  rw [hAlNat]
+  dsimp only [Anneal.RepAlgebra.TrailingSliceSpec.sizeAlign]
+  rw [roundUpNat_eq_alignUp (Anneal.RepAlgebra.pow2_pos s.sizeAlignLog2)]
+  rfl
+
+private theorem completed_dst_layout_laws
+    (outerAlignLog2 sizeAlignLog2 : Nat)
+    (sizeBase offset elemSize align phase : BitVec 64)
+    (hv : Spec.ValidDstTrailingSlice64 outerAlignLog2 sizeAlignLog2
+      sizeBase offset elemSize align phase) :
+    (∀ elems : Nat,
+      offset.toNat + elems * elemSize.toNat ≤
+        Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (elems * elemSize.toNat)) ∧
+    (∀ (elems s : BitVec 64),
+      Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems =
+        some s →
+      ∃ trailingSize trailingEnd : BitVec 64,
+        Spec.checkedMul64 elems elemSize = some trailingSize ∧
+        Spec.checkedAdd64 offset trailingSize = some trailingEnd ∧
+        trailingEnd.toNat ≤ s.toNat ∧
+        trailingEnd.toNat +
+          (Spec.paddingForElemsFast sizeBase offset elemSize align phase
+            elems).toNat = s.toNat ∧
+        trailingEnd +
+          Spec.paddingForElemsFast sizeBase offset elemSize align phase elems =
+          s) ∧
+    (∀ elems : Nat,
+      Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (elems * elemSize.toNat) % (2 ^ outerAlignLog2) = 0) ∧
+    (∀ (addr bytesLen elems : Nat),
+      let sz := Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (elems * elemSize.toNat)
+      sz ≤ bytesLen →
+      (addr + bytesLen) % (2 ^ outerAlignLog2) = 0 →
+      (addr + (bytesLen - sz)) % (2 ^ outerAlignLog2) = 0) ∧
+    (Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase
+        (BitVec.ofNat 64 0) = some offset →
+      elemSize.toNat % align.toNat = 0 →
+      ∀ elems : BitVec 64,
+        Spec.paddingForElemsFast sizeBase offset elemSize align phase elems =
+          BitVec.ofNat 64 0 ∧
+        (∀ s : BitVec 64,
+          Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems =
+            some s →
+          s.toNat = offset.toNat + elems.toNat * elemSize.toNat)) ∧
+    (∀ (l_len totalElems : Nat),
+      l_len ≤ totalElems →
+      Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (l_len * elemSize.toNat) ≤
+        Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (totalElems * elemSize.toNat) ∧
+      (offset.toNat + l_len * elemSize.toNat) +
+        (totalElems - l_len) * elemSize.toNat ≤
+        Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (totalElems * elemSize.toNat) ∧
+      (∀ elemAlignLog2 : Nat,
+        offset.toNat % (2 ^ elemAlignLog2) = 0 →
+        elemSize.toNat % (2 ^ elemAlignLog2) = 0 →
+        (offset.toNat + l_len * elemSize.toNat) % (2 ^ elemAlignLog2) =
+          0)) ∧
+    (∀ (l_len pSize : BitVec 64),
+      Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase l_len =
+        some pSize →
+      offset.toNat + l_len.toNat * elemSize.toNat ≤ pSize.toNat ∧
+      (pSize.toNat ≤ offset.toNat + l_len.toNat * elemSize.toNat ↔
+        Spec.paddingForElemsFast sizeBase offset elemSize align phase l_len =
+          BitVec.ofNat 64 0)) := by
+  let s := toTrailingSliceSpec outerAlignLog2 sizeAlignLog2
+    sizeBase offset elemSize phase
+  let ⟨_, hPow, hValid, hObjEq⟩ := valid64_props hv
+  have hPhLt : phase.toNat < align.toNat := hv.2.2.2.2.1
+  have hCont : ∀ elems : Nat,
+      offset.toNat + elems * elemSize.toNat ≤
+        Spec.objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (elems * elemSize.toNat) := by
+    intro elems
+    rw [hObjEq elems]
+    exact Anneal.RepAlgebra.validTrailingSlice_contains_slice s hValid elems
+  have hUnchk : ∀ (elems sOut : BitVec 64),
+      Spec.sizeForElemsImpl64 sizeBase offset elemSize align phase elems =
+        some sOut →
+      ∃ trailingSize trailingEnd : BitVec 64,
+        Spec.checkedMul64 elems elemSize = some trailingSize ∧
+        Spec.checkedAdd64 offset trailingSize = some trailingEnd ∧
+        trailingSize.toNat = elems.toNat * elemSize.toNat ∧
+        trailingEnd.toNat = offset.toNat + elems.toNat * elemSize.toNat ∧
+        trailingEnd.toNat ≤ sOut.toNat ∧
+        trailingEnd.toNat +
+          (Spec.paddingForElemsFast sizeBase offset elemSize align phase
+            elems).toNat = sOut.toNat ∧
+        trailingEnd +
+          Spec.paddingForElemsFast sizeBase offset elemSize align phase elems =
+          sOut := by
+    intro elems sOut hSfe
+    let sfe :=
+      size_for_elems_spec sizeBase offset elemSize align phase elems hPow hPhLt
+    have hFits := sfe.2.1.mp ⟨sOut, hSfe⟩
+    have hSOutNat := sfe.2.2.1 sOut hSfe
+    have hContNat :
+        offset.toNat + elems.toNat * elemSize.toNat ≤ sOut.toNat := by
+      rw [hSOutNat]
+      exact hCont elems.toNat
+    let cm := checkedMul64_of_le elems elemSize hFits.1
+    let ts := Spec.bv64Mul elems elemSize
+    have hEndFit : offset.toNat + ts.toNat ≤ Spec.usizeMaxNat := by
+      rw [cm.2]
+      exact Nat.le_trans hContNat (Nat.le_pred_of_lt sOut.isLt)
+    let ca := checkedAdd64_of_le offset ts hEndFit
+    let te := offset + ts
+    have hTeNat : te.toNat = offset.toNat + elems.toNat * elemSize.toNat := by
+      rw [ca.2, cm.2]
+    have hTeLe : te ≤ sOut := by
+      change te.toNat ≤ sOut.toNat
+      rw [hTeNat]
+      exact hContNat
+    let u := sfe.2.2.2 ts te sOut cm.1 ca.1 hSfe hTeLe
+    exact ⟨ts, te, cm.1, ca.1, cm.2, hTeNat, hTeLe, u.2.2.2.2.1, u.2.2.2.2.2⟩
+  refine ⟨hCont, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro elems sOut hSfe
+    let ⟨ts, te, hCm, hCa, _, _, hTeLe, hAddNat, hAddBv⟩ :=
+      hUnchk elems sOut hSfe
+    exact ⟨ts, te, hCm, hCa, hTeLe, hAddNat, hAddBv⟩
+  · intro elems
+    rw [hObjEq elems]
+    exact Anneal.RepAlgebra.natMod_eq_zero_of_isDvd
+      (Anneal.RepAlgebra.outerAlign_dvd_evalTrailingSliceSize s hValid elems)
+  · intro addr bytesLen elems sz hSzLe hEndMod
+    have hSzDvd : Anneal.RepAlgebra.IsDvd (2 ^ outerAlignLog2) sz := by
+      have h := Anneal.RepAlgebra.outerAlign_dvd_evalTrailingSliceSize s hValid
+        elems
+      rw [← hObjEq elems] at h
+      exact h
+    have hEndDvd :
+        Anneal.RepAlgebra.IsDvd (2 ^ outerAlignLog2) (addr + bytesLen) :=
+      Anneal.RepAlgebra.isDvd_of_natMod_eq_zero hEndMod
+    have hSum : (addr + (bytesLen - sz)) + sz = addr + bytesLen := by
+      rw [Nat.add_assoc, Nat.sub_add_cancel hSzLe]
+    rw [← hSum] at hEndDvd
+    exact Anneal.RepAlgebra.natMod_eq_zero_of_isDvd
+      (Anneal.RepAlgebra.isDvd_cancel_right_add hSzDvd hEndDvd)
+  · intro hSfe0 hMod0 elems
+    let ⟨_, te0, _, _, _, hTe0Nat, _, hAddNat0, _⟩ :=
+      hUnchk (BitVec.ofNat 64 0) offset hSfe0
+    have hTe0Eq : te0.toNat = offset.toNat := by
+      rw [hTe0Nat, show (BitVec.ofNat 64 0).toNat = 0 from rfl,
+          Nat.zero_mul, Nat.add_zero]
+    rw [hTe0Eq] at hAddNat0
+    let pad0 := Spec.paddingForElemsFast sizeBase offset elemSize align phase
+      (BitVec.ofNat 64 0)
+    have hPad0Le : pad0.toNat ≤ 0 :=
+      Anneal.RepAlgebra.natLe_of_add_le_add_left
+        (by change offset.toNat + pad0.toNat ≤ offset.toNat + 0
+            rw [Nat.add_zero, hAddNat0]; exact Nat.le_refl _)
+    have hPad0Eq : pad0 = BitVec.ofNat 64 0 :=
+      bv64_eq_of_toNat_eq (Nat.le_antisymm hPad0Le (Nat.zero_le _))
+    have hPadEq :
+        Spec.paddingForElemsFast sizeBase offset elemSize align phase elems =
+          BitVec.ofNat 64 0 := by
+      rw [(padding_for_elems_equiv sizeBase offset elemSize align phase elems
+            hPow hPhLt).2 hMod0]
+      exact hPad0Eq
+    refine ⟨hPadEq, fun sOut hSfe => ?_⟩
+    let ⟨_, te, _, _, _, hTeNat, _, hAddNat, _⟩ := hUnchk elems sOut hSfe
+    rw [← hAddNat, hPadEq, hTeNat]
+    exact Nat.add_zero _
+  · intro l_len totalElems hLen
+    refine ⟨?_, ?_, ?_⟩
+    · rw [hObjEq l_len, hObjEq totalElems]
+      exact Anneal.RepAlgebra.splitAt_prefix_fits_total s hLen
+    · rw [hObjEq totalElems]
+      exact Anneal.RepAlgebra.splitAt_suffix_fits_total s hValid hLen
+    · intro elemAlignLog2 hOffMod hElemMod
+      exact Anneal.RepAlgebra.natMod_eq_zero_of_isDvd
+        (Anneal.RepAlgebra.splitAt_suffix_offset_aligned s elemAlignLog2 l_len
+          (Anneal.RepAlgebra.isDvd_of_natMod_eq_zero hOffMod)
+          (Anneal.RepAlgebra.isDvd_of_natMod_eq_zero hElemMod))
+  · intro l_len pSize hPSize
+    let ⟨_, te, _, _, _, hTeNat, hTeLe, hAddNat, _⟩ :=
+      hUnchk l_len pSize hPSize
+    let pad :=
+      Spec.paddingForElemsFast sizeBase offset elemSize align phase l_len
+    have hContL :
+        offset.toNat + l_len.toNat * elemSize.toNat ≤ pSize.toNat := by
+      rw [← hTeNat]
+      exact hTeLe
+    refine ⟨hContL, ?_⟩
+    constructor
+    · intro hLe
+      rw [← hTeNat] at hLe
+      have hPadLe : pad.toNat ≤ 0 :=
+        Anneal.RepAlgebra.natLe_of_add_le_add_left
+          (by change te.toNat + pad.toNat ≤ te.toNat + 0
+              rw [Nat.add_zero, hAddNat]; exact hLe)
+      exact bv64_eq_of_toNat_eq (Nat.le_antisymm hPadLe (Nat.zero_le _))
+    · intro hPad0
+      have hEq : pSize.toNat = offset.toNat + l_len.toNat * elemSize.toNat := by
+        rw [← hAddNat, hPad0, hTeNat]
+        exact Nat.add_zero _
+      exact Nat.le_of_eq hEq
+
 private theorem dst_layout_spec : Spec.DstLayoutSpec :=
   ⟨⟨rfl, rfl⟩,
     ⟨rfl, rfl, rfl⟩,
@@ -3197,7 +3447,12 @@ private theorem dst_layout_spec : Spec.DstLayoutSpec :=
     roundDown64_spec,
     padding_for_elems_equiv,
     maxTrailingBytes_spec,
-    size_for_elems_spec⟩
+    size_for_elems_spec,
+    ⟨by decide, by decide, rfl, by decide, by decide, rfl, by decide⟩,
+    ⟨by decide, by decide, rfl, by decide, by decide, rfl, by decide⟩,
+    rfl,
+    nested_packed_dst_normal_form,
+    completed_dst_layout_laws⟩
 
 /-! ## Top-Level Proof-Unit Theorem -/
 
