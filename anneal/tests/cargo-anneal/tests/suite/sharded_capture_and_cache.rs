@@ -97,3 +97,93 @@ fn collect_oleans(dir: &Path, out: &mut BTreeMap<PathBuf, std::time::SystemTime>
         }
     }
 }
+
+#[test]
+fn build_balanced_root_node_handles_single_even_odd_and_power_of_two_trees() {
+    let mk = |idx: usize, bodies: usize| json!({ "shard_idx": idx, "num_bodies": bodies });
+    let s0 = mk(0, 3);
+    let s1 = mk(1, 5);
+    let s2 = mk(2, 7);
+    let s3 = mk(3, 2);
+
+    let leaf = build_balanced_root_node(&[&s0]);
+    assert_eq!(leaf.tree_expr, "Proof.Shard_000.shardTree");
+    assert_eq!(leaf.bodies_eq, "Proof.Shard_000.shardBodies_eq");
+    assert_eq!(leaf.size_val, 3);
+    assert_eq!(leaf.size_eq, "Proof.Shard_000.shardSize");
+    assert_eq!(leaf.wf_proof, "Proof.Shard_000.shardWf");
+    assert_eq!(leaf.uniq_proof, "Proof.Shard_000.shardUniq");
+    assert_eq!(leaf.ver_proof, "Proof.Shard_000.shardVerified");
+
+    let even = build_balanced_root_node(&[&s0, &s1]);
+    assert_eq!(even.size_val, 8);
+    assert_eq!(even.tree_expr, "(.branch 3 Proof.Shard_000.shardTree Proof.Shard_001.shardTree)");
+    assert_eq!(
+        even.bodies_eq,
+        "(BinChunkTree.toList_branch 3 Proof.Shard_000.shardTree Proof.Shard_001.shardTree Proof.Shard_000.shardBodies_eq Proof.Shard_001.shardBodies_eq)"
+    );
+    assert_eq!(
+        even.size_eq,
+        "(BinChunkTree.size_branch 3 Proof.Shard_000.shardTree Proof.Shard_001.shardTree Proof.Shard_000.shardSize Proof.Shard_001.shardSize rfl)"
+    );
+    assert_eq!(
+        even.wf_proof,
+        "(BinChunkTree.wf_branch (by rw [Proof.Shard_000.shardSize]) Proof.Shard_000.shardWf Proof.Shard_001.shardWf)"
+    );
+    assert_eq!(
+        even.uniq_proof,
+        "(BinChunkTree.allIdx_branch rfl Proof.Shard_000.shardUniq Proof.Shard_001.shardUniq)"
+    );
+    assert_eq!(
+        even.ver_proof,
+        "(And.intro Proof.Shard_000.shardVerified Proof.Shard_001.shardVerified)"
+    );
+
+    let odd = build_balanced_root_node(&[&s0, &s1, &s2]);
+    assert_eq!(odd.size_val, 15);
+    assert_eq!(
+        odd.tree_expr,
+        "(.branch 3 Proof.Shard_000.shardTree (.branch 5 Proof.Shard_001.shardTree Proof.Shard_002.shardTree))"
+    );
+
+    let pow2 = build_balanced_root_node(&[&s0, &s1, &s2, &s3]);
+    assert_eq!(pow2.size_val, 17);
+    assert_eq!(
+        pow2.tree_expr,
+        "(.branch 8 (.branch 3 Proof.Shard_000.shardTree Proof.Shard_001.shardTree) (.branch 7 Proof.Shard_002.shardTree Proof.Shard_003.shardTree))"
+    );
+}
+
+#[test]
+fn collect_oleans_discovers_nested_oleans_and_ignores_non_oleans_or_missing_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("does_not_exist");
+    let mut missing_out = BTreeMap::new();
+    collect_oleans(&missing, &mut missing_out);
+    assert!(missing_out.is_empty());
+
+    let empty_dir = tmp.path().join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let mut empty_out = BTreeMap::new();
+    collect_oleans(&empty_dir, &mut empty_out);
+    assert!(empty_out.is_empty());
+
+    let root = tmp.path().join("cache");
+    let nested = root.join("a/b");
+    fs::create_dir_all(&nested).unwrap();
+    let z = root.join("z.olean");
+    let c = nested.join("c.olean");
+    let a = root.join("a.olean");
+    for p in [&z, &c, &a] {
+        fs::write(p, b"olean").unwrap();
+    }
+    fs::write(root.join("ignore.lean"), b"-- lean").unwrap();
+    fs::write(nested.join("ignore.olean.tmp"), b"tmp").unwrap();
+    fs::write(root.join("no_ext"), b"raw").unwrap();
+    fs::create_dir_all(root.join("dir_named.olean")).unwrap();
+
+    let mut found = BTreeMap::new();
+    collect_oleans(&root, &mut found);
+    let keys: Vec<PathBuf> = found.keys().cloned().collect();
+    assert_eq!(keys, vec![c, a, z]);
+}
