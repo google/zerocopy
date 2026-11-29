@@ -215,3 +215,88 @@ pub enum MetamorphicStatus {
     /// the multi-call and source-inlined twins.
     Failed,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gap(kind: DisclosedGapKind, m: &str) -> DisclosedGapSpec {
+        DisclosedGapSpec::new(kind, m)
+    }
+
+    fn cr(r: &str) -> TerminalOutcome {
+        TerminalOutcome::CaptureRefused { reason: r.into() }
+    }
+
+    fn ret_out() -> TerminalOutcome {
+        TerminalOutcome::Returned { ret: TraceVal::Unit, mem_digest: "".into() }
+    }
+
+    #[test]
+    fn authority_results_and_conservative_kind_matching() {
+        let te = AuthorityRunResult::tool_error("lean", "boom");
+        assert_eq!(te.outcome, cr("boom"));
+        assert_eq!(te.tool_error.as_deref(), Some("boom"));
+
+        let su = AuthorityRunResult::skipped_for_ub("lean", "ub");
+        assert_eq!((&su.outcome, &su.tool_error), (&cr("ub"), &None));
+
+        let ret = ret_out();
+        let unw = TerminalOutcome::Unwound { mem_digest: String::new() };
+        let abt = TerminalOutcome::Aborted { mem_digest: String::new() };
+        assert!(ConservativeRefKind::Returned.matches_outcome(Some(&ret)));
+        assert!(!ConservativeRefKind::Returned.matches_outcome(Some(&unw)));
+        assert!(!ConservativeRefKind::Returned.matches_outcome(None));
+        assert!(ConservativeRefKind::Unwound.matches_outcome(Some(&unw)));
+        assert!(!ConservativeRefKind::Unwound.matches_outcome(Some(&abt)));
+        assert!(!ConservativeRefKind::Unwound.matches_outcome(None));
+        assert!(ConservativeRefKind::Aborted.matches_outcome(Some(&abt)));
+        assert!(!ConservativeRefKind::Aborted.matches_outcome(Some(&ret)));
+        assert!(!ConservativeRefKind::Aborted.matches_outcome(None));
+
+        let k = ConservativeRefKind::Returned;
+        let cs = ExpectedConservativeSpec::new(k, "m");
+        assert_eq!((cs.ref_kind, cs.lean_marker.as_str()), (k, "m"));
+    }
+
+    #[test]
+    fn disclosed_gap_matching_and_fault_filters() {
+        let ub = |d: &str| TerminalOutcome::FaultUb { detail: d.into() };
+        let ret = ret_out();
+        let unw = TerminalOutcome::Unwound { mem_digest: String::new() };
+        let abt = TerminalOutcome::Aborted { mem_digest: String::new() };
+        let div = TerminalOutcome::Diverged { fuel: 5 };
+
+        let us = DisclosedGapKind::SelectedUnitScope;
+        let unb = DisclosedGapKind::UnbridgedSemantics;
+        let alias = DisclosedGapKind::CallerRawPtrAliasing;
+        assert!(!gap(us, "").matches_lean_outcome(&cr("any")));
+        assert!(!gap(us, "   ").matches_lean_outcome(&cr("   ")));
+
+        let custom = gap(us, "custom gap");
+        assert!(custom.matches_lean_outcome(&cr("hit custom gap here")));
+        assert!(custom.matches_lean_outcome(&ub("hit custom gap here")));
+        assert!(!custom.matches_lean_outcome(&cr("unrelated")));
+        for out in [&ret, &unw, &abt, &div] {
+            assert!(!custom.matches_lean_outcome(out));
+        }
+
+        for bad in [
+            "OVERFLOW",
+            "Division By Zero",
+            "unreachable",
+            "trusted.mirsemantics.faultkind.undefined",
+        ] {
+            let s = format!("custom gap ({bad})");
+            assert!(!custom.matches_lean_outcome(&cr(&s)));
+            assert!(!custom.matches_lean_outcome(&ub(&s)));
+        }
+
+        let no_ptr = gap(alias, "custom gap");
+        assert!(!no_ptr.matches_lean_outcome(&cr("custom gap")));
+        assert!(gap(alias, "ALIAS_EX").matches_lean_outcome(&cr("ALIAS_EX")));
+        let mut_ptr = gap(alias, "*mut ptr");
+        assert!(mut_ptr.matches_lean_outcome(&ub("bad *mut ptr")));
+        assert!(gap(unb, "custom gap").matches_lean_outcome(&cr("custom gap")));
+    }
+}
