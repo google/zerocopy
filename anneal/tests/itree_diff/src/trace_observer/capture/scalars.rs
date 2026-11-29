@@ -1,0 +1,191 @@
+// Copyright 2026 The Fuchsia Authors
+//
+// Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+// <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+// license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+// This file may not be copied, modified, or distributed except according to
+// those terms.
+
+//! Scalar, character, `Ordering`, integer, float, and `NonZero*`
+//! implementations of `TraceCapture` and `FromScheduleBytes`.
+
+use super::{
+    super::*, FromScheduleBytes, ScheduleError, TraceCapture, check_exact_schedule_len,
+    write_le_some,
+};
+
+impl TraceCapture for () {
+    fn write_captured_bytes(&self, _dst: &mut [Option<u8>]) {}
+
+    fn trace_repr(&self) -> String {
+        "()".to_string()
+    }
+}
+
+impl FromScheduleBytes for () {
+    fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+        check_exact_schedule_len("()", 0, bytes.len())?;
+        Ok(())
+    }
+}
+
+impl TraceCapture for bool {
+    fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+        if let Some(slot) = dst.first_mut() {
+            *slot = Some(u8::from(*self));
+        }
+    }
+
+    fn trace_repr(&self) -> String {
+        if *self { "true".to_string() } else { "false".to_string() }
+    }
+}
+
+impl FromScheduleBytes for bool {
+    fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+        check_exact_schedule_len("bool", 1, bytes.len())?;
+        match bytes[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(ScheduleError::InvalidBitPattern {
+                context: "bool".to_string(),
+                reason: format!("expected 0 or 1 for `bool`, got {other:#04x}"),
+            }),
+        }
+    }
+}
+
+impl TraceCapture for char {
+    fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+        write_le_some(dst, &(*self as u32).to_le_bytes());
+    }
+
+    fn trace_repr(&self) -> String {
+        format!("char({})", *self as u32)
+    }
+}
+
+impl FromScheduleBytes for char {
+    fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+        check_exact_schedule_len("char", 4, bytes.len())?;
+        let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        char::from_u32(raw).ok_or_else(|| ScheduleError::InvalidBitPattern {
+            context: "char".to_string(),
+            reason: format!("invalid Unicode scalar value {raw:#010x}"),
+        })
+    }
+}
+
+impl TraceCapture for core::cmp::Ordering {
+    fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+        let b: i8 = match self {
+            core::cmp::Ordering::Less => -1,
+            core::cmp::Ordering::Equal => 0,
+            core::cmp::Ordering::Greater => 1,
+        };
+        write_le_some(dst, &b.to_le_bytes());
+    }
+
+    fn trace_repr(&self) -> String {
+        match self {
+            core::cmp::Ordering::Less => "Less".to_string(),
+            core::cmp::Ordering::Equal => "Equal".to_string(),
+            core::cmp::Ordering::Greater => "Greater".to_string(),
+        }
+    }
+}
+
+impl FromScheduleBytes for core::cmp::Ordering {
+    fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+        check_exact_schedule_len("Ordering", 1, bytes.len())?;
+        match bytes[0] as i8 {
+            -1 => Ok(core::cmp::Ordering::Less),
+            0 => Ok(core::cmp::Ordering::Equal),
+            1 => Ok(core::cmp::Ordering::Greater),
+            other => Err(ScheduleError::InvalidBitPattern {
+                context: "Ordering".to_string(),
+                reason: format!("expected -1, 0, or 1 for `Ordering`, got {other}"),
+            }),
+        }
+    }
+}
+
+macro_rules! impl_prim_trace_capture {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl TraceCapture for $ty {
+                fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+                    write_le_some(dst, &self.to_le_bytes());
+                }
+
+                fn trace_repr(&self) -> String {
+                    format!("{self}")
+                }
+            }
+
+            impl FromScheduleBytes for $ty {
+                fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+                    const N: usize = mem::size_of::<$ty>();
+                    check_exact_schedule_len(stringify!($ty), N, bytes.len())?;
+                    let mut arr = [0u8; N];
+                    arr.copy_from_slice(bytes);
+                    Ok(<$ty>::from_le_bytes(arr))
+                }
+            }
+        )*
+    };
+}
+
+impl_prim_trace_capture!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64);
+
+macro_rules! impl_nonzero_trace_capture {
+    ($($nz:ty => $prim:ty),* $(,)?) => {
+        $(
+            impl TraceCapture for $nz {
+                fn write_captured_bytes(&self, dst: &mut [Option<u8>]) {
+                    self.get().write_captured_bytes(dst);
+                }
+
+                fn trace_repr(&self) -> String {
+                    format!("{}", self.get())
+                }
+            }
+
+            impl FromScheduleBytes for $nz {
+                fn from_schedule_bytes(bytes: &[u8]) -> Result<Self, ScheduleError> {
+                    let raw = <$prim as FromScheduleBytes>::from_schedule_bytes(bytes).map_err(
+                        |e| match e {
+                            ScheduleError::PayloadSizeMismatch { expected, actual, .. } => {
+                                ScheduleError::PayloadSizeMismatch {
+                                    context: stringify!($nz).to_string(),
+                                    expected,
+                                    actual,
+                                }
+                            }
+                            other => other,
+                        },
+                    )?;
+                    <$nz>::new(raw).ok_or_else(|| ScheduleError::InvalidBitPattern {
+                        context: stringify!($nz).to_string(),
+                        reason: "zero is not valid for NonZero*".to_string(),
+                    })
+                }
+            }
+        )*
+    };
+}
+
+impl_nonzero_trace_capture!(
+    NonZeroU8 => u8,
+    NonZeroU16 => u16,
+    NonZeroU32 => u32,
+    NonZeroU64 => u64,
+    NonZeroU128 => u128,
+    NonZeroUsize => usize,
+    NonZeroI8 => i8,
+    NonZeroI16 => i16,
+    NonZeroI32 => i32,
+    NonZeroI64 => i64,
+    NonZeroI128 => i128,
+    NonZeroIsize => isize,
+);
