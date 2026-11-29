@@ -159,3 +159,79 @@ macro_rules! define_traced_enum {
         }
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::trace_observer::{
+        FromScheduleBytes, ScheduleError, TraceCapture, capture_value_bytes,
+    };
+
+    crate::define_traced_struct! {
+        struct SamplePadded {
+            flag: bool,
+            word: u16,
+        }
+    }
+
+    crate::define_traced_enum! {
+        #[repr(i8)]
+        enum SampleEnum {
+            Neg = -2,
+            Zero = 0,
+            Pos = 3,
+        }
+    }
+
+    #[test]
+    fn define_traced_struct_capture_repr_and_schedule_decode() {
+        let sample = SamplePadded { flag: true, word: 513 };
+        assert_eq!(capture_value_bytes(&sample), vec![Some(1), None, Some(1), Some(2)]);
+        sample.write_captured_bytes(&mut []);
+        let mut one = [None; 1];
+        sample.write_captured_bytes(&mut one);
+        assert_eq!(one, [Some(1)]);
+        assert_eq!(sample.trace_repr(), "SamplePadded{flag=true,word=513}");
+
+        assert_eq!(SamplePadded::from_schedule_bytes(&[1, 0xAA, 1, 2]), Ok(sample));
+        assert_eq!(
+            SamplePadded::from_schedule_bytes(&[1, 0, 1]),
+            Err(ScheduleError::PayloadSizeMismatch {
+                context: "SamplePadded".to_string(),
+                expected: 4,
+                actual: 3,
+            })
+        );
+        assert!(matches!(
+            SamplePadded::from_schedule_bytes(&[2, 0, 1, 2]),
+            Err(ScheduleError::InvalidBitPattern { .. })
+        ));
+    }
+
+    #[test]
+    fn define_traced_enum_capture_repr_and_schedule_decode() {
+        for (val, byte, repr) in [
+            (SampleEnum::Neg, (-2i8).to_le_bytes()[0], "enum(-2)"),
+            (SampleEnum::Zero, 0, "enum(0)"),
+            (SampleEnum::Pos, 3, "enum(3)"),
+        ] {
+            assert_eq!(capture_value_bytes(&val), vec![Some(byte)]);
+            assert_eq!(val.trace_repr(), repr);
+            assert_eq!(SampleEnum::from_schedule_bytes(&[byte]), Ok(val));
+        }
+
+        assert_eq!(
+            SampleEnum::from_schedule_bytes(&[0, 1]),
+            Err(ScheduleError::PayloadSizeMismatch {
+                context: "SampleEnum".to_string(),
+                expected: 1,
+                actual: 2,
+            })
+        );
+        assert!(matches!(
+            SampleEnum::from_schedule_bytes(&[1]),
+            Err(ScheduleError::InvalidBitPattern { context, reason })
+                if context == "SampleEnum"
+                    && reason.contains("invalid discriminant 1 for enum `SampleEnum`")
+        ));
+    }
+}
