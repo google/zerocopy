@@ -46,8 +46,14 @@ private abbrev ltRfl {a b : Nat} (h : Nat.blt a b = true := by rfl) : a < b := (
 inductive Utf8State : Type where
   | ready : Utf8State | need1 (acc : Nat) : Utf8State | need2 (lo hi acc : Nat) : Utf8State
   | need3 (lo hi acc : Nat) : Utf8State | err : Utf8State
-/-- `true` iff `st` is the accepting `.ready` state. -/
-@[expose] def isReadyUtf8State : Utf8State → Bool | .ready => true | _ => false
+/-- `true` iff `st` is the accepting `.ready` state (exhaustive 5-arm match,
+`0` `_sparseCasesOn`). -/
+@[expose] def isReadyUtf8State : Utf8State → Bool
+  | .ready       => true
+  | .need1 _     => false
+  | .need2 _ _ _ => false
+  | .need3 _ _ _ => false
+  | .err         => false
 
 /-- Lead-byte transition for non-ASCII `x ≥ 0xC2` (RFC 3629 §4 / Unicode
 Standard Table 3-7). -/
@@ -92,9 +98,16 @@ Standard Table 3-7). -/
 @[expose] def runDecodeUtf8 (st : Utf8State) (revOut : List Nat) (bs : List UInt8) : Utf8State × List Nat :=
   bs.foldl (fun p b =>
     let r := utf8StepState p.1 b; match r.2 with | none => (r.1, p.2) | some u => (r.1, u :: p.2)) (st, revOut)
-/-- Decode valid UTF-8 bytes into Unicode scalars, or `none` if invalid. -/
+/-- Decode valid UTF-8 bytes into Unicode scalars, or `none` if invalid
+(exhaustive 5-arm match, `0` `_sparseCasesOn`). -/
 @[expose] def decodeUtf8 (bs : List UInt8) : Option (List Nat) :=
-  let r := runDecodeUtf8 .ready [] bs; match r.1 with | .ready => some r.2.reverse | _ => none
+  let r := runDecodeUtf8 .ready [] bs
+  match r.1 with
+  | .ready       => some r.2.reverse
+  | .need1 _     => none
+  | .need2 _ _ _ => none
+  | .need3 _ _ _ => none
+  | .err         => none
 
 /-- Encode a single Unicode scalar value `u` into `1..4` UTF-8 bytes. -/
 @[expose] def encodeUtf8Scalar (u : Nat) : List UInt8 :=

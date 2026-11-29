@@ -54,6 +54,10 @@
       "sha256": "8e8822f0a680590c229fdb36ca348c7df269eb7d1f4a4ba111bb7193d0d6a78f"
     },
     {
+      "path": "theory/Anneal/Codec/Utf.lean",
+      "sha256": "fea13f20ec00dceece4ed7a09183411442ab7e23e934093b75aa083e21e5f744"
+    },
+    {
       "path": "theory/Anneal/Firewall.lean",
       "sha256": "57e7f5b9ff25fe9a28045643da947c761e8ba55a32d67004f4e62a831dc4bd58"
     },
@@ -152,6 +156,22 @@
     {
       "path": "theory/Anneal/PureLift/BvLin.lean",
       "sha256": "9fa01666dcb728c92f4c89ffaac7f723c9b24ab7129508c88682d90346461da7"
+    },
+    {
+      "path": "theory/Anneal/RepAlgebra/Core.lean",
+      "sha256": "2530c05abecbc630e4864e0a9ee83b39487d47fd33dc8c67efb47342a07ec8cd"
+    },
+    {
+      "path": "theory/Anneal/RepAlgebra/Dst.lean",
+      "sha256": "5a7e5fc8c00b367f37e571a64d04aff6a7ce43e8ee73da135378678feeb37a5f"
+    },
+    {
+      "path": "theory/Anneal/RepAlgebra/RoundUp.lean",
+      "sha256": "70414803e5e011181290fa60220c1c07e5a7c790a0a6fa5fe3d7a3e54a3957f3"
+    },
+    {
+      "path": "theory/Anneal/RepAlgebra/SubobjectSpan.lean",
+      "sha256": "227a29420abd24546bcf210356adcb3da12753ba3ed87993d26ef1eaf297574f"
     },
     {
       "path": "theory/Anneal/Scalar.lean",

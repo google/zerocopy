@@ -10,6 +10,7 @@ prelude
 import Expected
 import Anneal.MirWp
 import Anneal.InitLemmas
+import Anneal.Codec.Utf
 
 set_option maxRecDepth 16384
 
@@ -2136,6 +2137,482 @@ private theorem str_intoBytes_sound : Spec.StrIntoBytesSound :=
     fun raw hValid => ⟨raw, initBytes?_map_init raw, hValid⟩,
     ⟨⟨1, 0⟩, rfl, rfl⟩⟩
 
+/-! ### Section 2B+: `Trusted.MirSemantics` `validUtf8Bytes` /
+`strSliceUtf8InMem` & `core::str` Boundary Proofs via `Anneal.Codec.Utf` -/
+
+private theorem succ_le_of_le_of_beq_false {c n : Nat} (hLe : c ≤ n)
+    (hBeq : Nat.beq n c = false) : c + 1 ≤ n :=
+  Nat.lt_of_le_of_ne hLe (fun hEq => by
+    rw [← hEq, Anneal.InitLemmas.nat_beq_refl c] at hBeq
+    cases hBeq)
+
+private theorem inByteRange_false_of_lt_lo {lo hi : Nat} {b : UInt8}
+    (hLt : b.toNat < lo) : Spec.inByteRange lo hi b = false := by
+  unfold Spec.inByteRange
+  rw [nat_ble_false_of_lt hLt]
+  rfl
+
+private theorem inByteRange_true_of_bounds {lo hi : Nat} {b : UInt8}
+    (hLo : lo ≤ b.toNat) (hHi : b.toNat ≤ hi) :
+    Spec.inByteRange lo hi b = true := by
+  unfold Spec.inByteRange
+  rw [(Anneal.InitLemmas.nat_ble_iff lo b.toNat).mpr hLo,
+      (Anneal.InitLemmas.nat_ble_iff b.toNat hi).mpr hHi]
+  rfl
+
+private inductive StateMatch : Nat → Anneal.Codec.Utf.Utf8State → Prop where
+  | m0 : StateMatch 0 .ready
+  | m1 (acc : Nat) : StateMatch 1 (.need1 acc)
+  | m2 (acc : Nat) : StateMatch 2 (.need2 0xA0 0xBF acc)
+  | m3 (acc : Nat) : StateMatch 3 (.need2 0x80 0xBF acc)
+  | m4 (acc : Nat) : StateMatch 4 (.need2 0x80 0x9F acc)
+  | m5 (acc : Nat) : StateMatch 5 (.need3 0x90 0xBF acc)
+  | m6 (acc : Nat) : StateMatch 6 (.need3 0x80 0xBF acc)
+  | m7 (acc : Nat) : StateMatch 7 (.need3 0x80 0x8F acc)
+  | m8 : StateMatch 8 .err
+
+private theorem stateMatch_readout {s : Nat} {cs : Anneal.Codec.Utf.Utf8State}
+    (h : StateMatch s cs) :
+    Nat.beq s 0 = Anneal.Codec.Utf.isReadyUtf8State cs := by
+  cases h <;> rfl
+
+private theorem stateMatch_step {s : Nat} {cs : Anneal.Codec.Utf.Utf8State}
+    (b : UInt8) (h : StateMatch s cs) :
+    StateMatch (Spec.utf8Step s b)
+      (Anneal.Codec.Utf.utf8StepState cs b).1 := by
+  cases h with
+  | m8 => exact .m8
+  | m1 acc =>
+    have hs : Spec.utf8Step 1 b =
+        (if Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF then 0 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF) with
+    | true => exact .m0
+    | false => exact .m8
+  | m2 acc =>
+    have hs : Spec.utf8Step 2 b =
+        (if Nat.ble 0xA0 b.toNat && Nat.ble b.toNat 0xBF then 1 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0xA0 b.toNat && Nat.ble b.toNat 0xBF) with
+    | true => exact .m1 _
+    | false => exact .m8
+  | m3 acc =>
+    have hs : Spec.utf8Step 3 b =
+        (if Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF then 1 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF) with
+    | true => exact .m1 _
+    | false => exact .m8
+  | m4 acc =>
+    have hs : Spec.utf8Step 4 b =
+        (if Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0x9F then 1 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0x9F) with
+    | true => exact .m1 _
+    | false => exact .m8
+  | m5 acc =>
+    have hs : Spec.utf8Step 5 b =
+        (if Nat.ble 0x90 b.toNat && Nat.ble b.toNat 0xBF then 3 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x90 b.toNat && Nat.ble b.toNat 0xBF) with
+    | true => exact .m3 _
+    | false => exact .m8
+  | m6 acc =>
+    have hs : Spec.utf8Step 6 b =
+        (if Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF then 3 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF) with
+    | true => exact .m3 _
+    | false => exact .m8
+  | m7 acc =>
+    have hs : Spec.utf8Step 7 b =
+        (if Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0x8F then 3 else 8) := rfl
+    rw [hs]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases (Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0x8F) with
+    | true => exact .m3 _
+    | false => exact .m8
+  | m0 =>
+    have h0Step : Spec.utf8Step 0 b =
+        (if Nat.ble b.toNat 0x7F then 0
+        else if Spec.inByteRange 0xC2 0xDF b then 1
+        else if Nat.beq b.toNat 0xE0 then 2
+        else if Spec.inByteRange 0xE1 0xEC b ||
+            Spec.inByteRange 0xEE 0xEF b then 3
+        else if Nat.beq b.toNat 0xED then 4
+        else if Nat.beq b.toNat 0xF0 then 5
+        else if Spec.inByteRange 0xF1 0xF3 b then 6
+        else if Nat.beq b.toNat 0xF4 then 7
+        else 8) := rfl
+    rw [h0Step]
+    dsimp only [Anneal.Codec.Utf.utf8StepState]
+    cases h80 : Nat.blt b.toNat 0x80 with
+    | true =>
+      have hLe7F : b.toNat ≤ 0x7F :=
+        Nat.le_of_lt_succ ((Anneal.InitLemmas.nat_blt_iff b.toNat 0x80).mp h80)
+      rw [ite_bool_true
+        ((Anneal.InitLemmas.nat_ble_iff b.toNat 0x7F).mpr hLe7F)]
+      exact .m0
+    | false =>
+      have hGe80 : 0x80 ≤ b.toNat :=
+        (Anneal.InitLemmas.nat_blt_false_iff b.toNat 0x80).mp h80
+      rw [ite_bool_false (nat_ble_false_of_lt hGe80)]
+      cases hC2 : Nat.blt b.toNat 0xC2 with
+      | true =>
+        have hLtC2 : b.toNat < 0xC2 :=
+          (Anneal.InitLemmas.nat_blt_iff b.toNat 0xC2).mp hC2
+        have hLtE0 : b.toNat < 0xE0 := Nat.lt_trans hLtC2 (by decide)
+        have hLtE1 : b.toNat < 0xE1 := Nat.lt_trans hLtC2 (by decide)
+        have hLtEE : b.toNat < 0xEE := Nat.lt_trans hLtC2 (by decide)
+        have hLtED : b.toNat < 0xED := Nat.lt_trans hLtC2 (by decide)
+        have hLtF0 : b.toNat < 0xF0 := Nat.lt_trans hLtC2 (by decide)
+        have hLtF1 : b.toNat < 0xF1 := Nat.lt_trans hLtC2 (by decide)
+        have hLtF4 : b.toNat < 0xF4 := Nat.lt_trans hLtC2 (by decide)
+        rw [inByteRange_false_of_lt_lo hLtC2,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtE0),
+            inByteRange_false_of_lt_lo hLtE1,
+            inByteRange_false_of_lt_lo hLtEE,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtED),
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtF0),
+            inByteRange_false_of_lt_lo hLtF1,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtF4)]
+        exact .m8
+      | false =>
+        have hGeC2 : 0xC2 ≤ b.toNat :=
+          (Anneal.InitLemmas.nat_blt_false_iff b.toNat 0xC2).mp hC2
+        dsimp only [Anneal.Codec.Utf.utf8LeadStep]
+        cases hDF : Nat.ble b.toNat 0xDF with
+        | true =>
+          rw [inByteRange_true_of_bounds hGeC2 (nat_le_of_ble hDF)]
+          exact .m1 _
+        | false =>
+          have hGeE0 : 0xE0 ≤ b.toNat :=
+            (Anneal.InitLemmas.nat_ble_false_iff b.toNat 0xDF).mp hDF
+          rw [inByteRange_false_of_gt_hi hGeE0]
+          cases hE0 : Nat.beq b.toNat 0xE0 with
+          | true => exact .m2 0
+          | false =>
+            have hGeE1 : 0xE1 ≤ b.toNat :=
+              succ_le_of_le_of_beq_false hGeE0 hE0
+            cases hEC : Nat.ble b.toNat 0xEC with
+            | true =>
+              rw [inByteRange_true_of_bounds hGeE1 (nat_le_of_ble hEC)]
+              exact .m3 _
+            | false =>
+              have hGeED : 0xED ≤ b.toNat :=
+                (Anneal.InitLemmas.nat_ble_false_iff b.toNat 0xEC).mp hEC
+              rw [inByteRange_false_of_gt_hi hGeED]
+              cases hED : Nat.beq b.toNat 0xED with
+              | true =>
+                have hEqED : b.toNat = 0xED := nat_eq_of_beq hED
+                have hLtEE : b.toNat < 0xEE := by rw [hEqED]; decide
+                rw [inByteRange_false_of_lt_lo hLtEE]
+                exact .m4 13
+              | false =>
+                have hGeEE : 0xEE ≤ b.toNat :=
+                  succ_le_of_le_of_beq_false hGeED hED
+                cases hEF : Nat.ble b.toNat 0xEF with
+                | true =>
+                  rw [inByteRange_true_of_bounds hGeEE (nat_le_of_ble hEF)]
+                  exact .m3 _
+                | false =>
+                  have hGeF0 : 0xF0 ≤ b.toNat :=
+                    (Anneal.InitLemmas.nat_ble_false_iff b.toNat 0xEF).mp hEF
+                  rw [inByteRange_false_of_gt_hi hGeF0]
+                  cases hF0 : Nat.beq b.toNat 0xF0 with
+                  | true => exact .m5 0
+                  | false =>
+                    have hGeF1 : 0xF1 ≤ b.toNat :=
+                      succ_le_of_le_of_beq_false hGeF0 hF0
+                    cases hF3 : Nat.ble b.toNat 0xF3 with
+                    | true =>
+                      rw [inByteRange_true_of_bounds hGeF1 (nat_le_of_ble hF3)]
+                      exact .m6 _
+                    | false =>
+                      have hGeF4 : 0xF4 ≤ b.toNat :=
+                        (Anneal.InitLemmas.nat_ble_false_iff b.toNat 0xF3).mp
+                          hF3
+                      rw [inByteRange_false_of_gt_hi hGeF4]
+                      cases hF4 : Nat.beq b.toNat 0xF4 with
+                      | true => exact .m7 4
+                      | false => exact .m8
+
+private theorem stateMatch_foldl :
+    ∀ (raw : List UInt8) {s : Nat} {cs : Anneal.Codec.Utf.Utf8State},
+      StateMatch s cs →
+      StateMatch (raw.foldl Spec.utf8Step s)
+        (Anneal.Codec.Utf.runUtf8State cs raw)
+  | [], _, _, h => h
+  | b :: rest, _, _, h =>
+    stateMatch_foldl rest (stateMatch_step b h)
+
+private theorem specValidUtf8_eq_codecValidUtf8 (raw : List UInt8) :
+    Spec.IsValidUtf8Bytes raw = Anneal.Codec.Utf.validUtf8Bytes raw :=
+  stateMatch_readout (stateMatch_foldl raw .m0)
+
+private noncomputable def utf8StateGo (st : Anneal.Codec.Utf.Utf8State)
+    (bs : List UInt8) : Bool :=
+  match st with
+  | .ready         => Trusted.MirSemantics.validUtf8Go 0 0x80 0xBF bs
+  | .need1 _       => Trusted.MirSemantics.validUtf8Go 1 0x80 0xBF bs
+  | .need2 lo hi _ => Trusted.MirSemantics.validUtf8Go 2 lo hi bs
+  | .need3 lo hi _ => Trusted.MirSemantics.validUtf8Go 3 lo hi bs
+  | .err           => false
+
+private theorem utf8StateGo_ready_lead (n : Nat) (rest : List UInt8)
+    (hGe80 : Nat.blt n 0x80 = false) (hGeC2 : Nat.blt n 0xC2 = false) :
+    utf8StateGo (Anneal.Codec.Utf.utf8LeadStep n) rest =
+      (if Nat.blt n 0x80 then Trusted.MirSemantics.validUtf8Go 0 0x80 0xBF rest
+       else if Nat.ble 0xC2 n && Nat.ble n 0xDF then
+         Trusted.MirSemantics.validUtf8Go 1 0x80 0xBF rest
+       else if Nat.beq n 0xE0 then
+         Trusted.MirSemantics.validUtf8Go 2 0xA0 0xBF rest
+       else if Nat.beq n 0xED then
+         Trusted.MirSemantics.validUtf8Go 2 0x80 0x9F rest
+       else if Nat.ble 0xE1 n && Nat.ble n 0xEF then
+         Trusted.MirSemantics.validUtf8Go 2 0x80 0xBF rest
+       else if Nat.beq n 0xF0 then
+         Trusted.MirSemantics.validUtf8Go 3 0x90 0xBF rest
+       else if Nat.ble 0xF1 n && Nat.ble n 0xF3 then
+         Trusted.MirSemantics.validUtf8Go 3 0x80 0xBF rest
+       else if Nat.beq n 0xF4 then
+         Trusted.MirSemantics.validUtf8Go 3 0x80 0x8F rest
+       else false) := by
+  have hC2 : 0xC2 ≤ n := (Anneal.InitLemmas.nat_blt_false_iff n 0xC2).mp hGeC2
+  rw [hGe80, (Anneal.InitLemmas.nat_ble_iff 0xC2 n).mpr hC2, Bool.true_and]
+  dsimp only [Anneal.Codec.Utf.utf8LeadStep]
+  cases hDF : Nat.ble n 0xDF with
+  | true => rfl
+  | false =>
+    have hE0Le : 0xE0 ≤ n :=
+      (Anneal.InitLemmas.nat_ble_false_iff n 0xDF).mp hDF
+    cases hE0 : Nat.beq n 0xE0 with
+    | true => rfl
+    | false =>
+      have hE1Le : 0xE1 ≤ n := succ_le_of_le_of_beq_false hE0Le hE0
+      rw [(Anneal.InitLemmas.nat_ble_iff 0xE1 n).mpr hE1Le, Bool.true_and]
+      cases hEC : Nat.ble n 0xEC with
+      | true =>
+        have hLeEC : n ≤ 0xEC := (Anneal.InitLemmas.nat_ble_iff n 0xEC).mp hEC
+        have hLtED : n < 0xED := Nat.lt_of_le_of_lt hLeEC (by decide)
+        have hLeEF : n ≤ 0xEF := Nat.le_trans hLeEC (by decide)
+        rw [nat_beq_false_of_ne (Nat.ne_of_lt hLtED),
+            (Anneal.InitLemmas.nat_ble_iff n 0xEF).mpr hLeEF]
+        rfl
+      | false =>
+        have hEDLe : 0xED ≤ n :=
+          (Anneal.InitLemmas.nat_ble_false_iff n 0xEC).mp hEC
+        cases hED : Nat.beq n 0xED with
+        | true => rfl
+        | false =>
+          cases hEF : Nat.ble n 0xEF with
+          | true => rfl
+          | false =>
+            have hF0Le : 0xF0 ≤ n :=
+              (Anneal.InitLemmas.nat_ble_false_iff n 0xEF).mp hEF
+            cases hF0 : Nat.beq n 0xF0 with
+            | true => rfl
+            | false =>
+              have hF1Le : 0xF1 ≤ n := succ_le_of_le_of_beq_false hF0Le hF0
+              rw [(Anneal.InitLemmas.nat_ble_iff 0xF1 n).mpr hF1Le,
+                  Bool.true_and]
+              cases hF3 : Nat.ble n 0xF3 with
+              | true => rfl
+              | false => cases Nat.beq n 0xF4 <;> rfl
+
+private theorem utf8StateGo_step (st : Anneal.Codec.Utf.Utf8State) (b : UInt8)
+    (rest : List UInt8) :
+    utf8StateGo (Anneal.Codec.Utf.utf8StepState st b).1 rest =
+      utf8StateGo st (b :: rest) := by
+  cases st with
+  | err => rfl
+  | need1 acc =>
+    dsimp only [Anneal.Codec.Utf.utf8StepState, utf8StateGo,
+      Trusted.MirSemantics.validUtf8Go]
+    cases Nat.ble 0x80 b.toNat && Nat.ble b.toNat 0xBF <;> rfl
+  | need2 lo hi acc =>
+    dsimp only [Anneal.Codec.Utf.utf8StepState, utf8StateGo,
+      Trusted.MirSemantics.validUtf8Go]
+    cases Nat.ble lo b.toNat && Nat.ble b.toNat hi <;> rfl
+  | need3 lo hi acc =>
+    dsimp only [Anneal.Codec.Utf.utf8StepState, utf8StateGo,
+      Trusted.MirSemantics.validUtf8Go]
+    cases Nat.ble lo b.toNat && Nat.ble b.toNat hi <;> rfl
+  | ready =>
+    dsimp only [Anneal.Codec.Utf.utf8StepState, utf8StateGo,
+      Trusted.MirSemantics.validUtf8Go]
+    cases h80 : Nat.blt b.toNat 0x80 with
+    | true => rfl
+    | false =>
+      cases hC2 : Nat.blt b.toNat 0xC2 with
+      | true =>
+        have hLtC2 : b.toNat < 0xC2 :=
+          (Anneal.InitLemmas.nat_blt_iff b.toNat 0xC2).mp hC2
+        have hLtE0 : b.toNat < 0xE0 := Nat.lt_trans hLtC2 (by decide)
+        have hLtE1 : b.toNat < 0xE1 := Nat.lt_trans hLtC2 (by decide)
+        have hLtED : b.toNat < 0xED := Nat.lt_trans hLtC2 (by decide)
+        have hLtF0 : b.toNat < 0xF0 := Nat.lt_trans hLtC2 (by decide)
+        have hLtF1 : b.toNat < 0xF1 := Nat.lt_trans hLtC2 (by decide)
+        have hLtF4 : b.toNat < 0xF4 := Nat.lt_trans hLtC2 (by decide)
+        rw [(Anneal.InitLemmas.nat_ble_false_iff 0xC2 b.toNat).mpr hLtC2,
+            Bool.false_and,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtE0),
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtED),
+            (Anneal.InitLemmas.nat_ble_false_iff 0xE1 b.toNat).mpr hLtE1,
+            Bool.false_and,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtF0),
+            (Anneal.InitLemmas.nat_ble_false_iff 0xF1 b.toNat).mpr hLtF1,
+            Bool.false_and,
+            nat_beq_false_of_ne (Nat.ne_of_lt hLtF4)]
+        rfl
+      | false =>
+        have h := utf8StateGo_ready_lead b.toNat rest h80 hC2
+        rw [h80] at h
+        exact h
+
+private theorem runUtf8State_eq_utf8StateGo :
+    ∀ (bs : List UInt8) (st : Anneal.Codec.Utf.Utf8State),
+      Anneal.Codec.Utf.isReadyUtf8State
+        (Anneal.Codec.Utf.runUtf8State st bs) = utf8StateGo st bs
+  | [], st => by cases st <;> rfl
+  | b :: rest, st => by
+    dsimp only [Anneal.Codec.Utf.runUtf8State, List.foldl]
+    have hIH :=
+      runUtf8State_eq_utf8StateGo rest (Anneal.Codec.Utf.utf8StepState st b).1
+    dsimp only [Anneal.Codec.Utf.runUtf8State] at hIH
+    rw [hIH, utf8StateGo_step st b rest]
+
+private theorem codecValidUtf8_eq_mirValidUtf8 (raw : List UInt8) :
+    Anneal.Codec.Utf.validUtf8Bytes raw =
+      Trusted.MirSemantics.validUtf8Bytes raw :=
+  runUtf8State_eq_utf8StateGo raw .ready
+
+private theorem specValidUtf8_eq_mirValidUtf8 (raw : List UInt8) :
+    Spec.IsValidUtf8Bytes raw = Trusted.MirSemantics.validUtf8Bytes raw :=
+  (specValidUtf8_eq_codecValidUtf8 raw).trans
+    (codecValidUtf8_eq_mirValidUtf8 raw)
+
+private theorem validUtf8AllocBytes_iff_mir (bs : List AllocByte) :
+    Spec.IsValidUtf8AllocBytes bs ↔
+      ∃ raw : List UInt8,
+        initBytes? bs = some raw ∧
+        Trusted.MirSemantics.validUtf8Bytes raw = true := by
+  constructor
+  · intro ⟨raw, hInit, hVal⟩
+    rw [specValidUtf8_eq_mirValidUtf8] at hVal
+    exact ⟨raw, hInit, hVal⟩
+  · intro ⟨raw, hInit, hVal⟩
+    rw [← specValidUtf8_eq_mirValidUtf8] at hVal
+    exact ⟨raw, hInit, hVal⟩
+
+private theorem drop_take_length_eq {α : Type} :
+    ∀ (xs : List α) (off k : Nat),
+      off + k ≤ xs.length → ((xs.drop off).take k).length = k
+  | _, 0, 0, _ => rfl
+  | [], 0, _ + 1, h => nomatch h
+  | _ :: rest, 0, k + 1, h => by
+    rw [Nat.zero_add] at h
+    exact congrArg Nat.succ
+      (drop_take_length_eq rest 0 k
+        (by rw [Nat.zero_add]; exact Nat.le_of_succ_le_succ h))
+  | [], _ + 1, _, h => by
+    rw [Nat.succ_add] at h
+    nomatch h
+  | _ :: rest, off + 1, k, h => by
+    rw [Nat.succ_add] at h
+    exact drop_take_length_eq rest off k (Nat.le_of_succ_le_succ h)
+
+private theorem take_zero_nil {α : Type} (xs : List α) : xs.take 0 = [] := by
+  cases xs <;> rfl
+
+private theorem str_slice_utf8_in_mem_sound : Spec.StrSliceUtf8InMemSound := by
+  intro m p aid a len hAid hFind hBounds
+  unfold Trusted.MirSemantics.strSliceUtf8InMem
+  cases hZero : Nat.beq len.toNat 0 with
+  | true =>
+    have hLen0 : len.toNat = 0 := nat_eq_of_beq hZero
+    rw [hLen0, take_zero_nil]
+    exact ⟨fun _ => ⟨[], rfl, rfl⟩, fun _ => rfl⟩
+  | false =>
+    rw [ite_bool_false (rfl : false = false)]
+    rw [hAid]
+    dsimp only
+    rw [hFind]
+    dsimp only
+    let slice := (a.bytes.drop p.offsetBytes.toNat).take len.toNat
+    have hLenEq : slice.length = len.toNat :=
+      drop_take_length_eq a.bytes p.offsetBytes.toNat len.toNat hBounds
+    have hNotNe : (!Nat.beq slice.length len.toNat) = false := by
+      rw [hLenEq, Anneal.InitLemmas.nat_beq_refl]
+      rfl
+    rw [ite_bool_false hNotNe]
+    cases hInit : initBytes? slice with
+    | none =>
+      exact ⟨fun h => Bool.noConfusion h,
+        fun ⟨_, hraw, _⟩ => by rw [hInit] at hraw; cases hraw⟩
+    | some raw =>
+      dsimp only
+      constructor
+      · intro hMir
+        rw [← specValidUtf8_eq_mirValidUtf8] at hMir
+        exact ⟨raw, hInit, hMir⟩
+      · intro ⟨raw', hraw', hSpec⟩
+        have hEq : raw' = raw := initBytes?_inj hraw' hInit
+        subst hEq
+        rw [← specValidUtf8_eq_mirValidUtf8]
+        exact hSpec
+
+private theorem isUtf8ContByte_eq_inByteRange (b : UInt8) :
+    Anneal.Codec.Utf.isUtf8ContByte b = Spec.inByteRange 0x80 0xBF b := by
+  unfold Anneal.Codec.Utf.isUtf8ContByte Spec.inByteRange
+  cases hLt : Nat.blt b.toNat 0xC0 with
+  | true =>
+    have hLe : b.toNat ≤ 0xBF :=
+      Nat.le_of_lt_succ ((Anneal.InitLemmas.nat_blt_iff b.toNat 0xC0).mp hLt)
+    rw [(Anneal.InitLemmas.nat_ble_iff b.toNat 0xBF).mpr hLe]
+  | false =>
+    have hGe : 0xC0 ≤ b.toNat :=
+      (Anneal.InitLemmas.nat_blt_false_iff b.toNat 0xC0).mp hLt
+    rw [(Anneal.InitLemmas.nat_ble_false_iff b.toNat 0xBF).mpr hGe]
+
+private theorem isStrCharBoundary_eq_codec :
+    ∀ (raw : List UInt8) (idx : Nat),
+      Spec.isStrCharBoundary raw idx =
+        Anneal.Codec.Utf.isUtf8CharBoundary raw idx
+  | [], 0 => rfl
+  | [], _ + 1 => rfl
+  | b :: rest, 0 => by
+    unfold Spec.isStrCharBoundary Anneal.Codec.Utf.isUtf8CharBoundary
+    have hBeq0 : Nat.beq 0 (b :: rest).length = false := rfl
+    have hDrop0 : (b :: rest).drop 0 = b :: rest := rfl
+    have hNth0 : Anneal.InitLemmas.listNth (b :: rest) 0 = some b := rfl
+    rw [hDrop0, hBeq0, hNth0]
+    dsimp only
+    rw [isUtf8ContByte_eq_inByteRange]
+  | b :: rest, n + 1 => by
+    have ih := isStrCharBoundary_eq_codec rest n
+    unfold Spec.isStrCharBoundary Anneal.Codec.Utf.isUtf8CharBoundary at ih ⊢
+    have hBeq : Nat.beq (n + 1) (b :: rest).length = Nat.beq n rest.length :=
+      rfl
+    have hDrop : (b :: rest).drop (n + 1) = rest.drop n := rfl
+    have hNth : Anneal.InitLemmas.listNth (b :: rest) (n + 1) =
+        Anneal.InitLemmas.listNth rest n := rfl
+    rw [hDrop, hBeq, hNth]
+    exact ih
+
+private theorem str_split_at_checked_sound : Spec.StrSplitAtCheckedSound := by
+  intro raw idx hValid hIdx
+  rw [specValidUtf8_eq_codecValidUtf8] at hValid
+  rw [specValidUtf8_eq_codecValidUtf8, specValidUtf8_eq_codecValidUtf8,
+      isStrCharBoundary_eq_codec]
+  exact Anneal.Codec.Utf.validUtf8_take_drop_iff_charBoundary hValid hIdx
+
 private theorem float_str_atomic_bit_validity :
     Spec.FloatStrAtomicBitValiditySpec :=
   ⟨rfl,
@@ -2147,6 +2624,11 @@ private theorem float_str_atomic_bit_validity :
     validUtf8_append,
     str_fromZeros_sound,
     str_intoBytes_sound,
+    specValidUtf8_eq_mirValidUtf8,
+    validUtf8AllocBytes_iff_mir,
+    str_slice_utf8_in_mem_sound,
+    str_split_at_checked_sound,
+    rfl, rfl, rfl, rfl,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       str_not_fromBytes_replicate_ff,

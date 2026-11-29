@@ -60,7 +60,15 @@ mathematical specification mirroring `zerocopy/src/layout.rs:58-560`,
      and exact iff optimality against mathematical `objectSizeNat tb`; and
    - `TrailingSliceLayout::size_for_elems` iff representability / exact value
      and `size_for_elems_unchecked` overflow-freedom under its `# Safety`
-     preconditions.
+     preconditions; and
+   - completed positive-element-size `DstLayout` (`ValidDstTrailingSlice64`,
+     `layout.rs:75, 172-206`, `0 < elemSize`), `size_for_elems_unchecked`
+     `# Safety` discharge from `size_for_elems(elems) == Some(s)` alone,
+     `CastType::Suffix` alignment preservation,
+     `DstLayout::requires_dynamic_padding` safety-critical invariance
+     (`layout.rs:1525-1558`), a nested `#[repr(C, packed)]` DST normal-form
+     witness, and `zerocopy::SplitAt` (`split_at.rs`) prefix/suffix bounds,
+     alignment, and `via_runtime_check` non-overlap.
 -/
 
 /-- Canonical `rust-path-v1` identities of 41 selected concrete `KnownLayout`
@@ -375,6 +383,22 @@ def sizeForElemsImpl64
         some (trailingEnd +
           paddingForElemsFast sizeBase offset elemSize align phase elems)
 
+/-- Completed positive-element-size 64-bit `DstLayout` / `TrailingSliceLayout`
+invariant (`zerocopy/src/layout.rs:75, 172-206`, matching
+`Anneal.RepAlgebra.ValidTrailingSliceSpec` with `0 < elemSize` for non-ZST
+trailing elements): `outerAlignLog2 ≤ sizeAlignLog2 < 64`,
+`align = 2 ^ sizeAlignLog2`, `0 < elemSize`, `phase < align`,
+`2 ^ outerAlignLog2` divides `sizeBase`, and `offset ≤ sizeBase + phase`. -/
+def ValidDstTrailingSlice64 (outerAlignLog2 sizeAlignLog2 : Nat)
+    (sizeBase offset elemSize align phase : BitVec 64) : Prop :=
+  outerAlignLog2 ≤ sizeAlignLog2 ∧
+  sizeAlignLog2 < 64 ∧
+  align = BitVec.ofNat 64 (2 ^ sizeAlignLog2) ∧
+  0 < elemSize.toNat ∧
+  phase.toNat < align.toNat ∧
+  sizeBase.toNat % (2 ^ outerAlignLog2) = 0 ∧
+  offset.toNat ≤ sizeBase.toNat + phase.toNat
+
 /-- Complete model-side 64-bit `DstLayout` / `TrailingSliceLayout` /
 `RoundingAlignAndPhase` specification, grounded in `M_anneal`'s 64-bit
 `isize`/`usize` layout. -/
@@ -488,7 +512,82 @@ def DstLayoutSpec : Prop :=
       offset.toNat + trailingSize.toNat = trailingEnd.toNat ∧
       trailingEnd.toNat ≤ usizeMaxNat ∧
       trailingEnd.toNat + pad.toNat = s.toNat ∧
-      trailingEnd + pad = s))
+      trailingEnd + pad = s)) ∧
+  -- 5. Completed `DstLayout` (`ValidDstTrailingSlice64`), `CastType::Suffix`
+  --    alignment, `requires_dynamic_padding`, nested `#[repr(C, packed)]`
+  --    normal form, and `zerocopy::SplitAt` prefix/suffix contracts
+  ValidDstTrailingSlice64 0 2 (BitVec.ofNat 64 5) (BitVec.ofNat 64 6)
+    (BitVec.ofNat 64 1) (BitVec.ofNat 64 4) (BitVec.ofNat 64 1) ∧
+  ValidDstTrailingSlice64 2 2 (BitVec.ofNat 64 4) (BitVec.ofNat 64 4)
+    (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat 64 0) ∧
+  sizeForElemsImpl64 (BitVec.ofNat 64 4) (BitVec.ofNat 64 4)
+    (BitVec.ofNat 64 4) (BitVec.ofNat 64 4) (BitVec.ofNat 64 0)
+    (BitVec.ofNat 64 0) = some (BitVec.ofNat 64 4) ∧
+  (∀ elems : Nat,
+    roundUpNat (1 + roundUpNat (5 + elems * 1) 4) 1 =
+      objectSizeNat 5 4 1 (elems * 1)) ∧
+  (∀ (outerAlignLog2 sizeAlignLog2 : Nat)
+     (sizeBase offset elemSize align phase : BitVec 64),
+    ValidDstTrailingSlice64 outerAlignLog2 sizeAlignLog2
+      sizeBase offset elemSize align phase →
+    (∀ elems : Nat,
+      offset.toNat + elems * elemSize.toNat ≤
+        objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (elems * elemSize.toNat)) ∧
+    (∀ (elems s : BitVec 64),
+      sizeForElemsImpl64 sizeBase offset elemSize align phase elems =
+        some s →
+      ∃ trailingSize trailingEnd : BitVec 64,
+        checkedMul64 elems elemSize = some trailingSize ∧
+        checkedAdd64 offset trailingSize = some trailingEnd ∧
+        trailingEnd.toNat ≤ s.toNat ∧
+        trailingEnd.toNat +
+          (paddingForElemsFast sizeBase offset elemSize align phase
+            elems).toNat = s.toNat ∧
+        trailingEnd +
+          paddingForElemsFast sizeBase offset elemSize align phase elems =
+          s) ∧
+    (∀ elems : Nat,
+      objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (elems * elemSize.toNat) % (2 ^ outerAlignLog2) = 0) ∧
+    (∀ (addr bytesLen elems : Nat),
+      let sz := objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (elems * elemSize.toNat)
+      sz ≤ bytesLen →
+      (addr + bytesLen) % (2 ^ outerAlignLog2) = 0 →
+      (addr + (bytesLen - sz)) % (2 ^ outerAlignLog2) = 0) ∧
+    (sizeForElemsImpl64 sizeBase offset elemSize align phase
+        (BitVec.ofNat 64 0) = some offset →
+      elemSize.toNat % align.toNat = 0 →
+      ∀ elems : BitVec 64,
+        paddingForElemsFast sizeBase offset elemSize align phase elems =
+          BitVec.ofNat 64 0 ∧
+        (∀ s : BitVec 64,
+          sizeForElemsImpl64 sizeBase offset elemSize align phase elems =
+            some s →
+          s.toNat = offset.toNat + elems.toNat * elemSize.toNat)) ∧
+    (∀ (l_len totalElems : Nat),
+      l_len ≤ totalElems →
+      objectSizeNat sizeBase.toNat align.toNat phase.toNat
+        (l_len * elemSize.toNat) ≤
+        objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (totalElems * elemSize.toNat) ∧
+      (offset.toNat + l_len * elemSize.toNat) +
+        (totalElems - l_len) * elemSize.toNat ≤
+        objectSizeNat sizeBase.toNat align.toNat phase.toNat
+          (totalElems * elemSize.toNat) ∧
+      (∀ elemAlignLog2 : Nat,
+        offset.toNat % (2 ^ elemAlignLog2) = 0 →
+        elemSize.toNat % (2 ^ elemAlignLog2) = 0 →
+        (offset.toNat + l_len * elemSize.toNat) % (2 ^ elemAlignLog2) =
+          0)) ∧
+    (∀ (l_len pSize : BitVec 64),
+      sizeForElemsImpl64 sizeBase offset elemSize align phase l_len =
+        some pSize →
+      offset.toNat + l_len.toNat * elemSize.toNat ≤ pSize.toNat ∧
+      (pSize.toNat ≤ offset.toNat + l_len.toNat * elemSize.toNat ↔
+        paddingForElemsFast sizeBase offset elemSize align phase l_len =
+          BitVec.ofNat 64 0)))
 
 noncomputable def specs : Specs :=
   ⟨safetyPrecondition, fun program =>
