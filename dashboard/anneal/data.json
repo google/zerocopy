@@ -1882,6 +1882,15 @@
       "short_sha": "fef8b38fa94b"
     },
     {
+      "commit_index": 279,
+      "detail": "INTEL(R) XEON(R) PLATINUM 8573C -> AMD EPYC 7763 64-Core Processor",
+      "kind": "hardware_shift",
+      "metric": "environment.cpu_model",
+      "severity": "info",
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short_sha": "e7955a97bd13"
+    },
+    {
       "baseline": 4634472.0,
       "commit_index": 20,
       "kind": "deterministic_growth",
@@ -5758,46 +5767,46 @@
     },
     {
       "bound": "max_value",
-      "commit_index": 278,
+      "commit_index": 279,
       "kind": "budget_breach",
       "limit": 67108864.0,
       "metric": "artifact_size.bundled_olean.total_bytes",
       "severity": "error",
-      "sha": "fef8b38fa94b9d5259fcf0ba97969ec46f4e6a1d",
-      "short_sha": "fef8b38fa94b",
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short_sha": "e7955a97bd13",
       "value": 162073616.0
     },
     {
       "bound": "max_value",
-      "commit_index": 278,
+      "commit_index": 279,
       "kind": "budget_breach",
       "limit": 12582912.0,
       "metric": "artifact_size.module.anneal_mirsymexec.olean_private_bytes",
       "severity": "error",
-      "sha": "fef8b38fa94b9d5259fcf0ba97969ec46f4e6a1d",
-      "short_sha": "fef8b38fa94b",
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short_sha": "e7955a97bd13",
       "value": 13471176.0
     },
     {
       "bound": "max_value",
-      "commit_index": 278,
+      "commit_index": 279,
       "kind": "budget_breach",
       "limit": 12582912.0,
       "metric": "artifact_size.module.anneal_mirsymexec_symtree.olean_private_bytes",
       "severity": "error",
-      "sha": "fef8b38fa94b9d5259fcf0ba97969ec46f4e6a1d",
-      "short_sha": "fef8b38fa94b",
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short_sha": "e7955a97bd13",
       "value": 14163720.0
     },
     {
       "bound": "max_value",
-      "commit_index": 278,
+      "commit_index": 279,
       "kind": "budget_breach",
       "limit": 12582912.0,
       "metric": "artifact_size.module.anneal_mirwp_v2memory.olean_private_bytes",
       "severity": "error",
-      "sha": "fef8b38fa94b9d5259fcf0ba97969ec46f4e6a1d",
-      "short_sha": "fef8b38fa94b",
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short_sha": "e7955a97bd13",
       "value": 18320288.0
     }
   ],
@@ -8312,9 +8321,18 @@
       "subject": "[anneal][ndjson] Split scalar_and_adversarial_proofs.rs into submodules (#4821)",
       "timestamp": "2026-11-29T15:00:10Z",
       "ts": 1795964410
+    },
+    {
+      "cpu_model": "AMD EPYC 7763 64-Core Processor",
+      "hw_changed": true,
+      "sha": "e7955a97bd13f4bc10efc1605cf5a8b0b87e40e3",
+      "short": "e7955a97bd13",
+      "subject": "[anneal][tests] Split suite/helpers.rs into submodules (#4825)",
+      "timestamp": "2026-11-29T15:13:35Z",
+      "ts": 1795965215
     }
   ],
-  "generated_at": "2026-11-29T15:00:10Z",
+  "generated_at": "2026-11-29T15:13:35Z",
   "metrics": {
     "artifact_size.archive.omnibus_tar_zst_bytes": {
       "budget_max": 943718400.0,
@@ -13785,6 +13803,7 @@
       839427148,
       839427148,
       839427148,
+      839427148,
       839427148
     ],
     "artifact_size.bin.anneal_audit_bytes": [
@@ -14066,6 +14085,7 @@
       9632672,
       9632672,
       9632672,
+      9632672,
       9632672
     ],
     "artifact_size.bin.anneal_rustc_capture_bytes": [
@@ -14323,6 +14343,7 @@
       5861408,
       5861408,
       5861408,
+      5918752,
       5918752,
       5918752,
       5918752,
@@ -14628,6 +14649,7 @@
       14431416,
       14431416,
       14431416,
+      14431416,
       14431416
     ],
     "artifact_size.bundled_olean.private_bytes": [
@@ -14900,6 +14922,7 @@
       94068240,
       94115056,
       94115056,
+      108278776,
       108278776,
       108278776,
       108278776,
@@ -15190,6 +15213,7 @@
       51426968,
       51426968,
       51426968,
+      51426968,
       51426968
     ],
     "artifact_size.bundled_olean.server_bytes": [
@@ -15462,6 +15486,7 @@
       2323168,
       2331008,
       2331008,
+      2367872,
       2367872,
       2367872,
       2367872,
@@ -15752,6 +15777,7 @@
       162073616,
       162073616,
       162073616,
+      162073616,
       162073616
     ],
     "artifact_size.module.anneal_aipcc.olean_bytes": [
@@ -15827,6 +15853,7 @@
       null,
       null,
       null,
+      2064,
       2064,
       2064,
       2064,
@@ -16314,6 +16341,7 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.anneal_aipcc.olean_server_bytes": [
@@ -16389,6 +16417,7 @@
       null,
       null,
       null,
+      96,
       96,
       96,
       96,
@@ -16876,6 +16905,7 @@
       81920,
       81920,
       81920,
+      81920,
       81920
     ],
     "artifact_size.module.anneal_aipcc_bitarith.olean_private_bytes": [
@@ -16951,6 +16981,7 @@
       null,
       null,
       null,
+      526048,
       526048,
       526048,
       526048,
@@ -17438,6 +17469,7 @@
       28576,
       28576,
       28576,
+      28576,
       28576
     ],
     "artifact_size.module.anneal_aipcc_mirbridge.olean_bytes": [
@@ -17678,6 +17710,7 @@
       648112,
       648112,
       648112,
+      649128,
       649128,
       649128,
       649128,
@@ -18000,6 +18033,7 @@
       4181888,
       4181888,
       4181888,
+      4181888,
       4181888
     ],
     "artifact_size.module.anneal_aipcc_mirbridge.olean_server_bytes": [
@@ -18075,6 +18109,7 @@
       null,
       null,
       null,
+      59920,
       59920,
       59920,
       59920,
@@ -18562,6 +18597,7 @@
       288672,
       288672,
       288672,
+      288672,
       288672
     ],
     "artifact_size.module.anneal_aipcc_mirpcc.olean_private_bytes": [
@@ -18843,6 +18879,7 @@
       2221680,
       2221680,
       2221680,
+      2221680,
       2221680
     ],
     "artifact_size.module.anneal_aipcc_mirpcc.olean_server_bytes": [
@@ -18927,6 +18964,7 @@
       25224,
       25224,
       25224,
+      25232,
       25232,
       25232,
       25232,
@@ -19405,6 +19443,7 @@
       606624,
       606624,
       606624,
+      606624,
       606624
     ],
     "artifact_size.module.anneal_aipcc_mirtransfer.olean_private_bytes": [
@@ -19686,6 +19725,7 @@
       10325896,
       10325896,
       10325896,
+      10325896,
       10325896
     ],
     "artifact_size.module.anneal_aipcc_mirtransfer.olean_server_bytes": [
@@ -19761,6 +19801,7 @@
       null,
       null,
       null,
+      23416,
       23416,
       23416,
       23416,
@@ -20248,6 +20289,7 @@
       309936,
       309936,
       309936,
+      309936,
       309936
     ],
     "artifact_size.module.anneal_aipcc_reducedproduct.olean_private_bytes": [
@@ -20323,6 +20365,7 @@
       null,
       null,
       null,
+      1958552,
       1958552,
       1958552,
       1958552,
@@ -20810,6 +20853,7 @@
       49712,
       49712,
       49712,
+      49712,
       49712
     ],
     "artifact_size.module.anneal_aipcc_tnum.olean_bytes": [
@@ -21091,6 +21135,7 @@
       147576,
       147576,
       147576,
+      147576,
       147576
     ],
     "artifact_size.module.anneal_aipcc_tnum.olean_private_bytes": [
@@ -21166,6 +21211,7 @@
       null,
       null,
       null,
+      802312,
       802312,
       802312,
       802312,
@@ -21653,6 +21699,7 @@
       21152,
       21152,
       21152,
+      21152,
       21152
     ],
     "artifact_size.module.anneal_aipcc_wrappedinterval.olean_bytes": [
@@ -21728,6 +21775,7 @@
       null,
       null,
       null,
+      197264,
       197264,
       197264,
       197264,
@@ -22215,6 +22263,7 @@
       903416,
       903416,
       903416,
+      903416,
       903416
     ],
     "artifact_size.module.anneal_aipcc_wrappedinterval.olean_server_bytes": [
@@ -22496,9 +22545,11 @@
       19320,
       19320,
       19320,
+      19320,
       19320
     ],
     "artifact_size.module.anneal_bittrielrat.olean_bytes": [
+      430248,
       430248,
       430248,
       430248,
@@ -23058,9 +23109,11 @@
       880776,
       880776,
       880776,
+      880776,
       880776
     ],
     "artifact_size.module.anneal_bittrielrat.olean_server_bytes": [
+      37472,
       37472,
       37472,
       37472,
@@ -23620,6 +23673,7 @@
       152720,
       152720,
       152720,
+      152720,
       152720
     ],
     "artifact_size.module.anneal_bitvec.olean_private_bytes": [
@@ -23901,9 +23955,11 @@
       982496,
       982496,
       982496,
+      982496,
       982496
     ],
     "artifact_size.module.anneal_bitvec.olean_server_bytes": [
+      67568,
       67568,
       67568,
       67568,
@@ -24463,9 +24519,11 @@
       152064,
       152064,
       152064,
+      152064,
       152064
     ],
     "artifact_size.module.anneal_bitvecarith.olean_private_bytes": [
+      1525832,
       1525832,
       1525832,
       1525832,
@@ -25025,6 +25083,7 @@
       67112,
       67112,
       67112,
+      67112,
       67112
     ],
     "artifact_size.module.anneal_callsummaryv2.olean_bytes": [
@@ -25276,6 +25335,7 @@
       null,
       null,
       null,
+      147912,
       147912,
       147912,
       147912,
@@ -25587,6 +25647,7 @@
       824952,
       824952,
       824952,
+      824952,
       824952
     ],
     "artifact_size.module.anneal_callsummaryv2.olean_server_bytes": [
@@ -25868,9 +25929,11 @@
       15992,
       15992,
       15992,
+      15992,
       15992
     ],
     "artifact_size.module.anneal_classicalem.olean_bytes": [
+      17192,
       17192,
       17192,
       17192,
@@ -26430,9 +26493,11 @@
       41032,
       41032,
       41032,
+      41032,
       41032
     ],
     "artifact_size.module.anneal_classicalem.olean_server_bytes": [
+      8688,
       8688,
       8688,
       8688,
@@ -26992,6 +27057,7 @@
       153592,
       153592,
       153592,
+      153592,
       153592
     ],
     "artifact_size.module.anneal_codec_utf.olean_private_bytes": [
@@ -27251,6 +27317,7 @@
       null,
       null,
       null,
+      1062296,
       1062296,
       1062296,
       1062296,
@@ -27554,6 +27621,7 @@
       25456,
       25456,
       25456,
+      25456,
       25456
     ],
     "artifact_size.module.anneal_cppequiv.olean_bytes": [
@@ -27823,6 +27891,7 @@
       null,
       null,
       null,
+      74720,
       74720,
       74720,
       74720,
@@ -28116,6 +28185,7 @@
       226424,
       226424,
       226424,
+      226424,
       226424
     ],
     "artifact_size.module.anneal_cppequiv.olean_server_bytes": [
@@ -28397,6 +28467,7 @@
       11192,
       11192,
       11192,
+      11192,
       11192
     ],
     "artifact_size.module.anneal_firewall.olean_bytes": [
@@ -28523,6 +28594,7 @@
       29352,
       29352,
       29352,
+      49760,
       49760,
       49760,
       49760,
@@ -28959,6 +29031,7 @@
       44288,
       44288,
       44288,
+      44288,
       44288
     ],
     "artifact_size.module.anneal_firewall.olean_server_bytes": [
@@ -29085,6 +29158,7 @@
       10872,
       10872,
       10872,
+      20592,
       20592,
       20592,
       20592,
@@ -29521,6 +29595,7 @@
       137224,
       137224,
       137224,
+      137224,
       137224
     ],
     "artifact_size.module.anneal_framework.olean_private_bytes": [
@@ -29802,6 +29877,7 @@
       538568,
       538568,
       538568,
+      538568,
       538568
     ],
     "artifact_size.module.anneal_framework.olean_server_bytes": [
@@ -29947,6 +30023,7 @@
       18400,
       18400,
       18400,
+      19664,
       19664,
       19664,
       19664,
@@ -30364,6 +30441,7 @@
       153088,
       153088,
       153088,
+      153088,
       153088
     ],
     "artifact_size.module.anneal_framework_link.olean_private_bytes": [
@@ -30584,6 +30662,7 @@
       null,
       null,
       null,
+      1398312,
       1398312,
       1398312,
       1398312,
@@ -30926,6 +31005,7 @@
       14880,
       14880,
       14880,
+      14880,
       14880
     ],
     "artifact_size.module.anneal_framework_stepwp.olean_bytes": [
@@ -31207,6 +31287,7 @@
       282320,
       282320,
       282320,
+      282320,
       282320
     ],
     "artifact_size.module.anneal_framework_stepwp.olean_private_bytes": [
@@ -31271,6 +31352,7 @@
       null,
       null,
       null,
+      1011928,
       1011928,
       1011928,
       1011928,
@@ -31769,6 +31851,7 @@
       46976,
       46976,
       46976,
+      46976,
       46976
     ],
     "artifact_size.module.anneal_initlemmas.olean_bytes": [
@@ -31888,6 +31971,7 @@
       161440,
       161440,
       161440,
+      195136,
       195136,
       195136,
       195136,
@@ -32331,6 +32415,7 @@
       539176,
       539176,
       539176,
+      539176,
       539176
     ],
     "artifact_size.module.anneal_initlemmas.olean_server_bytes": [
@@ -32612,9 +32697,11 @@
       47056,
       47056,
       47056,
+      47056,
       47056
     ],
     "artifact_size.module.anneal_lebytes.olean_bytes": [
+      64440,
       64440,
       64440,
       64440,
@@ -33174,9 +33261,11 @@
       279344,
       279344,
       279344,
+      279344,
       279344
     ],
     "artifact_size.module.anneal_lebytes.olean_server_bytes": [
+      25208,
       25208,
       25208,
       25208,
@@ -33736,9 +33825,11 @@
       592832,
       592832,
       592832,
+      592832,
       592832
     ],
     "artifact_size.module.anneal_lineararith.olean_private_bytes": [
+      1142840,
       1142840,
       1142840,
       1142840,
@@ -34298,9 +34389,11 @@
       59768,
       59768,
       59768,
+      59768,
       59768
     ],
     "artifact_size.module.anneal_listchunks.olean_bytes": [
+      59520,
       59520,
       59520,
       59520,
@@ -34860,9 +34953,11 @@
       406432,
       406432,
       406432,
+      406432,
       406432
     ],
     "artifact_size.module.anneal_listchunks.olean_server_bytes": [
+      21528,
       21528,
       21528,
       21528,
@@ -35422,6 +35517,7 @@
       163872,
       163872,
       163872,
+      163872,
       163872
     ],
     "artifact_size.module.anneal_loopinv.olean_private_bytes": [
@@ -35703,6 +35799,7 @@
       427952,
       427952,
       427952,
+      427952,
       427952
     ],
     "artifact_size.module.anneal_loopinv.olean_server_bytes": [
@@ -35767,6 +35864,7 @@
       48584,
       48584,
       48584,
+      44024,
       44024,
       44024,
       44024,
@@ -36265,6 +36363,7 @@
       165056,
       165056,
       165056,
+      165056,
       165056
     ],
     "artifact_size.module.anneal_loopinvv2.olean_private_bytes": [
@@ -36516,6 +36615,7 @@
       null,
       null,
       null,
+      427688,
       427688,
       427688,
       427688,
@@ -36827,6 +36927,7 @@
       30752,
       30752,
       30752,
+      30752,
       30752
     ],
     "artifact_size.module.anneal_mirsymexec.olean_bytes": [
@@ -37084,6 +37185,7 @@
       1436152,
       1436152,
       1436152,
+      1436872,
       1436872,
       1436872,
       1436872,
@@ -37389,6 +37491,7 @@
       13471176,
       13471176,
       13471176,
+      13471176,
       13471176
     ],
     "artifact_size.module.anneal_mirsymexec.olean_server_bytes": [
@@ -37670,6 +37773,7 @@
       85080,
       85080,
       85080,
+      85080,
       85080
     ],
     "artifact_size.module.anneal_mirsymexec_bits.olean_bytes": [
@@ -37875,6 +37979,7 @@
       234152,
       234152,
       234152,
+      233968,
       233968,
       233968,
       233968,
@@ -38232,6 +38337,7 @@
       1703160,
       1703160,
       1703160,
+      1703160,
       1703160
     ],
     "artifact_size.module.anneal_mirsymexec_bits.olean_server_bytes": [
@@ -38299,6 +38405,7 @@
       null,
       null,
       null,
+      14928,
       14928,
       14928,
       14928,
@@ -38794,6 +38901,7 @@
       415480,
       415480,
       415480,
+      415480,
       415480
     ],
     "artifact_size.module.anneal_mirsymexec_symtree.olean_private_bytes": [
@@ -39066,6 +39174,7 @@
       null,
       null,
       null,
+      14163720,
       14163720,
       14163720,
       14163720,
@@ -39356,6 +39465,7 @@
       36864,
       36864,
       36864,
+      36864,
       36864
     ],
     "artifact_size.module.anneal_mirsymexeccall.olean_bytes": [
@@ -39596,6 +39706,7 @@
       396240,
       396240,
       396240,
+      399648,
       399648,
       399648,
       399648,
@@ -39918,6 +40029,7 @@
       3017712,
       3017712,
       3017712,
+      3017712,
       3017712
     ],
     "artifact_size.module.anneal_mirsymexeccall.olean_server_bytes": [
@@ -40105,6 +40217,7 @@
       28816,
       28816,
       28816,
+      36104,
       36104,
       36104,
       36104,
@@ -40480,6 +40593,7 @@
       759176,
       759176,
       759176,
+      759176,
       759176
     ],
     "artifact_size.module.anneal_mirtotal_ops.olean_private_bytes": [
@@ -40720,6 +40834,7 @@
       2394368,
       2394368,
       2394368,
+      2434960,
       2434960,
       2434960,
       2434960,
@@ -41042,6 +41157,7 @@
       66056,
       66056,
       66056,
+      66056,
       66056
     ],
     "artifact_size.module.anneal_mirtotal_stepcore.olean_bytes": [
@@ -41299,6 +41415,7 @@
       969576,
       969576,
       969576,
+      971560,
       971560,
       971560,
       971560,
@@ -41604,6 +41721,7 @@
       3154344,
       3154344,
       3154344,
+      3154344,
       3154344
     ],
     "artifact_size.module.anneal_mirtotal_stepcore.olean_server_bytes": [
@@ -41708,6 +41826,7 @@
       39632,
       39632,
       39632,
+      41168,
       41168,
       41168,
       41168,
@@ -42166,6 +42285,7 @@
       6032,
       6032,
       6032,
+      6032,
       6032
     ],
     "artifact_size.module.anneal_mirwp.olean_private_bytes": [
@@ -42270,6 +42390,7 @@
       824,
       824,
       824,
+      1096,
       1096,
       1096,
       1096,
@@ -42728,6 +42849,7 @@
       5360,
       5360,
       5360,
+      5360,
       5360
     ],
     "artifact_size.module.anneal_mirwp_canaries.olean_bytes": [
@@ -42752,6 +42874,7 @@
       17600,
       17600,
       17600,
+      null,
       null,
       null,
       null,
@@ -43290,6 +43413,7 @@
       null,
       null,
       null,
+      null,
       null
     ],
     "artifact_size.module.anneal_mirwp_canaries.olean_server_bytes": [
@@ -43314,6 +43438,7 @@
       12720,
       12720,
       12720,
+      null,
       null,
       null,
       null,
@@ -43852,6 +43977,7 @@
       70192,
       70192,
       70192,
+      70192,
       70192
     ],
     "artifact_size.module.anneal_mirwp_core.olean_private_bytes": [
@@ -43956,6 +44082,7 @@
       406520,
       406520,
       406520,
+      426264,
       426264,
       426264,
       426264,
@@ -44414,6 +44541,7 @@
       19712,
       19712,
       19712,
+      19712,
       19712
     ],
     "artifact_size.module.anneal_mirwp_execution.olean_bytes": [
@@ -44654,6 +44782,7 @@
       330224,
       330224,
       330224,
+      332280,
       332280,
       332280,
       332280,
@@ -44976,6 +45105,7 @@
       4592312,
       4592312,
       4592312,
+      4592312,
       4592312
     ],
     "artifact_size.module.anneal_mirwp_execution.olean_server_bytes": [
@@ -45080,6 +45210,7 @@
       36824,
       36824,
       36824,
+      41896,
       41896,
       41896,
       41896,
@@ -45538,6 +45669,7 @@
       75680,
       75680,
       75680,
+      75680,
       75680
     ],
     "artifact_size.module.anneal_mirwp_reflection.olean_private_bytes": [
@@ -45778,6 +45910,7 @@
       3764024,
       3764024,
       3764024,
+      3894568,
       3894568,
       3894568,
       3894568,
@@ -46100,6 +46233,7 @@
       16896,
       16896,
       16896,
+      16896,
       16896
     ],
     "artifact_size.module.anneal_mirwp_scalars.olean_bytes": [
@@ -46381,6 +46515,7 @@
       116352,
       116352,
       116352,
+      116352,
       116352
     ],
     "artifact_size.module.anneal_mirwp_scalars.olean_private_bytes": [
@@ -46571,6 +46706,7 @@
       823728,
       823728,
       823728,
+      826624,
       826624,
       826624,
       826624,
@@ -46943,6 +47079,7 @@
       40968,
       40968,
       40968,
+      40968,
       40968
     ],
     "artifact_size.module.anneal_mirwp_v2memory.olean_bytes": [
@@ -47183,6 +47320,7 @@
       977392,
       977392,
       977392,
+      1073376,
       1073376,
       1073376,
       1073376,
@@ -47505,6 +47643,7 @@
       18320288,
       18320288,
       18320288,
+      18320288,
       18320288
     ],
     "artifact_size.module.anneal_mirwp_v2memory.olean_server_bytes": [
@@ -47699,6 +47838,7 @@
       39528,
       39528,
       39528,
+      41616,
       41616,
       41616,
       41616,
@@ -48067,6 +48207,7 @@
       133384,
       133384,
       133384,
+      133384,
       133384
     ],
     "artifact_size.module.anneal_mirwp_v2stepshield.olean_private_bytes": [
@@ -48324,6 +48465,7 @@
       284856,
       284856,
       284856,
+      306320,
       306320,
       306320,
       306320,
@@ -48629,6 +48771,7 @@
       14152,
       14152,
       14152,
+      14152,
       14152
     ],
     "artifact_size.module.anneal_natbitwise.olean_bytes": [
@@ -48834,6 +48977,7 @@
       46288,
       46288,
       46288,
+      42392,
       42392,
       42392,
       42392,
@@ -49191,6 +49335,7 @@
       624632,
       624632,
       624632,
+      624632,
       624632
     ],
     "artifact_size.module.anneal_natbitwise.olean_server_bytes": [
@@ -49472,9 +49617,11 @@
       28872,
       28872,
       28872,
+      28872,
       28872
     ],
     "artifact_size.module.anneal_ptree.olean_bytes": [
+      375200,
       375200,
       375200,
       375200,
@@ -50034,9 +50181,11 @@
       828976,
       828976,
       828976,
+      828976,
       828976
     ],
     "artifact_size.module.anneal_ptree.olean_server_bytes": [
+      40520,
       40520,
       40520,
       40520,
@@ -50596,6 +50745,7 @@
       273360,
       273360,
       273360,
+      273360,
       273360
     ],
     "artifact_size.module.anneal_purelift_bvlin.olean_private_bytes": [
@@ -50663,6 +50813,7 @@
       null,
       null,
       null,
+      705448,
       705448,
       705448,
       705448,
@@ -51158,6 +51309,7 @@
       41128,
       41128,
       41128,
+      41128,
       41128
     ],
     "artifact_size.module.anneal_purelift_cppbridge.olean_bytes": [
@@ -51427,6 +51579,7 @@
       null,
       null,
       null,
+      140336,
       140336,
       140336,
       140336,
@@ -51720,6 +51873,7 @@
       510968,
       510968,
       510968,
+      510968,
       510968
     ],
     "artifact_size.module.anneal_purelift_cppbridge.olean_server_bytes": [
@@ -52001,6 +52155,7 @@
       19280,
       19280,
       19280,
+      19280,
       19280
     ],
     "artifact_size.module.anneal_repalgebra_core.olean_bytes": [
@@ -52260,6 +52415,7 @@
       null,
       null,
       null,
+      325536,
       325536,
       325536,
       325536,
@@ -52563,6 +52719,7 @@
       108712,
       108712,
       108712,
+      108712,
       108712
     ],
     "artifact_size.module.anneal_repalgebra_core.olean_server_bytes": [
@@ -52822,6 +52979,7 @@
       null,
       null,
       null,
+      23600,
       23600,
       23600,
       23600,
@@ -53125,6 +53283,7 @@
       179488,
       179488,
       179488,
+      179488,
       179488
     ],
     "artifact_size.module.anneal_repalgebra_dst.olean_private_bytes": [
@@ -53384,6 +53543,7 @@
       null,
       null,
       null,
+      177712,
       177712,
       177712,
       177712,
@@ -53687,6 +53847,7 @@
       25744,
       25744,
       25744,
+      25744,
       25744
     ],
     "artifact_size.module.anneal_repalgebra_roundup.olean_bytes": [
@@ -53946,6 +54107,7 @@
       null,
       null,
       null,
+      68688,
       68688,
       68688,
       68688,
@@ -54249,6 +54411,7 @@
       391504,
       391504,
       391504,
+      391504,
       391504
     ],
     "artifact_size.module.anneal_repalgebra_roundup.olean_server_bytes": [
@@ -54508,6 +54671,7 @@
       null,
       null,
       null,
+      27600,
       27600,
       27600,
       27600,
@@ -54811,6 +54975,7 @@
       61520,
       61520,
       61520,
+      61520,
       61520
     ],
     "artifact_size.module.anneal_repalgebra_subobjectspan.olean_private_bytes": [
@@ -55070,6 +55235,7 @@
       null,
       null,
       null,
+      233544,
       233544,
       233544,
       233544,
@@ -55373,6 +55539,7 @@
       18160,
       18160,
       18160,
+      18160,
       18160
     ],
     "artifact_size.module.anneal_scalar.olean_bytes": [
@@ -55433,6 +55600,7 @@
       null,
       null,
       null,
+      1992,
       1992,
       1992,
       1992,
@@ -55935,6 +56103,7 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.anneal_scalar.olean_server_bytes": [
@@ -55995,6 +56164,7 @@
       null,
       null,
       null,
+      96,
       96,
       96,
       96,
@@ -56497,6 +56667,7 @@
       1536,
       1536,
       1536,
+      1536,
       1536
     ],
     "artifact_size.module.anneal_sccsharding.olean_private_bytes": [
@@ -56591,6 +56762,7 @@
       null,
       null,
       null,
+      96,
       96,
       96,
       96,
@@ -57059,6 +57231,7 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.anneal_sccsharding_binchunktree.olean_bytes": [
@@ -57172,6 +57345,7 @@
       807528,
       807528,
       807528,
+      839096,
       839096,
       839096,
       839096,
@@ -57621,6 +57795,7 @@
       1586992,
       1586992,
       1586992,
+      1586992,
       1586992
     ],
     "artifact_size.module.anneal_sccsharding_binchunktree.olean_server_bytes": [
@@ -57734,6 +57909,7 @@
       30888,
       30888,
       30888,
+      31216,
       31216,
       31216,
       31216,
@@ -58183,6 +58359,7 @@
       191648,
       191648,
       191648,
+      191648,
       191648
     ],
     "artifact_size.module.anneal_sccsharding_interproccallmodel.olean_private_bytes": [
@@ -58423,6 +58600,7 @@
       339328,
       339328,
       339328,
+      343392,
       343392,
       343392,
       343392,
@@ -58745,9 +58923,11 @@
       8944,
       8944,
       8944,
+      8944,
       8944
     ],
     "artifact_size.module.anneal_spineforce.olean_bytes": [
+      71048,
       71048,
       71048,
       71048,
@@ -59307,9 +59487,11 @@
       101792,
       101792,
       101792,
+      101792,
       101792
     ],
     "artifact_size.module.anneal_spineforce.olean_server_bytes": [
+      17752,
       17752,
       17752,
       17752,
@@ -59869,6 +60051,7 @@
       126472,
       126472,
       126472,
+      126472,
       126472
     ],
     "artifact_size.module.anneal_wlpstepv2.olean_private_bytes": [
@@ -60126,6 +60309,7 @@
       1979752,
       1979752,
       1979752,
+      2028744,
       2028744,
       2028744,
       2028744,
@@ -60431,6 +60615,7 @@
       13160,
       13160,
       13160,
+      13160,
       13160
     ],
     "artifact_size.module.anneal_wp.olean_bytes": [
@@ -60491,6 +60676,7 @@
       null,
       null,
       null,
+      1720,
       1720,
       1720,
       1720,
@@ -60993,6 +61179,7 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.anneal_wp.olean_server_bytes": [
@@ -61274,9 +61461,11 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.trusted.olean_bytes": [
+      1336,
       1336,
       1336,
       1336,
@@ -61836,9 +62025,11 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.trusted.olean_server_bytes": [
+      992,
       992,
       992,
       992,
@@ -62398,6 +62589,7 @@
       1003192,
       1003192,
       1003192,
+      1003192,
       1003192
     ],
     "artifact_size.module.trusted_cppast.olean_private_bytes": [
@@ -62667,6 +62859,7 @@
       null,
       null,
       null,
+      263936,
       263936,
       263936,
       263936,
@@ -62960,6 +63153,7 @@
       39224,
       39224,
       39224,
+      39224,
       39224
     ],
     "artifact_size.module.trusted_cppsemantics.olean_bytes": [
@@ -63229,6 +63423,7 @@
       null,
       null,
       null,
+      91848,
       91848,
       91848,
       91848,
@@ -63522,6 +63717,7 @@
       22776,
       22776,
       22776,
+      22776,
       22776
     ],
     "artifact_size.module.trusted_cppsemantics.olean_server_bytes": [
@@ -63791,6 +63987,7 @@
       null,
       null,
       null,
+      9272,
       9272,
       9272,
       9272,
@@ -64084,6 +64281,7 @@
       727456,
       727456,
       727456,
+      727456,
       727456
     ],
     "artifact_size.module.trusted_cppsemantics_eval.olean_private_bytes": [
@@ -64353,6 +64551,7 @@
       null,
       null,
       null,
+      14736,
       14736,
       14736,
       14736,
@@ -64646,6 +64845,7 @@
       25776,
       25776,
       25776,
+      25776,
       25776
     ],
     "artifact_size.module.trusted_cppsemantics_memory.olean_bytes": [
@@ -64915,6 +65115,7 @@
       null,
       null,
       null,
+      589920,
       589920,
       589920,
       589920,
@@ -65208,6 +65409,7 @@
       4520,
       4520,
       4520,
+      4520,
       4520
     ],
     "artifact_size.module.trusted_cppsemantics_memory.olean_server_bytes": [
@@ -65477,6 +65679,7 @@
       null,
       null,
       null,
+      33384,
       33384,
       33384,
       33384,
@@ -65770,6 +65973,7 @@
       426776,
       426776,
       426776,
+      426776,
       426776
     ],
     "artifact_size.module.trusted_cppsemantics_state.olean_private_bytes": [
@@ -66039,6 +66243,7 @@
       null,
       null,
       null,
+      102040,
       102040,
       102040,
       102040,
@@ -66332,6 +66537,7 @@
       17616,
       17616,
       17616,
+      17616,
       17616
     ],
     "artifact_size.module.trusted_cppsemantics_step.olean_bytes": [
@@ -66601,6 +66807,7 @@
       null,
       null,
       null,
+      341584,
       341584,
       341584,
       341584,
@@ -66894,6 +67101,7 @@
       4080,
       4080,
       4080,
+      4080,
       4080
     ],
     "artifact_size.module.trusted_cppsemantics_step.olean_server_bytes": [
@@ -67175,6 +67383,7 @@
       13608,
       13608,
       13608,
+      13608,
       13608
     ],
     "artifact_size.module.trusted_framework.olean_bytes": [
@@ -67260,6 +67469,7 @@
       null,
       null,
       null,
+      753200,
       753200,
       753200,
       753200,
@@ -67737,6 +67947,7 @@
       184952,
       184952,
       184952,
+      184952,
       184952
     ],
     "artifact_size.module.trusted_framework.olean_server_bytes": [
@@ -67841,6 +68052,7 @@
       27864,
       27864,
       27864,
+      28168,
       28168,
       28168,
       28168,
@@ -68299,6 +68511,7 @@
       48208,
       48208,
       48208,
+      48208,
       48208
     ],
     "artifact_size.module.trusted_framework_bridge.olean_private_bytes": [
@@ -68384,6 +68597,7 @@
       null,
       null,
       null,
+      8752,
       8752,
       8752,
       8752,
@@ -68861,6 +69075,7 @@
       12616,
       12616,
       12616,
+      12616,
       12616
     ],
     "artifact_size.module.trusted_framework_instances.olean_bytes": [
@@ -69142,6 +69357,7 @@
       99512,
       99512,
       99512,
+      99512,
       99512
     ],
     "artifact_size.module.trusted_framework_instances.olean_private_bytes": [
@@ -69246,6 +69462,7 @@
       25152,
       25152,
       25152,
+      25528,
       25528,
       25528,
       25528,
@@ -69704,6 +69921,7 @@
       13928,
       13928,
       13928,
+      13928,
       13928
     ],
     "artifact_size.module.trusted_framework_link.olean_bytes": [
@@ -69924,6 +70142,7 @@
       null,
       null,
       null,
+      188848,
       188848,
       188848,
       188848,
@@ -70266,6 +70485,7 @@
       21232,
       21232,
       21232,
+      21232,
       21232
     ],
     "artifact_size.module.trusted_framework_link.olean_server_bytes": [
@@ -70547,9 +70767,11 @@
       12856,
       12856,
       12856,
+      12856,
       12856
     ],
     "artifact_size.module.trusted_mirast.olean_bytes": [
+      1936,
       1936,
       1936,
       1936,
@@ -71109,11 +71331,13 @@
       96,
       96,
       96,
+      96,
       96
     ],
     "artifact_size.module.trusted_mirast.olean_server_bytes": [
       5088,
       5088,
+      5320,
       5320,
       5320,
       5320,
@@ -71671,6 +71895,7 @@
       136248,
       136248,
       136248,
+      136248,
       136248
     ],
     "artifact_size.module.trusted_mirast_body.olean_private_bytes": [
@@ -71775,6 +72000,7 @@
       33904,
       33904,
       33904,
+      40152,
       40152,
       40152,
       40152,
@@ -72233,6 +72459,7 @@
       15384,
       15384,
       15384,
+      15384,
       15384
     ],
     "artifact_size.module.trusted_mirast_places.olean_bytes": [
@@ -72473,6 +72700,7 @@
       211080,
       211080,
       211080,
+      220400,
       220400,
       220400,
       220400,
@@ -72795,6 +73023,7 @@
       60536,
       60536,
       60536,
+      60536,
       60536
     ],
     "artifact_size.module.trusted_mirast_places.olean_server_bytes": [
@@ -73035,6 +73264,7 @@
       12176,
       12176,
       12176,
+      12792,
       12792,
       12792,
       12792,
@@ -73357,6 +73587,7 @@
       501216,
       501216,
       501216,
+      501216,
       501216
     ],
     "artifact_size.module.trusted_mirast_rvalues.olean_private_bytes": [
@@ -73614,6 +73845,7 @@
       115320,
       115320,
       115320,
+      118672,
       118672,
       118672,
       118672,
@@ -73919,6 +74151,7 @@
       25464,
       25464,
       25464,
+      25464,
       25464
     ],
     "artifact_size.module.trusted_mirast_statements.olean_bytes": [
@@ -74200,9 +74433,11 @@
       65608,
       65608,
       65608,
+      65608,
       65608
     ],
     "artifact_size.module.trusted_mirast_statements.olean_private_bytes": [
+      16104,
       16104,
       16104,
       16104,
@@ -74762,6 +74997,7 @@
       5376,
       5376,
       5376,
+      5376,
       5376
     ],
     "artifact_size.module.trusted_mirast_terminators.olean_bytes": [
@@ -75032,6 +75268,7 @@
       816960,
       816960,
       816960,
+      962904,
       962904,
       962904,
       962904,
@@ -75324,6 +75561,7 @@
       260032,
       260032,
       260032,
+      260032,
       260032
     ],
     "artifact_size.module.trusted_mirast_terminators.olean_server_bytes": [
@@ -75605,6 +75843,7 @@
       35040,
       35040,
       35040,
+      35040,
       35040
     ],
     "artifact_size.module.trusted_mirast_types.olean_bytes": [
@@ -75845,6 +76084,7 @@
       661480,
       661480,
       661480,
+      719680,
       719680,
       719680,
       719680,
@@ -76167,6 +76407,7 @@
       101992,
       101992,
       101992,
+      101992,
       101992
     ],
     "artifact_size.module.trusted_mirast_types.olean_server_bytes": [
@@ -76448,6 +76689,7 @@
       29880,
       29880,
       29880,
+      29880,
       29880
     ],
     "artifact_size.module.trusted_mirmodel.olean_bytes": [
@@ -76642,6 +76884,7 @@
       572000,
       572000,
       572000,
+      601632,
       601632,
       601632,
       601632,
@@ -77010,6 +77253,7 @@
       156960,
       156960,
       156960,
+      156960,
       156960
     ],
     "artifact_size.module.trusted_mirmodel.olean_server_bytes": [
@@ -77204,6 +77448,7 @@
       24984,
       24984,
       24984,
+      25448,
       25448,
       25448,
       25448,
@@ -77572,6 +77817,7 @@
       125648,
       125648,
       125648,
+      125648,
       125648
     ],
     "artifact_size.module.trusted_mirsemantics.olean_private_bytes": [
@@ -77685,6 +77931,7 @@
       1640,
       1640,
       1640,
+      1656,
       1656,
       1656,
       1656,
@@ -78134,6 +78381,7 @@
       37624,
       37624,
       37624,
+      37624,
       37624
     ],
     "artifact_size.module.trusted_mirsemantics_alloccontracts.olean_bytes": [
@@ -78415,6 +78663,7 @@
       584144,
       584144,
       584144,
+      584144,
       584144
     ],
     "artifact_size.module.trusted_mirsemantics_alloccontracts.olean_private_bytes": [
@@ -78672,6 +78921,7 @@
       13888,
       13888,
       13888,
+      14336,
       14336,
       14336,
       14336,
@@ -78977,6 +79227,7 @@
       32656,
       32656,
       32656,
+      32656,
       32656
     ],
     "artifact_size.module.trusted_mirsemantics_boundary.olean_bytes": [
@@ -79258,6 +79509,7 @@
       235336,
       235336,
       235336,
+      235336,
       235336
     ],
     "artifact_size.module.trusted_mirsemantics_boundary.olean_private_bytes": [
@@ -79498,6 +79750,7 @@
       30056,
       30056,
       30056,
+      29256,
       29256,
       29256,
       29256,
@@ -79820,6 +80073,7 @@
       34680,
       34680,
       34680,
+      34680,
       34680
     ],
     "artifact_size.module.trusted_mirsemantics_bytes.olean_bytes": [
@@ -80077,6 +80331,7 @@
       891352,
       891352,
       891352,
+      907824,
       907824,
       907824,
       907824,
@@ -80382,6 +80637,7 @@
       4640,
       4640,
       4640,
+      4640,
       4640
     ],
     "artifact_size.module.trusted_mirsemantics_bytes.olean_server_bytes": [
@@ -80663,6 +80919,7 @@
       41280,
       41280,
       41280,
+      41280,
       41280
     ],
     "artifact_size.module.trusted_mirsemantics_canaryfixtures.olean_bytes": [
@@ -80776,6 +81033,7 @@
       73600,
       73600,
       73600,
+      75712,
       75712,
       75712,
       75712,
@@ -81225,6 +81483,7 @@
       1848,
       1848,
       1848,
+      1848,
       1848
     ],
     "artifact_size.module.trusted_mirsemantics_canaryfixtures.olean_server_bytes": [
@@ -81338,6 +81597,7 @@
       24008,
       24008,
       24008,
+      24976,
       24976,
       24976,
       24976,
@@ -81787,6 +82047,7 @@
       131696,
       131696,
       131696,
+      131696,
       131696
     ],
     "artifact_size.module.trusted_mirsemantics_contract.olean_private_bytes": [
@@ -81900,6 +82161,7 @@
       null,
       null,
       null,
+      27904,
       27904,
       27904,
       27904,
@@ -82349,6 +82611,7 @@
       13928,
       13928,
       13928,
+      13928,
       13928
     ],
     "artifact_size.module.trusted_mirsemantics_corecontracts.olean_bytes": [
@@ -82619,6 +82882,7 @@
       542616,
       542616,
       542616,
+      591464,
       591464,
       591464,
       591464,
@@ -82911,6 +83175,7 @@
       2200,
       2200,
       2200,
+      2200,
       2200
     ],
     "artifact_size.module.trusted_mirsemantics_corecontracts.olean_server_bytes": [
@@ -83192,6 +83457,7 @@
       16392,
       16392,
       16392,
+      16392,
       16392
     ],
     "artifact_size.module.trusted_mirsemantics_enum.olean_bytes": [
@@ -83449,6 +83715,7 @@
       948184,
       948184,
       948184,
+      983048,
       983048,
       983048,
       983048,
@@ -83754,6 +84021,7 @@
       30328,
       30328,
       30328,
+      30328,
       30328
     ],
     "artifact_size.module.trusted_mirsemantics_enum.olean_server_bytes": [
@@ -84035,6 +84303,7 @@
       37448,
       37448,
       37448,
+      37448,
       37448
     ],
     "artifact_size.module.trusted_mirsemantics_layout.olean_bytes": [
@@ -84275,6 +84544,7 @@
       200024,
       200024,
       200024,
+      241136,
       241136,
       241136,
       241136,
@@ -84597,6 +84867,7 @@
       8976,
       8976,
       8976,
+      8976,
       8976
     ],
     "artifact_size.module.trusted_mirsemantics_layout.olean_server_bytes": [
@@ -84837,6 +85108,7 @@
       15024,
       15024,
       15024,
+      17584,
       17584,
       17584,
       17584,
@@ -85159,6 +85431,7 @@
       185128,
       185128,
       185128,
+      185128,
       185128
     ],
     "artifact_size.module.trusted_mirsemantics_memory.olean_private_bytes": [
@@ -85323,6 +85596,7 @@
       5992,
       5992,
       5992,
+      6024,
       6024,
       6024,
       6024,
@@ -85721,6 +85995,7 @@
       27600,
       27600,
       27600,
+      27600,
       27600
     ],
     "artifact_size.module.trusted_mirsemantics_ops.olean_bytes": [
@@ -86002,9 +86277,11 @@
       269976,
       269976,
       269976,
+      269976,
       269976
     ],
     "artifact_size.module.trusted_mirsemantics_ops.olean_private_bytes": [
+      2080,
       2080,
       2080,
       2080,
@@ -86564,6 +86841,7 @@
       21008,
       21008,
       21008,
+      21008,
       21008
     ],
     "artifact_size.module.trusted_mirsemantics_state.olean_bytes": [
@@ -86821,6 +87099,7 @@
       501216,
       501216,
       501216,
+      504904,
       504904,
       504904,
       504904,
@@ -87126,6 +87405,7 @@
       20664,
       20664,
       20664,
+      20664,
       20664
     ],
     "artifact_size.module.trusted_mirsemantics_state.olean_server_bytes": [
@@ -87383,6 +87663,7 @@
       36736,
       36736,
       36736,
+      37392,
       37392,
       37392,
       37392,
@@ -87688,6 +87969,7 @@
       2428624,
       2428624,
       2428624,
+      2428624,
       2428624
     ],
     "artifact_size.module.trusted_mirsemantics_step.olean_private_bytes": [
@@ -87958,6 +88240,7 @@
       86088,
       86088,
       86088,
+      86200,
       86200,
       86200,
       86200,
@@ -88250,6 +88533,7 @@
       114744,
       114744,
       114744,
+      114744,
       114744
     ],
     "artifact_size.module.trustedboundary.olean_bytes": [
@@ -88506,6 +88790,7 @@
       22466536,
       22466536,
       22466536,
+      22681912,
       22681912,
       22681912,
       22681912,
@@ -88812,7 +89097,8 @@
       167952,
       167724,
       167952,
-      167892
+      167892,
+      167760
     ],
     "memory_rss.theory_anneal_aipcc_bitarith.cold_j1_maxrss_kib": [
       null,
@@ -89093,7 +89379,8 @@
       199612,
       199440,
       199596,
-      199292
+      199292,
+      199492
     ],
     "memory_rss.theory_anneal_aipcc_mirbridge.cold_j1_maxrss_kib": [
       null,
@@ -89374,7 +89661,8 @@
       411732,
       412272,
       412712,
-      412636
+      412636,
+      412336
     ],
     "memory_rss.theory_anneal_aipcc_mirpcc.cold_j1_maxrss_kib": [
       null,
@@ -89655,7 +89943,8 @@
       261608,
       261640,
       261672,
-      261192
+      261192,
+      261380
     ],
     "memory_rss.theory_anneal_aipcc_mirtransfer.cold_j1_maxrss_kib": [
       null,
@@ -89936,7 +90225,8 @@
       571204,
       571236,
       571352,
-      571272
+      571272,
+      570828
     ],
     "memory_rss.theory_anneal_aipcc_reducedproduct.cold_j1_maxrss_kib": [
       null,
@@ -90217,7 +90507,8 @@
       270128,
       269968,
       269532,
-      269736
+      269736,
+      269744
     ],
     "memory_rss.theory_anneal_aipcc_tnum.cold_j1_maxrss_kib": [
       null,
@@ -90498,7 +90789,8 @@
       214492,
       214248,
       214512,
-      214144
+      214144,
+      214180
     ],
     "memory_rss.theory_anneal_aipcc_wrappedinterval.cold_j1_maxrss_kib": [
       null,
@@ -90779,7 +91071,8 @@
       215180,
       214980,
       215316,
-      215140
+      215140,
+      215112
     ],
     "memory_rss.theory_anneal_bittrielrat.cold_j1_maxrss_kib": [
       208560,
@@ -91060,7 +91353,8 @@
       208500,
       208448,
       207952,
-      208628
+      208628,
+      208476
     ],
     "memory_rss.theory_anneal_bitvec.cold_j1_maxrss_kib": [
       224560,
@@ -91341,7 +91635,8 @@
       224624,
       224652,
       224636,
-      224732
+      224732,
+      224632
     ],
     "memory_rss.theory_anneal_bitvecarith.cold_j1_maxrss_kib": [
       255672,
@@ -91622,7 +91917,8 @@
       255944,
       255740,
       255816,
-      255728
+      255728,
+      255836
     ],
     "memory_rss.theory_anneal_callsummaryv2.cold_j1_maxrss_kib": [
       null,
@@ -91903,7 +92199,8 @@
       208332,
       208336,
       208456,
-      208532
+      208532,
+      208100
     ],
     "memory_rss.theory_anneal_classicalem.cold_j1_maxrss_kib": [
       160000,
@@ -92184,7 +92481,8 @@
       160088,
       159948,
       160072,
-      159968
+      159968,
+      159828
     ],
     "memory_rss.theory_anneal_codec_utf.cold_j1_maxrss_kib": [
       null,
@@ -92465,7 +92763,8 @@
       207176,
       207012,
       207056,
-      207080
+      207080,
+      207180
     ],
     "memory_rss.theory_anneal_cppequiv.cold_j1_maxrss_kib": [
       null,
@@ -92746,7 +93045,8 @@
       177092,
       177008,
       177052,
-      177008
+      177008,
+      176972
     ],
     "memory_rss.theory_anneal_firewall.cold_j1_maxrss_kib": [
       136428,
@@ -93027,7 +93327,8 @@
       142256,
       142360,
       142460,
-      142396
+      142396,
+      142212
     ],
     "memory_rss.theory_anneal_framework.cold_j1_maxrss_kib": [
       null,
@@ -93308,7 +93609,8 @@
       201852,
       201752,
       201732,
-      201700
+      201700,
+      201432
     ],
     "memory_rss.theory_anneal_framework_link.cold_j1_maxrss_kib": [
       null,
@@ -93589,7 +93891,8 @@
       202408,
       202340,
       202480,
-      202392
+      202392,
+      202300
     ],
     "memory_rss.theory_anneal_framework_stepwp.cold_j1_maxrss_kib": [
       null,
@@ -93870,7 +94173,8 @@
       228104,
       227976,
       228068,
-      227996
+      227996,
+      227904
     ],
     "memory_rss.theory_anneal_initlemmas.cold_j1_maxrss_kib": [
       178328,
@@ -94151,7 +94455,8 @@
       201276,
       201172,
       201436,
-      201372
+      201372,
+      201244
     ],
     "memory_rss.theory_anneal_lebytes.cold_j1_maxrss_kib": [
       179148,
@@ -94432,7 +94737,8 @@
       179308,
       179164,
       179272,
-      179276
+      179276,
+      179076
     ],
     "memory_rss.theory_anneal_lineararith.cold_j1_maxrss_kib": [
       234296,
@@ -94713,7 +95019,8 @@
       234920,
       234536,
       235004,
-      234980
+      234980,
+      234628
     ],
     "memory_rss.theory_anneal_listchunks.cold_j1_maxrss_kib": [
       181496,
@@ -94994,7 +95301,8 @@
       181624,
       181456,
       181628,
-      181388
+      181388,
+      181532
     ],
     "memory_rss.theory_anneal_loopinv.cold_j1_maxrss_kib": [
       209560,
@@ -95275,7 +95583,8 @@
       204580,
       204360,
       204656,
-      204496
+      204496,
+      204488
     ],
     "memory_rss.theory_anneal_loopinvv2.cold_j1_maxrss_kib": [
       null,
@@ -95556,7 +95865,8 @@
       197528,
       197296,
       197688,
-      197592
+      197592,
+      197496
     ],
     "memory_rss.theory_anneal_mirsymexec.cold_j1_maxrss_kib": [
       null,
@@ -95837,7 +96147,8 @@
       792100,
       790132,
       790140,
-      790048
+      790048,
+      790156
     ],
     "memory_rss.theory_anneal_mirsymexec_bits.cold_j1_maxrss_kib": [
       null,
@@ -96118,7 +96429,8 @@
       276340,
       276208,
       276284,
-      276188
+      276188,
+      276020
     ],
     "memory_rss.theory_anneal_mirsymexec_symtree.cold_j1_maxrss_kib": [
       null,
@@ -96399,7 +96711,8 @@
       752440,
       764852,
       758940,
-      752572
+      752572,
+      758808
     ],
     "memory_rss.theory_anneal_mirsymexeccall.cold_j1_maxrss_kib": [
       null,
@@ -96680,7 +96993,8 @@
       287676,
       287872,
       287772,
-      287944
+      287944,
+      287804
     ],
     "memory_rss.theory_anneal_mirtotal_ops.cold_j1_maxrss_kib": [
       null,
@@ -96961,7 +97275,8 @@
       294612,
       294528,
       294548,
-      294488
+      294488,
+      294344
     ],
     "memory_rss.theory_anneal_mirtotal_stepcore.cold_j1_maxrss_kib": [
       null,
@@ -97242,7 +97557,8 @@
       334284,
       317836,
       332348,
-      317968
+      317968,
+      334048
     ],
     "memory_rss.theory_anneal_mirwp.cold_j1_maxrss_kib": [
       160256,
@@ -97523,7 +97839,8 @@
       166544,
       166752,
       166792,
-      166576
+      166576,
+      166548
     ],
     "memory_rss.theory_anneal_mirwp_canaries.cold_j1_maxrss_kib": [
       187148,
@@ -97547,6 +97864,7 @@
       189868,
       189864,
       191076,
+      null,
       null,
       null,
       null,
@@ -98085,7 +98403,8 @@
       195140,
       194980,
       195264,
-      195120
+      195120,
+      194980
     ],
     "memory_rss.theory_anneal_mirwp_execution.cold_j1_maxrss_kib": [
       531776,
@@ -98366,7 +98685,8 @@
       329440,
       327272,
       329536,
-      327272
+      327272,
+      329500
     ],
     "memory_rss.theory_anneal_mirwp_reflection.cold_j1_maxrss_kib": [
       554928,
@@ -98647,7 +98967,8 @@
       334996,
       336020,
       334944,
-      333664
+      333664,
+      334076
     ],
     "memory_rss.theory_anneal_mirwp_scalars.cold_j1_maxrss_kib": [
       178008,
@@ -98928,7 +99249,8 @@
       221820,
       221844,
       222044,
-      221992
+      221992,
+      221852
     ],
     "memory_rss.theory_anneal_mirwp_v2memory.cold_j1_maxrss_kib": [
       null,
@@ -99209,7 +99531,8 @@
       834536,
       834436,
       833660,
-      836376
+      836376,
+      834160
     ],
     "memory_rss.theory_anneal_mirwp_v2stepshield.cold_j1_maxrss_kib": [
       null,
@@ -99490,7 +99813,8 @@
       191640,
       191556,
       191628,
-      191420
+      191420,
+      191552
     ],
     "memory_rss.theory_anneal_natbitwise.cold_j1_maxrss_kib": [
       163388,
@@ -99771,7 +100095,8 @@
       195564,
       197520,
       195644,
-      195536
+      195536,
+      195544
     ],
     "memory_rss.theory_anneal_ptree.cold_j1_maxrss_kib": [
       209824,
@@ -100052,7 +100377,8 @@
       209744,
       209808,
       209772,
-      209716
+      209716,
+      209916
     ],
     "memory_rss.theory_anneal_purelift_bvlin.cold_j1_maxrss_kib": [
       null,
@@ -100333,7 +100659,8 @@
       210652,
       210380,
       210764,
-      210296
+      210296,
+      210388
     ],
     "memory_rss.theory_anneal_purelift_cppbridge.cold_j1_maxrss_kib": [
       null,
@@ -100614,7 +100941,8 @@
       189908,
       189596,
       190128,
-      189904
+      189904,
+      189760
     ],
     "memory_rss.theory_anneal_repalgebra_core.cold_j1_maxrss_kib": [
       null,
@@ -100895,7 +101223,8 @@
       180476,
       180604,
       180704,
-      180584
+      180584,
+      180588
     ],
     "memory_rss.theory_anneal_repalgebra_dst.cold_j1_maxrss_kib": [
       null,
@@ -101176,7 +101505,8 @@
       182144,
       182064,
       181916,
-      182192
+      182192,
+      181940
     ],
     "memory_rss.theory_anneal_repalgebra_roundup.cold_j1_maxrss_kib": [
       null,
@@ -101457,7 +101787,8 @@
       189716,
       189432,
       189556,
-      189496
+      189496,
+      189220
     ],
     "memory_rss.theory_anneal_repalgebra_subobjectspan.cold_j1_maxrss_kib": [
       null,
@@ -101738,7 +102069,8 @@
       176900,
       176704,
       176816,
-      176716
+      176716,
+      176512
     ],
     "memory_rss.theory_anneal_scalar.cold_j1_maxrss_kib": [
       null,
@@ -102019,7 +102351,8 @@
       152516,
       152368,
       152520,
-      152368
+      152368,
+      152388
     ],
     "memory_rss.theory_anneal_sccsharding.cold_j1_maxrss_kib": [
       null,
@@ -102300,7 +102633,8 @@
       167136,
       166968,
       167068,
-      166928
+      166928,
+      166944
     ],
     "memory_rss.theory_anneal_sccsharding_binchunktree.cold_j1_maxrss_kib": [
       null,
@@ -102581,7 +102915,8 @@
       245036,
       244668,
       246880,
-      246804
+      246804,
+      250348
     ],
     "memory_rss.theory_anneal_sccsharding_interproccallmodel.cold_j1_maxrss_kib": [
       null,
@@ -102862,7 +103197,8 @@
       201356,
       201320,
       201228,
-      201320
+      201320,
+      201220
     ],
     "memory_rss.theory_anneal_spineforce.cold_j1_maxrss_kib": [
       156732,
@@ -103143,7 +103479,8 @@
       156616,
       156624,
       156760,
-      156668
+      156668,
+      156704
     ],
     "memory_rss.theory_anneal_wlpstepv2.cold_j1_maxrss_kib": [
       null,
@@ -103424,7 +103761,8 @@
       234628,
       234568,
       234696,
-      234672
+      234672,
+      234412
     ],
     "memory_rss.theory_anneal_wp.cold_j1_maxrss_kib": [
       null,
@@ -103705,7 +104043,8 @@
       166108,
       166104,
       166228,
-      166104
+      166104,
+      165988
     ],
     "memory_rss.theory_elab.max_module_maxrss_kib": [
       984580,
@@ -103986,7 +104325,8 @@
       1379384,
       1379632,
       1379496,
-      1378816
+      1378816,
+      1379344
     ],
     "memory_rss.theory_trusted.cold_j1_maxrss_kib": [
       149664,
@@ -104267,7 +104607,8 @@
       149876,
       149728,
       149880,
-      149836
+      149836,
+      149704
     ],
     "memory_rss.theory_trusted_cppast.cold_j1_maxrss_kib": [
       null,
@@ -104548,7 +104889,8 @@
       190740,
       190648,
       190796,
-      190564
+      190564,
+      190648
     ],
     "memory_rss.theory_trusted_cppsemantics.cold_j1_maxrss_kib": [
       null,
@@ -104829,7 +105171,8 @@
       176892,
       176756,
       176840,
-      176840
+      176840,
+      176708
     ],
     "memory_rss.theory_trusted_cppsemantics_eval.cold_j1_maxrss_kib": [
       null,
@@ -105110,7 +105453,8 @@
       198300,
       198332,
       198344,
-      198232
+      198232,
+      198200
     ],
     "memory_rss.theory_trusted_cppsemantics_memory.cold_j1_maxrss_kib": [
       null,
@@ -105391,7 +105735,8 @@
       188136,
       188008,
       187936,
-      187896
+      187896,
+      187796
     ],
     "memory_rss.theory_trusted_cppsemantics_state.cold_j1_maxrss_kib": [
       null,
@@ -105672,7 +106017,8 @@
       177240,
       177100,
       177240,
-      177112
+      177112,
+      177092
     ],
     "memory_rss.theory_trusted_cppsemantics_step.cold_j1_maxrss_kib": [
       null,
@@ -105953,7 +106299,8 @@
       178020,
       177816,
       178112,
-      178108
+      178108,
+      178000
     ],
     "memory_rss.theory_trusted_framework.cold_j1_maxrss_kib": [
       null,
@@ -106234,7 +106581,8 @@
       182388,
       182196,
       182396,
-      182300
+      182300,
+      182376
     ],
     "memory_rss.theory_trusted_framework_bridge.cold_j1_maxrss_kib": [
       null,
@@ -106515,7 +106863,8 @@
       174248,
       174328,
       174292,
-      174220
+      174220,
+      174204
     ],
     "memory_rss.theory_trusted_framework_instances.cold_j1_maxrss_kib": [
       null,
@@ -106796,7 +107145,8 @@
       179956,
       179684,
       179956,
-      179872
+      179872,
+      179656
     ],
     "memory_rss.theory_trusted_framework_link.cold_j1_maxrss_kib": [
       null,
@@ -107077,7 +107427,8 @@
       174132,
       174080,
       174200,
-      174248
+      174248,
+      174116
     ],
     "memory_rss.theory_trusted_mirast.cold_j1_maxrss_kib": [
       151304,
@@ -107358,7 +107709,8 @@
       152988,
       152820,
       152972,
-      152972
+      152972,
+      152816
     ],
     "memory_rss.theory_trusted_mirast_body.cold_j1_maxrss_kib": [
       165128,
@@ -107639,7 +107991,8 @@
       169872,
       169680,
       169928,
-      169820
+      169820,
+      169680
     ],
     "memory_rss.theory_trusted_mirast_places.cold_j1_maxrss_kib": [
       164472,
@@ -107920,7 +108273,8 @@
       167028,
       166876,
       166856,
-      166816
+      166816,
+      166848
     ],
     "memory_rss.theory_trusted_mirast_rvalues.cold_j1_maxrss_kib": [
       168340,
@@ -108201,7 +108555,8 @@
       175272,
       175132,
       175152,
-      175100
+      175100,
+      175036
     ],
     "memory_rss.theory_trusted_mirast_statements.cold_j1_maxrss_kib": [
       162116,
@@ -108482,7 +108837,8 @@
       162624,
       162516,
       162760,
-      162808
+      162808,
+      162704
     ],
     "memory_rss.theory_trusted_mirast_terminators.cold_j1_maxrss_kib": [
       177016,
@@ -108763,7 +109119,8 @@
       180124,
       179948,
       179976,
-      179876
+      179876,
+      179960
     ],
     "memory_rss.theory_trusted_mirast_types.cold_j1_maxrss_kib": [
       175300,
@@ -109044,7 +109401,8 @@
       177848,
       177708,
       177784,
-      177820
+      177820,
+      177776
     ],
     "memory_rss.theory_trusted_mirmodel.cold_j1_maxrss_kib": [
       174868,
@@ -109325,7 +109683,8 @@
       183064,
       182744,
       182868,
-      182868
+      182868,
+      182680
     ],
     "memory_rss.theory_trusted_mirsemantics.cold_j1_maxrss_kib": [
       171672,
@@ -109606,7 +109965,8 @@
       181580,
       181492,
       181652,
-      181560
+      181560,
+      181628
     ],
     "memory_rss.theory_trusted_mirsemantics_alloccontracts.cold_j1_maxrss_kib": [
       null,
@@ -109887,7 +110247,8 @@
       190068,
       189920,
       190240,
-      190264
+      190264,
+      190160
     ],
     "memory_rss.theory_trusted_mirsemantics_boundary.cold_j1_maxrss_kib": [
       169964,
@@ -110168,7 +110529,8 @@
       185060,
       184864,
       184908,
-      184964
+      184964,
+      184816
     ],
     "memory_rss.theory_trusted_mirsemantics_bytes.cold_j1_maxrss_kib": [
       167708,
@@ -110449,7 +110811,8 @@
       195760,
       195860,
       195852,
-      195956
+      195956,
+      195856
     ],
     "memory_rss.theory_trusted_mirsemantics_canaryfixtures.cold_j1_maxrss_kib": [
       169576,
@@ -110730,7 +111093,8 @@
       177116,
       176936,
       177056,
-      177008
+      177008,
+      176756
     ],
     "memory_rss.theory_trusted_mirsemantics_contract.cold_j1_maxrss_kib": [
       null,
@@ -111011,7 +111375,8 @@
       181152,
       181104,
       181472,
-      181408
+      181408,
+      181280
     ],
     "memory_rss.theory_trusted_mirsemantics_corecontracts.cold_j1_maxrss_kib": [
       null,
@@ -111292,7 +111657,8 @@
       190568,
       190376,
       190540,
-      190492
+      190492,
+      190216
     ],
     "memory_rss.theory_trusted_mirsemantics_enum.cold_j1_maxrss_kib": [
       165160,
@@ -111573,7 +111939,8 @@
       190068,
       189924,
       190084,
-      189976
+      189976,
+      189952
     ],
     "memory_rss.theory_trusted_mirsemantics_layout.cold_j1_maxrss_kib": [
       167448,
@@ -111854,7 +112221,8 @@
       176908,
       176648,
       176936,
-      176752
+      176752,
+      176732
     ],
     "memory_rss.theory_trusted_mirsemantics_memory.cold_j1_maxrss_kib": [
       169324,
@@ -112135,7 +112503,8 @@
       174176,
       174172,
       174192,
-      174092
+      174092,
+      174076
     ],
     "memory_rss.theory_trusted_mirsemantics_ops.cold_j1_maxrss_kib": [
       170784,
@@ -112416,7 +112785,8 @@
       172640,
       172380,
       172680,
-      172572
+      172572,
+      172492
     ],
     "memory_rss.theory_trusted_mirsemantics_state.cold_j1_maxrss_kib": [
       169544,
@@ -112697,7 +113067,8 @@
       184104,
       183832,
       183952,
-      184136
+      184136,
+      184060
     ],
     "memory_rss.theory_trusted_mirsemantics_step.cold_j1_maxrss_kib": [
       174976,
@@ -112978,7 +113349,8 @@
       275016,
       274808,
       274996,
-      274964
+      274964,
+      275036
     ],
     "memory_rss.theory_trustedboundary.cold_j1_maxrss_kib": [
       984580,
@@ -113259,7 +113631,8 @@
       1379384,
       1379632,
       1379496,
-      1378816
+      1378816,
+      1379344
     ],
     "memory_rss.verify_scalar.cold_no_cache_maxrss_kib": [
       984820,
@@ -113540,7 +113913,8 @@
       1378948,
       1379480,
       1379576,
-      1378808
+      1378808,
+      1379188
     ],
     "memory_rss.verify_scalar.cold_prebuilt_maxrss_kib": [
       882340,
@@ -113821,7 +114195,8 @@
       1115708,
       1099856,
       1072260,
-      1099960
+      1099960,
+      1099872
     ],
     "memory_rss.verify_scalar.warm_disk_maxrss_kib": [
       882248,
@@ -114102,7 +114477,8 @@
       1109908,
       1099924,
       1072388,
-      1101236
+      1101236,
+      1099956
     ],
     "memory_rss.zerocopy_01_usize_pointer_metadata.maxrss_kib": [
       841132,
@@ -114383,7 +114759,8 @@
       1103796,
       1103616,
       1077544,
-      1103696
+      1103696,
+      1103724
     ],
     "memory_rss.zerocopy_02_unit_pointer_metadata.maxrss_kib": [
       840328,
@@ -114664,7 +115041,8 @@
       1102444,
       1102284,
       1081588,
-      1102360
+      1102360,
+      1102160
     ],
     "memory_rss.zerocopy_03_macros_unsafe.maxrss_kib": [
       839096,
@@ -114945,7 +115323,8 @@
       1094848,
       1099776,
       1094704,
-      1100220
+      1100220,
+      1100184
     ],
     "memory_rss.zerocopy_04_substantive_and_frombytes_markers.maxrss_kib": [
       910916,
@@ -115226,7 +115605,8 @@
       1215544,
       1208336,
       1215652,
-      1206588
+      1206588,
+      1214524
     ],
     "memory_rss.zerocopy_05_layout_add_scaled_metadata.maxrss_kib": [
       null,
@@ -115507,7 +115887,8 @@
       1417080,
       1452412,
       1412468,
-      1455872
+      1455872,
+      1428924
     ],
     "memory_rss.zerocopy_05_sharded_tryfrombytes.maxrss_kib": [
       null,
@@ -115788,7 +116169,8 @@
       1126332,
       1126080,
       1126224,
-      1126164
+      1126164,
+      1126012
     ],
     "memory_rss.zerocopy_06_byte_slice_into_byte_slice.maxrss_kib": [
       null,
@@ -116069,7 +116451,8 @@
       1226588,
       1226444,
       1226620,
-      1226532
+      1226532,
+      1226320
     ],
     "memory_rss.zerocopy_08_byte_slice_split_at_unchecked.maxrss_kib": [
       null,
@@ -116350,7 +116733,8 @@
       1229312,
       1210572,
       1229308,
-      1225032
+      1225032,
+      1212712
     ],
     "memory_rss.zerocopy_10_byteorder_endian_wrappers.maxrss_kib": [
       null,
@@ -116631,7 +117015,8 @@
       1546716,
       1547916,
       1546888,
-      1548048
+      1548048,
+      1548076
     ],
     "memory_rss.zerocopy_11_primitive_bit_validity.maxrss_kib": [
       null,
@@ -116912,7 +117297,8 @@
       1245760,
       1245740,
       1245808,
-      1245816
+      1245816,
+      1245672
     ],
     "memory_rss.zerocopy_12_nonzero_niche_bit_validity.maxrss_kib": [
       null,
@@ -117193,7 +117579,8 @@
       1311516,
       1311392,
       1309884,
-      1311552
+      1311552,
+      1311388
     ],
     "memory_rss.zerocopy_13_float_str_and_atomic_bit_validity.maxrss_kib": [
       null,
@@ -117474,7 +117861,8 @@
       1249848,
       1245940,
       1249848,
-      1245804
+      1245804,
+      1245932
     ],
     "memory_rss.zerocopy_14_known_layout_and_dst_layout.maxrss_kib": [
       null,
@@ -117755,7 +118143,8 @@
       1199664,
       1199368,
       1199520,
-      1199524
+      1199524,
+      1199368
     ],
     "memory_rss.zerocopy_15_generic_wrapper_and_array_markers.maxrss_kib": [
       null,
@@ -118036,7 +118425,8 @@
       1410100,
       1409924,
       1410180,
-      1410028
+      1410028,
+      1410876
     ],
     "memory_rss.zerocopy_16_enum_impls_and_pointer_to_metadata.maxrss_kib": [
       null,
@@ -118317,7 +118707,8 @@
       1243412,
       1220972,
       1243620,
-      1241712
+      1241712,
+      1215000
     ],
     "memory_rss.zerocopy_17_slice_array_ref_tuple_instantiations.maxrss_kib": [
       null,
@@ -118598,7 +118989,8 @@
       1300520,
       1274344,
       1300788,
-      1298644
+      1298644,
+      1274384
     ],
     "memory_rss.zerocopy_18_must_use_profile_v2_identities.maxrss_kib": [
       null,
@@ -118879,7 +119271,8 @@
       1213568,
       1210444,
       1234220,
-      1234108
+      1234108,
+      1215528
     ],
     "memory_rss.zerocopy_19_must_use_profile_v2_aggregates.maxrss_kib": [
       null,
@@ -119160,7 +119553,8 @@
       1234268,
       1222908,
       1234148,
-      1234060
+      1234060,
+      1207340
     ],
     "memory_rss.zerocopy_29_array_metadata_and_trailing_slice_bounds.maxrss_kib": [
       null,
@@ -119441,7 +119835,8 @@
       1268580,
       1269592,
       1269720,
-      1268336
+      1268336,
+      1269592
     ],
     "theory_elab.anneal_aipcc.cold_j1_ms": [
       null,
@@ -119722,7 +120117,8 @@
       66.212,
       71.853,
       62.487,
-      79.5
+      79.5,
+      77.843
     ],
     "theory_elab.anneal_aipcc_bitarith.cold_j1_ms": [
       null,
@@ -120003,7 +120399,8 @@
       771.495,
       946.219,
       744.279,
-      920.646
+      920.646,
+      991.669
     ],
     "theory_elab.anneal_aipcc_mirbridge.cold_j1_ms": [
       null,
@@ -120284,7 +120681,8 @@
       5099.81,
       6227.429,
       4632.857,
-      5951.361
+      5951.361,
+      6201.284
     ],
     "theory_elab.anneal_aipcc_mirpcc.cold_j1_ms": [
       null,
@@ -120565,7 +120963,8 @@
       1751.595,
       1973.444,
       1573.695,
-      2036.643
+      2036.643,
+      2026.313
     ],
     "theory_elab.anneal_aipcc_mirtransfer.cold_j1_ms": [
       null,
@@ -120846,7 +121245,8 @@
       8697.717,
       9628.876,
       7777.083,
-      10032.208
+      10032.208,
+      10064.929
     ],
     "theory_elab.anneal_aipcc_reducedproduct.cold_j1_ms": [
       null,
@@ -121127,7 +121527,8 @@
       2175.83,
       2678.424,
       2076.47,
-      2620.374
+      2620.374,
+      2677.36
     ],
     "theory_elab.anneal_aipcc_tnum.cold_j1_ms": [
       null,
@@ -121408,7 +121809,8 @@
       978.141,
       1174.632,
       972.118,
-      1154.283
+      1154.283,
+      1196.377
     ],
     "theory_elab.anneal_aipcc_wrappedinterval.cold_j1_ms": [
       null,
@@ -121689,7 +122091,8 @@
       1097.472,
       1323.777,
       1058.594,
-      1297.502
+      1297.502,
+      1340.458
     ],
     "theory_elab.anneal_bittrielrat.cold_j1_ms": [
       1408.618,
@@ -121970,7 +122373,8 @@
       1127.208,
       1386.51,
       1048.843,
-      1374.739
+      1374.739,
+      1386.901
     ],
     "theory_elab.anneal_bitvec.cold_j1_ms": [
       1547.694,
@@ -122251,7 +122655,8 @@
       1202.34,
       1518.006,
       1185.554,
-      1514.116
+      1514.116,
+      1595.415
     ],
     "theory_elab.anneal_bitvecarith.cold_j1_ms": [
       2424.403,
@@ -122532,7 +122937,8 @@
       1923.245,
       2425.883,
       1940.737,
-      2311.356
+      2311.356,
+      2460.783
     ],
     "theory_elab.anneal_callsummaryv2.cold_j1_ms": [
       null,
@@ -122813,7 +123219,8 @@
       750.609,
       939.015,
       718.764,
-      916.37
+      916.37,
+      985.122
     ],
     "theory_elab.anneal_classicalem.cold_j1_ms": [
       124.081,
@@ -123094,7 +123501,8 @@
       102.867,
       122.786,
       102.749,
-      130.338
+      130.338,
+      126.908
     ],
     "theory_elab.anneal_codec_utf.cold_j1_ms": [
       null,
@@ -123375,7 +123783,8 @@
       1352.546,
       1730.114,
       1314.776,
-      1679.426
+      1679.426,
+      1790.138
     ],
     "theory_elab.anneal_cppequiv.cold_j1_ms": [
       null,
@@ -123656,7 +124065,8 @@
       262.583,
       315.81,
       245.105,
-      321.305
+      321.305,
+      321.984
     ],
     "theory_elab.anneal_firewall.cold_j1_ms": [
       102.216,
@@ -123937,7 +124347,8 @@
       127.61,
       161.983,
       127.145,
-      163.385
+      163.385,
+      161.124
     ],
     "theory_elab.anneal_framework.cold_j1_ms": [
       null,
@@ -124218,7 +124629,8 @@
       570.147,
       701.965,
       547.491,
-      687.002
+      687.002,
+      717.703
     ],
     "theory_elab.anneal_framework_link.cold_j1_ms": [
       null,
@@ -124499,7 +124911,8 @@
       906.036,
       1111.763,
       887.519,
-      1111.453
+      1111.453,
+      1124.135
     ],
     "theory_elab.anneal_framework_stepwp.cold_j1_ms": [
       null,
@@ -124780,7 +125193,8 @@
       1157.256,
       1439.444,
       1099.949,
-      1431.155
+      1431.155,
+      1450.537
     ],
     "theory_elab.anneal_initlemmas.cold_j1_ms": [
       527.342,
@@ -125061,7 +125475,8 @@
       890.636,
       1148.565,
       862.492,
-      1093.989
+      1093.989,
+      1157.178
     ],
     "theory_elab.anneal_lebytes.cold_j1_ms": [
       527.833,
@@ -125342,7 +125757,8 @@
       410.099,
       520.955,
       397.071,
-      505.487
+      505.487,
+      531.221
     ],
     "theory_elab.anneal_lineararith.cold_j1_ms": [
       2105.382,
@@ -125623,7 +126039,8 @@
       1686.887,
       2064.615,
       1593.811,
-      2031.701
+      2031.701,
+      2092.42
     ],
     "theory_elab.anneal_listchunks.cold_j1_ms": [
       572.438,
@@ -125904,7 +126321,8 @@
       459.94,
       560.482,
       436.683,
-      555.666
+      555.666,
+      571.962
     ],
     "theory_elab.anneal_loopinv.cold_j1_ms": [
       1248.976,
@@ -126185,7 +126603,8 @@
       780.015,
       960.727,
       728.417,
-      921.238
+      921.238,
+      1004.731
     ],
     "theory_elab.anneal_loopinvv2.cold_j1_ms": [
       null,
@@ -126466,7 +126885,8 @@
       544.181,
       640.442,
       496.404,
-      625.979
+      625.979,
+      661.829
     ],
     "theory_elab.anneal_mirsymexec.cold_j1_ms": [
       null,
@@ -126747,7 +127167,8 @@
       20958.216,
       24699.505,
       19712.283,
-      24833.019
+      24833.019,
+      26531.5
     ],
     "theory_elab.anneal_mirsymexec_bits.cold_j1_ms": [
       null,
@@ -127028,7 +127449,8 @@
       1637.014,
       1844.52,
       1632.227,
-      1939.514
+      1939.514,
+      1891.52
     ],
     "theory_elab.anneal_mirsymexec_symtree.cold_j1_ms": [
       null,
@@ -127309,7 +127731,8 @@
       11218.837,
       12325.027,
       10586.506,
-      12515.432
+      12515.432,
+      12407.733
     ],
     "theory_elab.anneal_mirsymexeccall.cold_j1_ms": [
       null,
@@ -127590,7 +128013,8 @@
       2207.161,
       2636.791,
       2178.544,
-      2631.249
+      2631.249,
+      2784.257
     ],
     "theory_elab.anneal_mirtotal_ops.cold_j1_ms": [
       null,
@@ -127871,7 +128295,8 @@
       3665.045,
       4576.073,
       3432.569,
-      4386.741
+      4386.741,
+      4666.586
     ],
     "theory_elab.anneal_mirtotal_stepcore.cold_j1_ms": [
       null,
@@ -128152,7 +128577,8 @@
       3814.056,
       4621.706,
       3554.774,
-      4606.651
+      4606.651,
+      4787.705
     ],
     "theory_elab.anneal_mirwp.cold_j1_ms": [
       86.836,
@@ -128433,7 +128859,8 @@
       71.836,
       74.81,
       65.09,
-      83.187
+      83.187,
+      81.124
     ],
     "theory_elab.anneal_mirwp_canaries.cold_j1_ms": [
       2361.265,
@@ -128457,6 +128884,7 @@
       2424.916,
       2592.509,
       1846.972,
+      null,
       null,
       null,
       null,
@@ -128995,7 +129423,8 @@
       467.036,
       570.821,
       444.762,
-      574.771
+      574.771,
+      574.37
     ],
     "theory_elab.anneal_mirwp_execution.cold_j1_ms": [
       8369.126,
@@ -129276,7 +129705,8 @@
       3302.487,
       3770.543,
       2980.295,
-      3776.782
+      3776.782,
+      3913.807
     ],
     "theory_elab.anneal_mirwp_reflection.cold_j1_ms": [
       6300.533,
@@ -129557,7 +129987,8 @@
       2634.332,
       3040.868,
       2422.184,
-      3070.666
+      3070.666,
+      3104.299
     ],
     "theory_elab.anneal_mirwp_scalars.cold_j1_ms": [
       442.479,
@@ -129838,7 +130269,8 @@
       1308.829,
       1642.975,
       1223.782,
-      1554.214
+      1554.214,
+      1644.57
     ],
     "theory_elab.anneal_mirwp_v2memory.cold_j1_ms": [
       null,
@@ -130119,7 +130551,8 @@
       19369.784,
       21875.45,
       17803.822,
-      22370.715
+      22370.715,
+      22701.123
     ],
     "theory_elab.anneal_mirwp_v2stepshield.cold_j1_ms": [
       null,
@@ -130400,7 +130833,8 @@
       355.935,
       438.75,
       337.268,
-      420.658
+      420.658,
+      448.456
     ],
     "theory_elab.anneal_natbitwise.cold_j1_ms": [
       164.415,
@@ -130681,7 +131115,8 @@
       777.289,
       959.367,
       749.185,
-      936.72
+      936.72,
+      976.497
     ],
     "theory_elab.anneal_ptree.cold_j1_ms": [
       1433.929,
@@ -130962,7 +131397,8 @@
       1129.986,
       1405.259,
       1094.921,
-      1400.872
+      1400.872,
+      1433.813
     ],
     "theory_elab.anneal_purelift_bvlin.cold_j1_ms": [
       null,
@@ -131243,7 +131679,8 @@
       1074.515,
       1332.39,
       1001.847,
-      1284.973
+      1284.973,
+      1336.233
     ],
     "theory_elab.anneal_purelift_cppbridge.cold_j1_ms": [
       null,
@@ -131524,7 +131961,8 @@
       582.893,
       740.085,
       553.967,
-      704.734
+      704.734,
+      743.227
     ],
     "theory_elab.anneal_repalgebra_core.cold_j1_ms": [
       null,
@@ -131805,7 +132243,8 @@
       212.39,
       254.469,
       206.143,
-      274.798
+      274.798,
+      256.457
     ],
     "theory_elab.anneal_repalgebra_dst.cold_j1_ms": [
       null,
@@ -132086,7 +132525,8 @@
       381.408,
       469.752,
       382.079,
-      456.448
+      456.448,
+      484.004
     ],
     "theory_elab.anneal_repalgebra_roundup.cold_j1_ms": [
       null,
@@ -132367,7 +132807,8 @@
       641.129,
       742.47,
       583.973,
-      727.864
+      727.864,
+      759.063
     ],
     "theory_elab.anneal_repalgebra_subobjectspan.cold_j1_ms": [
       null,
@@ -132648,7 +133089,8 @@
       300.855,
       360.115,
       284.447,
-      366.498
+      366.498,
+      362.88
     ],
     "theory_elab.anneal_scalar.cold_j1_ms": [
       null,
@@ -132929,7 +133371,8 @@
       61.175,
       68.418,
       57.093,
-      74.739
+      74.739,
+      69.232
     ],
     "theory_elab.anneal_sccsharding.cold_j1_ms": [
       null,
@@ -133210,7 +133653,8 @@
       64.723,
       71.196,
       63.579,
-      79.0
+      79.0,
+      75.601
     ],
     "theory_elab.anneal_sccsharding_binchunktree.cold_j1_ms": [
       null,
@@ -133491,7 +133935,8 @@
       1795.749,
       2196.953,
       1683.255,
-      2167.517
+      2167.517,
+      2268.758
     ],
     "theory_elab.anneal_sccsharding_interproccallmodel.cold_j1_ms": [
       null,
@@ -133772,7 +134217,8 @@
       391.437,
       475.266,
       385.235,
-      472.956
+      472.956,
+      485.231
     ],
     "theory_elab.anneal_spineforce.cold_j1_ms": [
       260.701,
@@ -134053,7 +134499,8 @@
       211.527,
       258.389,
       200.559,
-      258.233
+      258.233,
+      263.383
     ],
     "theory_elab.anneal_wlpstepv2.cold_j1_ms": [
       null,
@@ -134334,7 +134781,8 @@
       1497.102,
       1857.388,
       1457.643,
-      1766.594
+      1766.594,
+      1918.368
     ],
     "theory_elab.anneal_wp.cold_j1_ms": [
       null,
@@ -134615,7 +135063,8 @@
       65.564,
       72.784,
       63.18,
-      77.87
+      77.87,
+      75.707
     ],
     "theory_elab.summary.critical_path_ms": [
       20128.73,
@@ -134896,7 +135345,8 @@
       53432.688,
       62394.26,
       50035.069,
-      62435.463
+      62435.463,
+      64987.006
     ],
     "theory_elab.summary.slowest_module_ms": [
       12630.479,
@@ -135177,7 +135627,8 @@
       20958.216,
       24699.505,
       19712.283,
-      24833.019
+      24833.019,
+      26531.5
     ],
     "theory_elab.summary.total_cpu_ms": [
       46649.526,
@@ -135458,7 +135909,8 @@
       142868.906,
       168584.9,
       133979.904,
-      167816.884
+      167816.884,
+      174406.269
     ],
     "theory_elab.trusted.cold_j1_ms": [
       67.244,
@@ -135739,7 +136191,8 @@
       63.376,
       65.962,
       57.803,
-      73.66
+      73.66,
+      69.989
     ],
     "theory_elab.trusted_cppast.cold_j1_ms": [
       null,
@@ -136020,7 +136473,8 @@
       493.681,
       602.83,
       482.025,
-      619.548
+      619.548,
+      610.446
     ],
     "theory_elab.trusted_cppsemantics.cold_j1_ms": [
       null,
@@ -136301,7 +136755,8 @@
       112.928,
       134.173,
       109.945,
-      141.627
+      141.627,
+      140.289
     ],
     "theory_elab.trusted_cppsemantics_eval.cold_j1_ms": [
       null,
@@ -136582,7 +137037,8 @@
       741.795,
       933.441,
       698.265,
-      880.145
+      880.145,
+      935.696
     ],
     "theory_elab.trusted_cppsemantics_memory.cold_j1_ms": [
       null,
@@ -136863,7 +137319,8 @@
       618.515,
       768.573,
       591.251,
-      747.39
+      747.39,
+      784.955
     ],
     "theory_elab.trusted_cppsemantics_state.cold_j1_ms": [
       null,
@@ -137144,7 +137601,8 @@
       278.015,
       299.034,
       244.231,
-      319.637
+      319.637,
+      305.222
     ],
     "theory_elab.trusted_cppsemantics_step.cold_j1_ms": [
       null,
@@ -137425,7 +137883,8 @@
       334.971,
       412.892,
       315.384,
-      396.937
+      396.937,
+      416.066
     ],
     "theory_elab.trusted_framework.cold_j1_ms": [
       null,
@@ -137706,7 +138165,8 @@
       360.457,
       431.643,
       350.095,
-      445.372
+      445.372,
+      457.578
     ],
     "theory_elab.trusted_framework_bridge.cold_j1_ms": [
       null,
@@ -137987,7 +138447,8 @@
       99.378,
       113.119,
       95.254,
-      119.943
+      119.943,
+      118.363
     ],
     "theory_elab.trusted_framework_instances.cold_j1_ms": [
       null,
@@ -138268,7 +138729,8 @@
       121.386,
       136.376,
       114.843,
-      143.743
+      143.743,
+      143.038
     ],
     "theory_elab.trusted_framework_link.cold_j1_ms": [
       null,
@@ -138549,7 +139011,8 @@
       138.46,
       155.76,
       126.066,
-      158.919
+      158.919,
+      158.785
     ],
     "theory_elab.trusted_mirast.cold_j1_ms": [
       68.174,
@@ -138830,7 +139293,8 @@
       62.576,
       69.143,
       57.625,
-      75.722
+      75.722,
+      69.591
     ],
     "theory_elab.trusted_mirast_body.cold_j1_ms": [
       109.557,
@@ -139111,7 +139575,8 @@
       115.731,
       133.998,
       106.65,
-      138.414
+      138.414,
+      135.68
     ],
     "theory_elab.trusted_mirast_places.cold_j1_ms": [
       134.379,
@@ -139392,7 +139857,8 @@
       154.97,
       177.949,
       142.485,
-      188.763
+      188.763,
+      182.206
     ],
     "theory_elab.trusted_mirast_rvalues.cold_j1_ms": [
       246.319,
@@ -139673,7 +140139,8 @@
       265.298,
       322.022,
       249.44,
-      336.53
+      336.53,
+      325.836
     ],
     "theory_elab.trusted_mirast_statements.cold_j1_ms": [
       99.123,
@@ -139954,7 +140421,8 @@
       86.805,
       99.456,
       82.536,
-      106.026
+      106.026,
+      99.099
     ],
     "theory_elab.trusted_mirast_terminators.cold_j1_ms": [
       179.873,
@@ -140235,7 +140703,8 @@
       528.016,
       641.039,
       476.828,
-      644.118
+      644.118,
+      630.616
     ],
     "theory_elab.trusted_mirast_types.cold_j1_ms": [
       263.486,
@@ -140516,7 +140985,8 @@
       330.803,
       399.776,
       317.015,
-      415.087
+      415.087,
+      410.574
     ],
     "theory_elab.trusted_mirmodel.cold_j1_ms": [
       309.378,
@@ -140797,7 +141267,8 @@
       334.911,
       393.872,
       304.707,
-      413.074
+      413.074,
+      399.517
     ],
     "theory_elab.trusted_mirsemantics.cold_j1_ms": [
       237.484,
@@ -141078,7 +141549,8 @@
       238.357,
       295.507,
       226.573,
-      271.527
+      271.527,
+      304.938
     ],
     "theory_elab.trusted_mirsemantics_alloccontracts.cold_j1_ms": [
       null,
@@ -141359,7 +141831,8 @@
       531.393,
       660.807,
       496.757,
-      631.326
+      631.326,
+      669.191
     ],
     "theory_elab.trusted_mirsemantics_boundary.cold_j1_ms": [
       143.388,
@@ -141640,7 +142113,8 @@
       182.954,
       209.378,
       168.648,
-      227.682
+      227.682,
+      221.707
     ],
     "theory_elab.trusted_mirsemantics_bytes.cold_j1_ms": [
       210.578,
@@ -141921,7 +142395,8 @@
       758.352,
       968.818,
       727.12,
-      909.74
+      909.74,
+      974.184
     ],
     "theory_elab.trusted_mirsemantics_canaryfixtures.cold_j1_ms": [
       260.577,
@@ -142202,7 +142677,8 @@
       212.503,
       268.849,
       206.393,
-      255.014
+      255.014,
+      279.919
     ],
     "theory_elab.trusted_mirsemantics_contract.cold_j1_ms": [
       null,
@@ -142483,7 +142959,8 @@
       127.329,
       142.72,
       121.216,
-      153.529
+      153.529,
+      150.746
     ],
     "theory_elab.trusted_mirsemantics_corecontracts.cold_j1_ms": [
       null,
@@ -142764,7 +143241,8 @@
       484.39,
       607.473,
       455.842,
-      577.977
+      577.977,
+      617.582
     ],
     "theory_elab.trusted_mirsemantics_enum.cold_j1_ms": [
       176.596,
@@ -143045,7 +143523,8 @@
       488.22,
       592.723,
       451.236,
-      582.169
+      582.169,
+      601.687
     ],
     "theory_elab.trusted_mirsemantics_layout.cold_j1_ms": [
       113.209,
@@ -143326,7 +143805,8 @@
       167.183,
       203.996,
       160.941,
-      202.934
+      202.934,
+      206.186
     ],
     "theory_elab.trusted_mirsemantics_memory.cold_j1_ms": [
       134.074,
@@ -143607,7 +144087,8 @@
       212.429,
       262.209,
       203.668,
-      258.406
+      258.406,
+      272.664
     ],
     "theory_elab.trusted_mirsemantics_ops.cold_j1_ms": [
       267.379,
@@ -143888,7 +144369,8 @@
       217.028,
       266.668,
       208.074,
-      263.033
+      263.033,
+      275.25
     ],
     "theory_elab.trusted_mirsemantics_state.cold_j1_ms": [
       163.633,
@@ -144169,7 +144651,8 @@
       367.415,
       450.956,
       347.637,
-      440.91
+      440.91,
+      455.598
     ],
     "theory_elab.trusted_mirsemantics_step.cold_j1_ms": [
       353.513,
@@ -144450,7 +144933,8 @@
       2649.174,
       3144.46,
       2362.689,
-      2975.953
+      2975.953,
+      3197.895
     ],
     "theory_elab.trustedboundary.cold_j1_ms": [
       12630.479,
@@ -144731,7 +145215,8 @@
       15899.32,
       19063.419,
       15148.357,
-      18421.392
+      18421.392,
+      20023.348
     ],
     "verify.scalar.cold_no_cache_capture_ms": [
       290.0,
@@ -145012,7 +145497,8 @@
       263.0,
       293.0,
       264.0,
-      315.0
+      315.0,
+      296.0
     ],
     "verify.scalar.cold_no_cache_proof_audit_ms": [
       41070.0,
@@ -145293,7 +145779,8 @@
       40396.0,
       49191.0,
       38819.0,
-      48072.0
+      48072.0,
+      51113.0
     ],
     "verify.scalar.cold_no_cache_total_ms": [
       41376.0,
@@ -145574,7 +146061,8 @@
       40683.0,
       49513.0,
       39107.0,
-      48412.0
+      48412.0,
+      51438.0
     ],
     "verify.scalar.cold_prebuilt_capture_ms": [
       290.0,
@@ -145855,7 +146343,8 @@
       262.0,
       293.0,
       262.0,
-      320.0
+      320.0,
+      294.0
     ],
     "verify.scalar.cold_prebuilt_proof_audit_ms": [
       8883.0,
@@ -146136,7 +146625,8 @@
       8678.0,
       10167.0,
       8636.0,
-      9628.0
+      9628.0,
+      10357.0
     ],
     "verify.scalar.cold_prebuilt_total_ms": [
       9189.0,
@@ -146417,7 +146907,8 @@
       8965.0,
       10488.0,
       8922.0,
-      9973.0
+      9973.0,
+      10680.0
     ],
     "verify.scalar.warm_disk_capture_ms": [
       290.0,
@@ -146698,7 +147189,8 @@
       263.0,
       292.0,
       262.0,
-      319.0
+      319.0,
+      295.0
     ],
     "verify.scalar.warm_disk_proof_audit_ms": [
       8862.0,
@@ -146979,7 +147471,8 @@
       8588.0,
       10124.0,
       8542.0,
-      9664.0
+      9664.0,
+      10308.0
     ],
     "verify.scalar.warm_disk_total_ms": [
       9168.0,
@@ -147260,7 +147753,8 @@
       8874.0,
       10445.0,
       8829.0,
-      10011.0
+      10011.0,
+      10633.0
     ],
     "zerocopy_proofs.01_usize_pointer_metadata.capture_ms": [
       3238.0,
@@ -147541,7 +148035,8 @@
       2737.0,
       3131.0,
       2737.0,
-      3025.0
+      3025.0,
+      3148.0
     ],
     "zerocopy_proofs.01_usize_pointer_metadata.proof_audit_ms": [
       10198.0,
@@ -147822,7 +148317,8 @@
       10399.0,
       12002.0,
       10042.0,
-      11392.0
+      11392.0,
+      12338.0
     ],
     "zerocopy_proofs.01_usize_pointer_metadata.total_ms": [
       13582.0,
@@ -148103,7 +148599,8 @@
       13267.0,
       15287.0,
       12912.0,
-      14560.0
+      14560.0,
+      15646.0
     ],
     "zerocopy_proofs.02_unit_pointer_metadata.capture_ms": [
       3243.0,
@@ -148384,7 +148881,8 @@
       2751.0,
       3092.0,
       2632.0,
-      3041.0
+      3041.0,
+      3282.0
     ],
     "zerocopy_proofs.02_unit_pointer_metadata.proof_audit_ms": [
       10198.0,
@@ -148665,7 +149163,8 @@
       10700.0,
       12123.0,
       10182.0,
-      11681.0
+      11681.0,
+      12409.0
     ],
     "zerocopy_proofs.02_unit_pointer_metadata.total_ms": [
       13583.0,
@@ -148946,7 +149445,8 @@
       13580.0,
       15370.0,
       12945.0,
-      14865.0
+      14865.0,
+      15847.0
     ],
     "zerocopy_proofs.03_macros_unsafe.capture_ms": [
       3178.0,
@@ -149227,7 +149727,8 @@
       2884.0,
       3101.0,
       2697.0,
-      3029.0
+      3029.0,
+      3243.0
     ],
     "zerocopy_proofs.03_macros_unsafe.proof_audit_ms": [
       9510.0,
@@ -149508,7 +150009,8 @@
       9678.0,
       10916.0,
       9371.0,
-      10479.0
+      10479.0,
+      11302.0
     ],
     "zerocopy_proofs.03_macros_unsafe.total_ms": [
       12830.0,
@@ -149789,7 +150291,8 @@
       12703.0,
       14171.0,
       12202.0,
-      13651.0
+      13651.0,
+      14702.0
     ],
     "zerocopy_proofs.04_substantive_and_frombytes_markers.capture_ms": [
       3213.0,
@@ -150070,7 +150573,8 @@
       2700.0,
       3100.0,
       2745.0,
-      3113.0
+      3113.0,
+      3178.0
     ],
     "zerocopy_proofs.04_substantive_and_frombytes_markers.proof_audit_ms": [
       13203.0,
@@ -150351,7 +150855,8 @@
       12775.0,
       14734.0,
       12565.0,
-      14474.0
+      14474.0,
+      15143.0
     ],
     "zerocopy_proofs.04_substantive_and_frombytes_markers.total_ms": [
       16557.0,
@@ -150632,7 +151137,8 @@
       15606.0,
       17988.0,
       15441.0,
-      17731.0
+      17731.0,
+      18477.0
     ],
     "zerocopy_proofs.05_layout_add_scaled_metadata.capture_ms": [
       null,
@@ -150913,7 +151419,8 @@
       2725.0,
       3098.0,
       2670.0,
-      3132.0
+      3132.0,
+      3297.0
     ],
     "zerocopy_proofs.05_layout_add_scaled_metadata.proof_audit_ms": [
       null,
@@ -151194,7 +151701,8 @@
       28942.0,
       32914.0,
       28365.0,
-      31836.0
+      31836.0,
+      33524.0
     ],
     "zerocopy_proofs.05_layout_add_scaled_metadata.total_ms": [
       null,
@@ -151475,7 +151983,8 @@
       31800.0,
       36166.0,
       31165.0,
-      35111.0
+      35111.0,
+      36979.0
     ],
     "zerocopy_proofs.05_sharded_tryfrombytes.capture_ms": [
       null,
@@ -151756,7 +152265,8 @@
       2683.0,
       3154.0,
       2692.0,
-      3058.0
+      3058.0,
+      3140.0
     ],
     "zerocopy_proofs.05_sharded_tryfrombytes.proof_audit_ms": [
       null,
@@ -152037,7 +152547,8 @@
       20480.0,
       24479.0,
       21035.0,
-      23705.0
+      23705.0,
+      24481.0
     ],
     "zerocopy_proofs.05_sharded_tryfrombytes.total_ms": [
       null,
@@ -152318,7 +152829,8 @@
       23295.0,
       27788.0,
       23863.0,
-      26908.0
+      26908.0,
+      27780.0
     ],
     "zerocopy_proofs.06_byte_slice_into_byte_slice.capture_ms": [
       null,
@@ -152599,7 +153111,8 @@
       2732.0,
       3194.0,
       2785.0,
-      3024.0
+      3024.0,
+      3176.0
     ],
     "zerocopy_proofs.06_byte_slice_into_byte_slice.proof_audit_ms": [
       null,
@@ -152880,7 +153393,8 @@
       19235.0,
       22524.0,
       19481.0,
-      21607.0
+      21607.0,
+      22709.0
     ],
     "zerocopy_proofs.06_byte_slice_into_byte_slice.total_ms": [
       null,
@@ -153161,7 +153675,8 @@
       22102.0,
       25875.0,
       22399.0,
-      24778.0
+      24778.0,
+      26043.0
     ],
     "zerocopy_proofs.08_byte_slice_split_at_unchecked.capture_ms": [
       null,
@@ -153442,7 +153957,8 @@
       2784.0,
       3141.0,
       2801.0,
-      3097.0
+      3097.0,
+      3198.0
     ],
     "zerocopy_proofs.08_byte_slice_split_at_unchecked.proof_audit_ms": [
       null,
@@ -153723,7 +154239,8 @@
       20204.0,
       24564.0,
       19859.0,
-      22242.0
+      22242.0,
+      23416.0
     ],
     "zerocopy_proofs.08_byte_slice_split_at_unchecked.total_ms": [
       null,
@@ -154004,7 +154521,8 @@
       23127.0,
       27861.0,
       22807.0,
-      25487.0
+      25487.0,
+      26785.0
     ],
     "zerocopy_proofs.10_byteorder_endian_wrappers.capture_ms": [
       null,
@@ -154285,7 +154803,8 @@
       3680.0,
       4541.0,
       3418.0,
-      3842.0
+      3842.0,
+      4038.0
     ],
     "zerocopy_proofs.10_byteorder_endian_wrappers.proof_audit_ms": [
       null,
@@ -154566,7 +155085,8 @@
       64714.0,
       83721.0,
       59735.0,
-      66610.0
+      66610.0,
+      74706.0
     ],
     "zerocopy_proofs.10_byteorder_endian_wrappers.total_ms": [
       null,
@@ -154847,7 +155367,8 @@
       68532.0,
       88425.0,
       63294.0,
-      70601.0
+      70601.0,
+      78908.0
     ],
     "zerocopy_proofs.11_primitive_bit_validity.capture_ms": [
       null,
@@ -155128,7 +155649,8 @@
       2936.0,
       3254.0,
       2809.0,
-      2884.0
+      2884.0,
+      3249.0
     ],
     "zerocopy_proofs.11_primitive_bit_validity.proof_audit_ms": [
       null,
@@ -155409,7 +155931,8 @@
       26076.0,
       32527.0,
       25071.0,
-      27081.0
+      27081.0,
+      31233.0
     ],
     "zerocopy_proofs.11_primitive_bit_validity.total_ms": [
       null,
@@ -155690,7 +156213,8 @@
       29149.0,
       35939.0,
       28016.0,
-      30106.0
+      30106.0,
+      34643.0
     ],
     "zerocopy_proofs.12_nonzero_niche_bit_validity.capture_ms": [
       null,
@@ -155971,7 +156495,8 @@
       2945.0,
       3274.0,
       2799.0,
-      2930.0
+      2930.0,
+      3175.0
     ],
     "zerocopy_proofs.12_nonzero_niche_bit_validity.proof_audit_ms": [
       null,
@@ -156252,7 +156777,8 @@
       33184.0,
       41729.0,
       32128.0,
-      34422.0
+      34422.0,
+      39858.0
     ],
     "zerocopy_proofs.12_nonzero_niche_bit_validity.total_ms": [
       null,
@@ -156533,7 +157059,8 @@
       36265.0,
       45163.0,
       35064.0,
-      37494.0
+      37494.0,
+      43195.0
     ],
     "zerocopy_proofs.13_float_str_and_atomic_bit_validity.capture_ms": [
       null,
@@ -156814,7 +157341,8 @@
       2704.0,
       3498.0,
       2817.0,
-      2928.0
+      2928.0,
+      3192.0
     ],
     "zerocopy_proofs.13_float_str_and_atomic_bit_validity.proof_audit_ms": [
       null,
@@ -157095,7 +157623,8 @@
       31317.0,
       41130.0,
       31433.0,
-      33943.0
+      33943.0,
+      38640.0
     ],
     "zerocopy_proofs.13_float_str_and_atomic_bit_validity.total_ms": [
       null,
@@ -157376,7 +157905,8 @@
       34154.0,
       44786.0,
       34383.0,
-      37013.0
+      37013.0,
+      41992.0
     ],
     "zerocopy_proofs.14_known_layout_and_dst_layout.capture_ms": [
       null,
@@ -157657,7 +158187,8 @@
       2837.0,
       3724.0,
       2894.0,
-      3048.0
+      3048.0,
+      3358.0
     ],
     "zerocopy_proofs.14_known_layout_and_dst_layout.proof_audit_ms": [
       null,
@@ -157938,7 +158469,8 @@
       26351.0,
       33630.0,
       27272.0,
-      29125.0
+      29125.0,
+      32992.0
     ],
     "zerocopy_proofs.14_known_layout_and_dst_layout.total_ms": [
       null,
@@ -158219,7 +158751,8 @@
       29324.0,
       37513.0,
       30301.0,
-      32316.0
+      32316.0,
+      36513.0
     ],
     "zerocopy_proofs.15_generic_wrapper_and_array_markers.capture_ms": [
       null,
@@ -158500,7 +159033,8 @@
       3140.0,
       3612.0,
       3222.0,
-      3309.0
+      3309.0,
+      3635.0
     ],
     "zerocopy_proofs.15_generic_wrapper_and_array_markers.proof_audit_ms": [
       null,
@@ -158781,7 +159315,8 @@
       34753.0,
       43749.0,
       36191.0,
-      38241.0
+      38241.0,
+      43547.0
     ],
     "zerocopy_proofs.15_generic_wrapper_and_array_markers.total_ms": [
       null,
@@ -159062,7 +159597,8 @@
       38030.0,
       47521.0,
       39553.0,
-      41695.0
+      41695.0,
+      47344.0
     ],
     "zerocopy_proofs.16_enum_impls_and_pointer_to_metadata.capture_ms": [
       null,
@@ -159343,7 +159879,8 @@
       2653.0,
       3187.0,
       2757.0,
-      2914.0
+      2914.0,
+      3294.0
     ],
     "zerocopy_proofs.16_enum_impls_and_pointer_to_metadata.proof_audit_ms": [
       null,
@@ -159624,7 +160161,8 @@
       25077.0,
       29714.0,
       25089.0,
-      26625.0
+      26625.0,
+      30300.0
     ],
     "zerocopy_proofs.16_enum_impls_and_pointer_to_metadata.total_ms": [
       null,
@@ -159905,7 +160443,8 @@
       27865.0,
       33057.0,
       27980.0,
-      29682.0
+      29682.0,
+      33755.0
     ],
     "zerocopy_proofs.17_slice_array_ref_tuple_instantiations.capture_ms": [
       null,
@@ -160186,7 +160725,8 @@
       2984.0,
       3452.0,
       2906.0,
-      2994.0
+      2994.0,
+      3442.0
     ],
     "zerocopy_proofs.17_slice_array_ref_tuple_instantiations.proof_audit_ms": [
       null,
@@ -160467,7 +161007,8 @@
       34417.0,
       41277.0,
       33532.0,
-      35970.0
+      35970.0,
+      41165.0
     ],
     "zerocopy_proofs.17_slice_array_ref_tuple_instantiations.total_ms": [
       null,
@@ -160748,7 +161289,8 @@
       37535.0,
       44887.0,
       36573.0,
-      39105.0
+      39105.0,
+      44767.0
     ],
     "zerocopy_proofs.18_must_use_profile_v2_identities.capture_ms": [
       null,
@@ -161029,7 +161571,8 @@
       2837.0,
       3273.0,
       2703.0,
-      2945.0
+      2945.0,
+      3336.0
     ],
     "zerocopy_proofs.18_must_use_profile_v2_identities.proof_audit_ms": [
       null,
@@ -161310,7 +161853,8 @@
       22744.0,
       27374.0,
       21081.0,
-      23425.0
+      23425.0,
+      26178.0
     ],
     "zerocopy_proofs.18_must_use_profile_v2_identities.total_ms": [
       null,
@@ -161591,7 +162135,8 @@
       25715.0,
       30804.0,
       23918.0,
-      26513.0
+      26513.0,
+      29676.0
     ],
     "zerocopy_proofs.19_must_use_profile_v2_aggregates.capture_ms": [
       null,
@@ -161872,7 +162417,8 @@
       2861.0,
       3337.0,
       2693.0,
-      3067.0
+      3067.0,
+      3391.0
     ],
     "zerocopy_proofs.19_must_use_profile_v2_aggregates.proof_audit_ms": [
       null,
@@ -162153,7 +162699,8 @@
       24486.0,
       29619.0,
       22649.0,
-      25612.0
+      25612.0,
+      29552.0
     ],
     "zerocopy_proofs.19_must_use_profile_v2_aggregates.total_ms": [
       null,
@@ -162434,7 +162981,8 @@
       27479.0,
       33112.0,
       25474.0,
-      28822.0
+      28822.0,
+      33105.0
     ],
     "zerocopy_proofs.29_array_metadata_and_trailing_slice_bounds.capture_ms": [
       null,
@@ -162715,7 +163263,8 @@
       3148.0,
       3449.0,
       2758.0,
-      3044.0
+      3044.0,
+      3436.0
     ],
     "zerocopy_proofs.29_array_metadata_and_trailing_slice_bounds.proof_audit_ms": [
       null,
@@ -162996,7 +163545,8 @@
       30014.0,
       36681.0,
       28846.0,
-      31243.0
+      31243.0,
+      35173.0
     ],
     "zerocopy_proofs.29_array_metadata_and_trailing_slice_bounds.total_ms": [
       null,
@@ -163277,7 +163827,8 @@
       33304.0,
       40287.0,
       31735.0,
-      34427.0
+      34427.0,
+      38767.0
     ],
     "zerocopy_proofs.suite.total_ms": [
       57552.963,
@@ -163558,7 +164109,8 @@
       570418.926,
       693545.012,
       556845.679,
-      609445.765
+      609445.765,
+      676399.974
     ],
     "zerocopy_proofs.suite.verified_units_count": [
       4,
@@ -163839,6 +164391,7 @@
       19,
       19,
       19,
+      19,
       19
     ]
   },
@@ -163846,10 +164399,10 @@
     "category_geomean_vs_baseline": {},
     "category_geomean_vs_prev": {
       "artifact_size": 1.0,
-      "memory_rss": 1.000239,
-      "theory_elab": 1.268116,
-      "verify": 1.177408,
-      "zerocopy_proofs": 1.098419
+      "memory_rss": 0.999509,
+      "theory_elab": 1.02163,
+      "verify": 1.018284,
+      "zerocopy_proofs": 1.095889
     }
   }
 }
