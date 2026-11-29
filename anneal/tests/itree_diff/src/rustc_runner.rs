@@ -81,3 +81,24 @@ pub struct RustcRunner {
     pub sysroot: Option<PathBuf>,
     pub host_target: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rustc_dual_result_skipped_for_ub_sets_authorities_and_round_trips() {
+        let res = RustcDualResult::skipped_for_ub("expected ub");
+        assert_eq!(res.o0, AuthorityRunResult::skipped_for_ub("rustc-O0", "expected ub"));
+        assert_eq!(res.o2, AuthorityRunResult::skipped_for_ub("rustc-O2", "expected ub"));
+        assert_eq!(res.o0.authority, "rustc-O0");
+        assert_eq!(res.o2.authority, "rustc-O2");
+        assert!(!res.parity_ok && res.skipped_for_ub);
+        assert_eq!(res.mismatch_detail, None);
+
+        let json = serde_json::to_string(&res).unwrap();
+        assert!(json.contains("expected ub"));
+        let decoded: RustcDualResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, res);
+    }
+}
