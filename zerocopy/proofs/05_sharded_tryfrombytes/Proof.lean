@@ -10,6 +10,7 @@ module
 prelude
 public import Expected
 import Anneal.MirWp
+import Anneal.MirWp.MarkerCrate
 import Anneal.SccSharding
 import Proof.IdTree
 import Proof.Shard_000
@@ -70,16 +71,8 @@ private theorem total_of_executes {defId : DefId} {body : Body}
   have ⟨h_adm, h_nocall⟩ :=
     bodyStaticAdmitted_and_noCall_of_intrinsic (p := Captured.program)
       rfl rfl h_intr
-  let ⟨fuel, h_execState⟩ := executes_iff_wpState.mp h_exec
-  have h_execProg :
-      execProg (entryProgForBody Captured.program defId) fuel { args := args }
-        (fun outcome => outcome = .returned ⟨ret, ⟨[]⟩⟩) := by
-    unfold execProg
-    rw [initState_entryProgForBody h_body h_adm h_args]
-    exact (execOutcomeState_entryProg_iff h_body
-      (isSingleFrame0_mkState 0 0 _) h_nocall).mpr h_execState
-  have h_all := spec_and_behavior_of_wp_eq (wpProg_of_execProg h_execProg)
-  exact ⟨h_all.2.2.2 _ rfl, h_all.2.2.1, h_all.2.1⟩
+  exact Anneal.MirWp.MarkerCrate.total_of_executes h_body h_adm h_args h_exec
+    h_nocall
 
 private theorem total_of_runs {defId : DefId} {body : Body}
     {fuel : Nat} {args : List Val} {ret : Val}

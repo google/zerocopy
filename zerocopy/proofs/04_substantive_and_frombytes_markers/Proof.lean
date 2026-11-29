@@ -10,10 +10,11 @@ module
 prelude
 public import Expected
 import Anneal.MirWp
+import Anneal.MirWp.MarkerCrate
 
 namespace Proof
 
-open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirWp.MarkerCrate
 
 private theorem body0_adm : BodyStaticAdmitted Captured.program Captured.body_0 = true := rfl
 private theorem body1_adm : BodyStaticAdmitted Captured.program Captured.body_1 = true := rfl
@@ -84,47 +85,6 @@ private theorem body4_executes {v : Val}
       (mkState 0 0 (initLocalsLoop Captured.body_4 [v] 0 Captured.body_4.locals))
       v :=
   .next (step_copy_isize Captured.body_4 rfl rfl rfl hv) (.ret rfl)
-
-private theorem total_of_executes {defId : DefId} {body : Body}
-    {args : List Val} {ret : Val}
-    (h_body : Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_args : ValidEntryArgs body args)
-    (h_exec : Executes body (mkState 0 0 (initLocalsLoop body args 0 body.locals)) ret) :
-    Spec.ReturnsTotal Captured.program defId args ret := by
-  let ⟨fuel, h_execState⟩ := executes_iff_wpState.mp h_exec
-  have h_execProg :
-      execProg (entryProgForBody Captured.program defId) fuel { args := args }
-        (fun outcome => outcome = .returned ⟨ret, ⟨[]⟩⟩) := by
-    unfold execProg
-    rw [initState_entryProgForBody h_body h_adm h_args]
-    exact (execOutcomeState_entryProg_iff h_body (isSingleFrame0_mkState 0 0 _)).mpr h_execState
-  have h_all := spec_and_behavior_of_wp_eq (wpProg_of_execProg h_execProg)
-  exact ⟨h_all.2.2.2 _ rfl, h_all.2.2.1, h_all.2.1⟩
-
-private theorem total_of_runs {defId : DefId} {body : Body}
-    {fuel : Nat} {args : List Val} {ret : Val}
-    (h_body : Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_args : ValidEntryArgs body args)
-    (h_runs : Runs body fuel args ret) :
-    Spec.ReturnsTotal Captured.program defId args ret :=
-  total_of_executes h_body h_adm h_args (run_executes h_runs)
-
-private theorem unit0_safe_verified {defId : DefId} {body : Body}
-    (h_body : Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
-    (h_adm : BodyStaticAdmitted Captured.program body = true)
-    (h_tys : (body.locals.drop 1).take body.argumentCount = [])
-    (h_runs : Runs body 2 [] .unit) :
-    BodyVerified Captured.program defId body (Spec.specs.safety body.identity) := by
-  refine bodyVerified_of_safe h_body h_adm (fun args valid _ => ?_)
-  have hMatch : checkArgsMatch args [] = true := by
-    unfold ValidEntryArgs at valid
-    rw [h_tys] at valid
-    exact valid
-  have hNil : args = [] := checkArgsMatch_nil_iff.mp hMatch
-  subst hNil
-  exact (run_initial_success h_runs).1
 
 private theorem isize_copy_safe_verified {defId : DefId} {body : Body}
     (h_body : Trusted.MirSemantics.getElem? Captured.program.bodies defId = some body)
