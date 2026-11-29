@@ -86,10 +86,9 @@ theorem loadIndirectV2_congr {m m' : MemoryState} {ty : MirTy}
     dsimp only
     rw [readBytes_congr h]
 
-theorem zeroCapPtrValidInMem_congr {m m' : MemoryState} {isMut : Bool}
+theorem zeroCapPtrValidInMem_congr {m m' : MemoryState}
     {al : Nat} {p : PtrVal} (h : SameAtPtr m m' p) :
-    zeroCapPtrValidInMem m' isMut al p = zeroCapPtrValidInMem m isMut al p :=
-  by
+    zeroCapPtrValidInMem m' al p = zeroCapPtrValidInMem m al p := by
   unfold zeroCapPtrValidInMem
   cases hp : p.allocId with
   | none => rfl
@@ -241,7 +240,7 @@ private theorem refValidInMem_vec_unfold (m : MemoryState) (r : Mutability)
   unfold refValidInMem
   dsimp only
   rw [show layoutOfTyV2 (.vec elem) = some ⟨24, 3⟩ from rfl, hp]
-  rfl
+  cases r <;> rfl
 
 private theorem refValidInMem_vec_decode {m m' : MemoryState} {isMut : Bool}
     {elem : MirTy} (hNH : tyHasHeapHandleV2 elem = false)

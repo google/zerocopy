@@ -835,7 +835,7 @@ theorem refValid_v {m : MemoryState} {cm : CallerMemory}
         change (!true || !Nat.ble (0 + 24) bs.length || !true) = false
         rw [hbs]
         rfl),
-    iteF (Mutability.beq .mut .mut &&
+    iteF (Mutability.beq .mut .mut && Nat.blt 0 24 &&
       !Mutability.beq (stackA cm bs true).mutability .mut) rfl]
   rw [show (bs.drop 0).take 24 = bs from list_take_of_length bs 24 hbs, hDec]
   dsimp only

@@ -412,7 +412,8 @@ noncomputable def execMemReplace (m : MemoryState) (ty : MirTy) (p : PtrVal)
         match findAllocation aid m.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !Mutability.beq a.mutability .mut then
+          if !a.live || (Nat.blt 0 lay.size &&
+              !Mutability.beq a.mutability .mut) then
             .error .undefined
           else
             let place : MemPlace := ⟨aid, p.offsetBytes.toNat⟩

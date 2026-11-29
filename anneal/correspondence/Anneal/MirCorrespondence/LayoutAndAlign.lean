@@ -2174,10 +2174,10 @@ theorem storeIndirectV2_requires_alloc_and_alignment
 
 /-- Any successful `sliceRefRawCheck` enforces the `isize::MAX` byte-size bound,
 non-nullness and alignment on provenance-free pointers (returning `none` only
-when `len * es = 0`), and live, in-bounds, aligned, mutable-when-`isMut`
-allocation invariants on provenance-bearing pointers (without requiring
-whole-span `isSliceAllInit`, so padded or tagged elements can validate active
-fields individually). -/
+when `len * es = 0`), and live, in-bounds, aligned, mutable-when-`isMut` (for
+`0 < len * es`) allocation invariants on provenance-bearing pointers (without
+requiring whole-span `isSliceAllInit`, so padded or tagged elements can validate
+active fields individually). -/
 theorem sliceRefRawCheck_requires_nonnull_bounds_and_alignment
     (m : MirSemantics.MemoryState) (isMut : Bool) (es eal : Nat)
     (p : PtrVal) (len : UInt64) (optAlloc : Option MirSemantics.Allocation)
@@ -2195,7 +2195,7 @@ theorem sliceRefRawCheck_requires_nonnull_bounds_and_alignment
         a.live = true ∧
         isInBounds a p.offsetBytes.toNat (len.toNat * es) = true ∧
         isAligned a p.offsetBytes.toNat eal = true ∧
-        (isMut = true → a.mutability = .mut)) := by
+        (isMut = true → 0 < len.toNat * es → a.mutability = .mut)) := by
   dsimp only [sliceRefRawCheck] at h_s
   cases h_tb : Nat.blt (len.toNat * es) isizeMaxBytes with
   | false => rw [h_tb] at h_s; cases h_s
@@ -2244,7 +2244,8 @@ theorem sliceRefRawCheck_requires_nonnull_bounds_and_alignment
             | true =>
               rw [h_live, h_ib, h_al] at h_s
               cases h_mut_ok :
-                  (isMut && !Mutability.beq a.mutability .mut) with
+                  (isMut && Nat.blt 0 (len.toNat * es) &&
+                    !Mutability.beq a.mutability .mut) with
               | true => rw [h_mut_ok] at h_s; cases h_s
               | false =>
                 rw [h_mut_ok] at h_s
@@ -2254,8 +2255,10 @@ theorem sliceRefRawCheck_requires_nonnull_bounds_and_alignment
                 injection h_eq with h_aid_eq
                 subst h_aid_eq
                 refine ⟨a, h_opt.symm, h_fa, h_live, h_ib, h_al, ?_⟩
-                intro h_ismut
-                rw [h_ismut, Bool.true_and] at h_mut_ok
+                intro h_ismut h_pos_bytes
+                have h_pos_blt : Nat.blt 0 (len.toNat * es) = true :=
+                  Nat.ble_eq_true_of_le h_pos_bytes
+                rw [h_ismut, Bool.true_and, h_pos_blt, Bool.true_and] at h_mut_ok
                 cases h_mb : Mutability.beq a.mutability .mut with
                 | false => rw [h_mb] at h_mut_ok; cases h_mut_ok
                 | true => exact Mutability.eq_of_beq h_mb
@@ -2263,7 +2266,8 @@ theorem sliceRefRawCheck_requires_nonnull_bounds_and_alignment
 /-- Any successful `sliceFromRawPartsCheck` enforces the `isize::MAX` byte-size
 bound, non-nullness and alignment on provenance-free pointers (only when
 `len * es = 0`), and live, in-bounds, aligned, initialized (plus mutable when
-`isMut = true`) allocation invariants on provenance-bearing pointers. -/
+`isMut = true` and `0 < len * es`) allocation invariants on provenance-bearing
+pointers. -/
 theorem sliceFromRawPartsCheck_requires_nonnull_bounds_and_alignment
     (m : MirSemantics.MemoryState) (isMut : Bool) (es eal : Nat)
     (p : PtrVal) (len : UInt64) (v : Val)
@@ -2280,7 +2284,7 @@ theorem sliceFromRawPartsCheck_requires_nonnull_bounds_and_alignment
         a.live = true ∧
         isInBounds a p.offsetBytes.toNat (len.toNat * es) = true ∧
         isAligned a p.offsetBytes.toNat eal = true ∧
-        (isMut = true → a.mutability = .mut) ∧
+        (isMut = true → 0 < len.toNat * es → a.mutability = .mut) ∧
         isSliceAllInit
           ((a.bytes.drop p.offsetBytes.toNat).take
             (len.toNat * es)) = true) := by
@@ -2404,8 +2408,8 @@ theorem refValidInMem_slice_requires_sliceFromRawParts
 types `elem`: any `refValidInMem` success on `.slice elem` enforces
 that `elem` is a sized ref-free or owned data type, element inhabitance
 whenever `0 < len.toNat`,
-and raw non-null, alignment, bounds, and mutability invariants at the element's
-`layoutOfTyV2` layout. -/
+and raw non-null, alignment, bounds, and (when `0 < len * size`) mutability
+invariants at the element's `layoutOfTyV2` layout. -/
 theorem refValidInMem_slice_general_spec
     (m : MirSemantics.MemoryState) (reqMut : MirAst.Mutability) (elem : MirTy)
     (p : PtrVal) (len : UInt64)
@@ -2425,7 +2429,8 @@ theorem refValidInMem_slice_general_spec
           a.live = true ∧
           isInBounds a p.offsetBytes.toNat (len.toNat * lay.size) = true ∧
           isAligned a p.offsetBytes.toNat lay.alignLog2 = true ∧
-          (Mutability.beq reqMut .mut = true → a.mutability = .mut)) := by
+          (Mutability.beq reqMut .mut = true →
+            0 < len.toNat * lay.size → a.mutability = .mut)) := by
   dsimp only [refValidInMem] at h_rv
   cases h_sz : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) with
   | true => rw [h_sz] at h_rv; cases h_rv
@@ -2468,6 +2473,7 @@ theorem refValidInMem_slice_general_spec
                   (len.toNat * lay.size) = true ∧
                 isAligned a p.offsetBytes.toNat lay.alignLog2 = true ∧
                 (Mutability.beq reqMut .mut = true →
+                  0 < len.toNat * lay.size →
                   a.mutability = .mut)) := by
         intro elem' kont h_branch_rv
         cases h_inh_guard :

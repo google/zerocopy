@@ -329,7 +329,8 @@ theorem execMemReplace_preserves_other_allocs {m m' : MemoryState}
         | some a =>
           rw [hFind] at hOk
           dsimp only at hOk
-          cases hMut : (!a.live || !Mutability.beq a.mutability .mut) with
+          cases hMut : (!a.live || (Nat.blt 0 lay.size &&
+              !Mutability.beq a.mutability .mut)) with
           | true => rw [hMut] at hOk; cases hOk
           | false =>
             rw [hMut] at hOk

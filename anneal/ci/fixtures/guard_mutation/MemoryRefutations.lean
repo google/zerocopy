@@ -220,13 +220,24 @@ theorem refute_mem_v2_slice_null :
       .error .undefined :=
   ⟨rfl, rfl⟩
 
-/-- Guard `mem_v2_slice_readonly`: constructing a mutable slice (`&mut [u8]` or
-non-integer `&mut [T]`) over a `.shared` allocation faults with `.undefined`. -/
+/-- Guard `mem_v2_slice_readonly`: constructing a non-empty mutable slice
+(`&mut [u8]` or non-integer `&mut [T]`) over a `.shared` allocation faults with
+`.undefined`. -/
 theorem refute_mem_v2_slice_readonly :
     sliceFromRawPartsCheck (singleAllocMem shared4Alloc) true 1 0 ⟨some 1, 0, .isize⟩ 4 =
       .error .undefined ∧
     sliceRefRawCheck (singleAllocMem shared4Alloc) true 1 0 ⟨some 1, 0, .isize⟩ 1 =
       .error .undefined :=
+  ⟨rfl, rfl⟩
+
+/-- Guard `mem_v2_slice_readonly_zero_len`: constructing a zero-byte mutable
+slice (`len = 0` `&mut [u8]` or ZST element `&mut [()]`) over a `.shared`
+`.rodata` allocation succeeds (`totalBytes == 0`). -/
+theorem refute_mem_v2_slice_readonly_zero_len :
+    sliceFromRawPartsCheck (singleAllocMem shared4Alloc) true 1 0 ⟨some 1, 0, .isize⟩ 0 =
+      .ok (.slicePtr ⟨some 1, 0, .isize⟩ 0) ∧
+    sliceRefRawCheck (singleAllocMem shared4Alloc) true 0 0 ⟨some 1, 0, .isize⟩ 4 =
+      .ok (some shared4Alloc) :=
   ⟨rfl, rfl⟩
 
 /-- Guard `mem_v2_slice_uninit`: constructing a byte slice over uninitialized

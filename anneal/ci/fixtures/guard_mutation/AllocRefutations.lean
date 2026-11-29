@@ -124,7 +124,7 @@ theorem refute_alloc_retire_heap_buffer :
 /-- Guard `bytes_zero_cap_ptr_null`: `zeroCapPtrValidInMem` rejects the null
 pointer for an empty buffer, even with alignment `1`. -/
 theorem refute_bytes_zero_cap_ptr_null :
-    zeroCapPtrValidInMem MemoryState.empty false 0 ⟨none, 0, .isize⟩ =
+    zeroCapPtrValidInMem MemoryState.empty 0 ⟨none, 0, .isize⟩ =
       .error .undefined :=
   rfl
 

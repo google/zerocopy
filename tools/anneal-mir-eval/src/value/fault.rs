@@ -118,9 +118,6 @@ pub enum UbClass {
     /// Conservative model-only: zero-sized reference with provenance into a
     /// dead or OOB allocation (zero-size ranges never dangle in Rust/Miri).
     ZstProvenanceDeadOrOob,
-    /// Conservative model-only: zero-sized `&mut` into a shared allocation
-    /// (skipped by `rustc` CTFE validity checks).
-    ZstMutRefImmutableAlloc,
     /// Conservative model-only: reference pointing to uninitialized or invalid
     /// pointee bytes (debated upstream; not recursively checked by Miri).
     RefPointeeUninitOrInvalid,
@@ -187,7 +184,6 @@ impl UbClass {
             Self::ZeroOffsetDeadOrOobPtr
             | Self::ZstNullRawPtrDeref
             | Self::ZstProvenanceDeadOrOob
-            | Self::ZstMutRefImmutableAlloc
             | Self::RefPointeeUninitOrInvalid
             | Self::MoveDeinitLocalRead
             | Self::CheckPtrAssertOnly
@@ -216,10 +212,6 @@ impl UbClass {
             Self::ZstProvenanceDeadOrOob => Some(
                 "conservative Trusted.MirSemantics check: zero-sized reference with provenance \
                  into a dead or out-of-bounds allocation never dangles in Rust/Miri",
-            ),
-            Self::ZstMutRefImmutableAlloc => Some(
-                "conservative Trusted.MirSemantics check: zero-sized &mut into a shared \
-                 allocation is skipped by rustc's CTFE validity check",
             ),
             Self::RefPointeeUninitOrInvalid => Some(
                 "conservative Trusted.MirSemantics check: recursive reference pointee validity is \

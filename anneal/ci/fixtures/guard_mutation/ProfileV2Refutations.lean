@@ -93,6 +93,13 @@ theorem refute_bytes_v2_ref_valid_readonly_mut :
       (.ptr ⟨some 1, 0, .isize⟩) = .error .undefined :=
   rfl
 
+/-- Guard `bytes_v2_ref_valid_readonly_zst`: a zero-sized thin `&mut ()`
+pointing into a `.shared` `.rodata` allocation succeeds (`lay.size == 0`). -/
+theorem refute_bytes_v2_ref_valid_readonly_zst :
+    refValidInMem (v2MemOf v2SharedInit4Alloc) .mut .unit
+      (.ptr ⟨some 1, 0, .isize⟩) = .ok () :=
+  rfl
+
 /-- Guard `bytes_v2_ref_valid_uninit_pointee`: a thin `&u8` pointing to an
 uninitialized byte faults with `.undefined`. -/
 theorem refute_bytes_v2_ref_valid_uninit_pointee :

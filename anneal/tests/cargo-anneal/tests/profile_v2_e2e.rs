@@ -94,6 +94,9 @@ const EQ_ORDERING_PROOF: &str = include_str!("fixtures/profile_v2_eq_ordering/Pr
 const DROP_GLUE_LIB: &str = include_str!("fixtures/profile_v2_drop_glue/lib.rs");
 const DROP_GLUE_SPEC: &str = include_str!("fixtures/profile_v2_drop_glue/Spec.lean");
 const DROP_GLUE_PROOF: &str = include_str!("fixtures/profile_v2_drop_glue/Proof.lean");
+const RODATA_ZST_LIB: &str = include_str!("fixtures/profile_v2_rodata_zst/lib.rs");
+const RODATA_ZST_SPEC: &str = include_str!("fixtures/profile_v2_rodata_zst/Spec.lean");
+const RODATA_ZST_PROOF: &str = include_str!("fixtures/profile_v2_rodata_zst/Proof.lean");
 
 const ZEROCOPY_SOURCE_FILES: &[&str] = &[
     "byte_slice.rs",
@@ -193,6 +196,7 @@ impl VerifyOutcome {
             "no aliasing model",
             "raw-pointer arguments are assumed to carry provenance",
             "including those of unsafe functions",
+            "if it is a non-zero-sized mutable reference with provenance",
             "decode to a valid value of the pointee type",
         ] {
             assert!(semantics.contains(needle), "{}: {needle:?} not in {semantics:?}", self.name);
@@ -4774,4 +4778,60 @@ fn verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field() {
     assert_ne!(bad_offset, MEMORY_ID_SPEC);
     fs::write(lean_dir.join("Spec.lean"), bad_offset).unwrap();
     run_request(dir.path(), "memory-id-parent-offset", &request).expect_proof_failed();
+}
+
+/// Verifies `take_empty_mut_v2(&mut [u8]) -> usize` and
+/// `mut_ref_unit(&mut ()) -> u64` under `CrateTheoremV2` (`["propext"]`, zero
+/// taint), proving concrete non-vacuous execution on `.shared` (`.rodata`)
+/// `&mut ()` and promoted `&mut []` caller allocations while
+/// confirming that non-zero-sized `&mut [u8]` (`len = 1`) and `&mut u8` backed
+/// by immutable allocations fail closed.
+#[test]
+fn verifies_zero_sized_mut_refs_to_rodata_and_rejects_nonzero_readonly_mut_refs() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), RODATA_ZST_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), RODATA_ZST_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), RODATA_ZST_PROOF).unwrap();
+
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": rust_dir.to_str().unwrap(),
+            "crate_root": "lib.rs",
+            "crate_name": "rodata_zst_demo",
+            "edition": "2021",
+            "target": "x86_64-unknown-linux-gnu",
+            "cfg": [],
+            "source_files": ["lib.rs"]
+        },
+        "scope": {"kind": "crate"},
+        "proof": {
+            "source_root": lean_dir.to_str().unwrap(),
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+            ]
+        }
+    });
+
+    let ok = run_request(dir.path(), "rodata-zst-ok", &request);
+    ok.expect_ok("crate_verified");
+    ok.expect_profile_v2_assumptions();
+
+    // Negative: claiming that a non-empty `&mut [u8]` (`len = 1`) backed by an
+    // immutable `.rodata` allocation is valid must fail proof audit.
+    let bad_spec = RODATA_ZST_SPEC.replace(
+        "(.slicePtr ⟨some 1, 0, .isize⟩ 1) = .error .undefined",
+        "(.slicePtr ⟨some 1, 0, .isize⟩ 1) = .ok ()",
+    );
+    assert_ne!(bad_spec, RODATA_ZST_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "rodata-nonzero-mut-slice-rejected", &request).expect_proof_failed();
 }

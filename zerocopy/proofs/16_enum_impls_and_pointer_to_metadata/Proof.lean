@@ -256,6 +256,7 @@ private theorem enum_ref_load {m : MemoryState} {ety : EnumTy} {v : Val}
           | false =>
             rw [hG, ite_bool_false rfl,
               show (Mutability.beq Mutability.shared Mutability.mut &&
+                Nat.blt 0 1 &&
                 !Mutability.beq a.mutability Mutability.mut) = false from rfl,
               ite_bool_false rfl] at hRef
             cases hD : decodeValV2 profileV2TargetEndian (.enum ety)

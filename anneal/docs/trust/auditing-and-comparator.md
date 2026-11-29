@@ -290,14 +290,14 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
    across all eleven guard-bearing `Trusted/MirSemantics/` modules
    (`CoreContracts.lean`, `AllocContracts.lean`, `Ops.lean`, `Enum.lean`,
    `Layout.lean`, `Memory.lean`, `Bytes.lean`, `State.lean`, `Step.lean`,
-   `Boundary.lean`, and `Contract.lean`, `500` guards; the twelfth file,
+   `Boundary.lean`, and `Contract.lean`, `503` guards; the twelfth file,
    `CanaryFixtures.lean`, is explicitly excluded as fixture/helper data
    verified directly by Pass 1 `Trusted.MirSemantics` canaries and Pass 2
    `Trusted.Correspondence`) alongside auditor header-import (`audit_headers`,
    `12` guards across `TrustedBoundary.lean` and `SpecPreflight.lean`) and
    boundary (`audit_boundary`, `67` `"spec-preflight"`, `"target-audit"`, and
-   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`579` Lean guards
-   in total), plus `extract_guards` (`63` `rustc-capture` guards; `642` total
+   Pass-1 `"audit"` guards) checks in `TrustedBoundary.lean` (`582` Lean guards
+   in total), plus `extract_guards` (`63` `rustc-capture` guards; `645` total
    cataloged guards). Each catalog entry pins a unique source anchor and its
    exact guard-weakening mutation.
 2. **Isolated single-guard mutation:** Copies the relevant files into an
@@ -320,13 +320,13 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
 
 - **What it guarantees:** Every executed guard in the catalog is live and
   actively exercised by a negative refutation, negative auditor or capture
-  witness, negative unit test, or labeled diagnostic-precedence pin (`500` Lean
-  guards enforced in GitHub Actions PR CI today; `59` `extract_guards` verified
+  witness, negative unit test, or labeled diagnostic-precedence pin (`582` Lean
+  guards enforced in GitHub Actions PR CI today; `63` `extract_guards` verified
   under pinned `rustc-dev` and pending `workspace-tests` workflow wiring).
 - **What it does not guarantee:** It cannot detect bugs in unmodeled Rust
   semantics, missing guards that were never written, newly added guards not yet
   registered in the catalog, Rust-side `anneal-rustc-capture` checks outside the
-  `59` cataloged `extract_guards`, or regressions in `extract_guards` on
+  `63` cataloged `extract_guards`, or regressions in `extract_guards` on
   `--lean-only` CI jobs until `workspace-tests` workflow execution lands.
 
 ## 3. Non-adversarial `audit-spec` sanity checks

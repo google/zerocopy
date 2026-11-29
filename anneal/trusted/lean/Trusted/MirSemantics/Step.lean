@@ -3320,7 +3320,7 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
 /-- Store `val` of type `dstTy` at the destination `dest` resolved by
 `resolvePlaceDestV2`, against the current `locals` and `mem`. Supports
 unprojected locals, dereference stores `(*ptr) = val`, and projected
-field/`ConstantIndex` places (requiring mutable provenance-backed live aligned
+field/`ConstantIndex` places (requiring provenance-backed live aligned
 in-bounds storage).
 
 A deref store uses the same access rules as `readPlaceV2`, implemented by
@@ -3416,7 +3416,7 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
         match findAllocation aid mem.allocations with
         | none => .error .undefined
         | some a =>
-          if !a.live || !Mutability.beq a.mutability .mut ||
+          if !a.live ||
               !isInBounds a pv.offsetBytes.toNat ptLay.size ||
               !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
             .error .undefined
@@ -3428,7 +3428,7 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
       match findAllocation aid mem.allocations with
       | none => .error .undefined
       | some a =>
-        if !a.live || !Mutability.beq a.mutability .mut then
+        if !a.live then
           .error .undefined
         else
           match storeIndirectV2 mem leafTy ⟨aid, off⟩ val with

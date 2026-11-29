@@ -1302,7 +1302,7 @@ private theorem owned_hash_slice_ok {m : MemoryState} {bp : PtrVal}
               try rw [hFind]
               try dsimp only
               rw [ib_false _ hChk]
-              rw [ib_false (Mutability.beq .shared .mut &&
+              rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 0 &&
                 !Mutability.beq a.mutability .mut) rfl]
               exact ⟨rfl, fun b hb => by cases hb; exact ⟨a, hFind⟩⟩
       | false =>
@@ -1330,6 +1330,7 @@ private theorem owned_hash_slice_ok {m : MemoryState} {bp : PtrVal}
               try dsimp only
               rw [ib_false _ hChk]
               rw [ib_false (Mutability.beq .shared .mut &&
+                Nat.blt 0 (len.toNat * 32) &&
                 !Mutability.beq a.mutability .mut) rfl]
               try dsimp only
               rw [ib_false (false || Nat.beq 32 0) rfl, validate_eq, hBuf]
@@ -1376,7 +1377,7 @@ private theorem refValid_struct_inv {m : MemoryState} {l : StructLayout}
       | true => rw [hChk] at hRef; cases hRef
       | false =>
         rw [hChk, ib_false false rfl] at hRef
-        rw [ib_false (Mutability.beq .shared .mut &&
+        rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
           !Mutability.beq a.mutability .mut) rfl] at hRef
         try dsimp only at hRef
         cases hDec : decodeValV2 profileV2TargetEndian (.struct_ l fs)
@@ -1766,7 +1767,7 @@ private theorem verifier_facts {cm : CallerMemory} {pv : PtrVal}
     rw [hFind]
     try dsimp only
     rw [ib_false _ hChk]
-    rw [ib_false (Mutability.beq .shared .mut &&
+    rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 16 &&
       !Mutability.beq a.mutability .mut) rfl]
     try dsimp only
     have hWin : (a.bytes.drop pv.offsetBytes.toNat).take 16 =

@@ -24,6 +24,7 @@ import Anneal.MirCorrespondence.ProfileV2Correspondence
 import Anneal.MirCorrespondence.ProfileV2Witnesses
 import Anneal.MirCorrespondence.ScalarEquiv
 import Anneal.MirCorrespondence.SimHelpers
+import Miri.Memory.Validity
 
 namespace Anneal.MirCorrespondence
 
@@ -2618,5 +2619,170 @@ theorem profileV2_zeroLenSlice_uninitAlloc_accepted_spec :
     show Nat.beq 0 0 = true from rfl,
     show Nat.beq 1 0 = false from rfl, ite_true]
   exact ⟨_, rfl⟩
+
+/-- Regression witness exercising zero-byte `&mut` spans over a 1-byte `.shared`
+allocation in `Trusted.MirSemantics` and `ProfileV2RefMachine`, and contrasting
+that pointee-span rule with `vendor/lean-miri`'s CTFE-only allocation-size check
+(`Miri.Memory.Validity.ctfeRecursionDecision`):
+1. `take_empty_mut(s: &mut [u8]) -> usize { s.len() }` on a 1-byte caller
+   `.shared` allocation (`len = 0`, pointee span 0) satisfies
+   `ValidEntryArgsV2`, `WellFormedV2`, and `BehaviorV2 ... (.returned 0)`, while
+   `len = 1` on the same `.shared` allocation faults at step 0
+   (`ReachesResultV2 ... .undefined`);
+2. `mut_ref_unit(x: &mut ()) -> usize { *x = (); 0 }` on the same 1-byte caller
+   `.shared` allocation (`size = 0`) satisfies `ValidEntryArgsV2`,
+   `WellFormedV2`, and `BehaviorV2 ... (.returned 0)`;
+3. By contrast, `Miri.Memory.Validity.ctfeRecursionDecision`
+   (`vendor/lean-miri`) checks the backing allocation's size rather than the
+   pointee span, so it accepts `.global Size.ZERO .Not` on `.reference true` and
+   rejects `.global (Size.ofBytes 1) .Not` with `.mutablePointerToReadOnly`. -/
+theorem profileV2_rodata_zeroSized_mutRef_and_slice_correspondence_spec :
+    let mutSliceU8 := MirTy.ref .mut (.slice (.int .i8 false))
+    let mutUnit := MirTy.ref .mut .unit
+    let usizeTy := MirTy.int .isize false
+    let usizeZero : Val := .scalar ⟨.isize, false, BitVec.ofNat 128 0⟩
+    let bodyEmptyMutSlice : Body := {
+      identity := "v2_rodata_empty_mut_slice"
+      argumentCount := 1
+      locals := [usizeTy, mutSliceU8]
+      basicBlocks := [{
+        statements := [.assign ⟨0, []⟩ (.unaryOp .ptrMetadata (.copy ⟨1, []⟩))]
+        terminator := .return_
+      }]
+    }
+    let bodyMutUnit : Body := {
+      identity := "v2_rodata_mut_unit"
+      argumentCount := 1
+      locals := [usizeTy, mutUnit]
+      basicBlocks := [{
+        statements := [
+          .assign ⟨1, [.deref]⟩ (.use (.constant ⟨.unit, .zeroSized⟩)),
+          .assign ⟨0, []⟩ (.use (.constant ⟨usizeTy, .scalar 0⟩))
+        ]
+        terminator := .return_
+      }]
+    }
+    let progEmptyMutSlice : Program := mkV2Prog bodyEmptyMutSlice
+    let progMutUnit : Program := mkV2Prog bodyMutUnit
+    let cmRo : CallerMemory := ⟨[{
+      allocId := 2, alignLog2 := 0, mutability := .shared,
+      bytes := [.init 42 none], live := true
+    }]⟩
+    let qEmptySlice : Query := {
+      args := [.slicePtr ⟨some 2, 0, .isize⟩ 0]
+      callerMem := cmRo
+    }
+    let qNonEmptySlice : Query := {
+      args := [.slicePtr ⟨some 2, 0, .isize⟩ 1]
+      callerMem := cmRo
+    }
+    let qMutUnit : Query := {
+      args := [.ptr ⟨some 2, 0, .isize⟩]
+      callerMem := cmRo
+    }
+    ValidEntryArgsV2 bodyEmptyMutSlice qEmptySlice ∧
+    ¬ ValidEntryArgsV2 bodyEmptyMutSlice qNonEmptySlice ∧
+    ValidEntryArgsV2 bodyMutUnit qMutUnit ∧
+    WellFormedV2 progEmptyMutSlice qEmptySlice ∧
+    BehaviorV2 progEmptyMutSlice qEmptySlice (.returned ⟨usizeZero, cmRo⟩) ∧
+    ReachesResultV2 progEmptyMutSlice qNonEmptySlice (.fault .undefined) ∧
+    WellFormedV2 progMutUnit qMutUnit ∧
+    BehaviorV2 progMutUnit qMutUnit (.returned ⟨usizeZero, cmRo⟩) ∧
+    (∃ memRo : RefMiriMem,
+      refValidateRefInMiriV2 memRo .mut (.slice (.int .i8 false))
+        (.slicePtr ⟨some 2, 0, .isize⟩ 0) = .ok () ∧
+      refValidateRefInMiriV2 memRo .mut .unit
+        (.ptr ⟨some 2, 0, .isize⟩) = .ok () ∧
+      refValidateRefInMiriV2 memRo .mut (.slice (.int .i8 false))
+        (.slicePtr ⟨some 2, 0, .isize⟩ 1) = .error .undefined) ∧
+    Miri.Memory.Validity.ctfeRecursionDecision .promoted (.reference true)
+      (.global Miri.ABI.Size.ZERO .Not (.static false false)) = .ok true ∧
+    Miri.Memory.Validity.ctfeRecursionDecision .promoted (.reference true)
+      (.global (Miri.ABI.Size.ofBytes 1) .Not (.static false false)) =
+      .error (.mutablePointerToReadOnly (.reference true)) := by
+  intro mutSliceU8 mutUnit usizeTy usizeZero bodyEmptyMutSlice bodyMutUnit
+    progEmptyMutSlice progMutUnit cmRo qEmptySlice qNonEmptySlice qMutUnit
+  have h_entry_slice : ValidEntryArgsV2 bodyEmptyMutSlice qEmptySlice :=
+    ⟨rfl, rfl, rfl, rfl⟩
+  have h_entry_nonempty : ¬ ValidEntryArgsV2 bodyEmptyMutSlice qNonEmptySlice :=
+    fun h => Bool.noConfusion h.2.2.1
+  have h_entry_unit : ValidEntryArgsV2 bodyMutUnit qMutUnit :=
+    ⟨rfl, rfl, rfl, rfl⟩
+  have h_slice_ok := Anneal.MirWp.spec_and_behaviorV2_of_exec_eq
+    (p := progEmptyMutSlice) (q := qEmptySlice) (fuel := 3)
+    (out := .returned ⟨usizeZero, cmRo⟩) rfl
+  have h_slice_err := (fault_and_exclusive_of_execFaultV2
+    (p := progEmptyMutSlice) (q := qNonEmptySlice) (fuel := 1)
+    (expected := .undefined) rfl).1
+  have h_unit_ok := Anneal.MirWp.spec_and_behaviorV2_of_exec_eq
+    (p := progMutUnit) (q := qMutUnit) (fuel := 4)
+    (out := .returned ⟨usizeZero, cmRo⟩) rfl
+  have h_ref_miri :
+      ∃ memRo : RefMiriMem,
+        refValidateRefInMiriV2 memRo .mut (.slice (.int .i8 false))
+          (.slicePtr ⟨some 2, 0, .isize⟩ 0) = .ok () ∧
+        refValidateRefInMiriV2 memRo .mut .unit
+          (.ptr ⟨some 2, 0, .isize⟩) = .ok () ∧
+        refValidateRefInMiriV2 memRo .mut (.slice (.int .i8 false))
+          (.slicePtr ⟨some 2, 0, .isize⟩ 1) = .error .undefined := by
+    let ⟨blank, _, h_bsz, _, _, h_bal, _, _, _, _, _⟩ :=
+      refTryNew_spec_v2 (Miri.ABI.Size.ofBytes 1) ⟨0⟩ 1 rfl rfl
+    let tree2 := Miri.TreeBorrows.BorrowTree.new
+      Miri.Memory.BorTag.one (Miri.ABI.Size.ofBytes 1)
+    let alloc2 : RefMiriAlloc := (blank.withMutability .Not).withExtra tree2
+    let allocId2 : Miri.Memory.AllocId := ⟨UInt64.ofNat 2, by decide⟩
+    let emptyMem : RefMiriMem := Miri.Memory.MemoryState.empty
+    let memRo : RefMiriMem := {
+      emptyMem with
+      live := emptyMem.live.push (allocId2, ⟨.machine (), alloc2⟩)
+    }
+    have h_asz : alloc2.byteSize.bytes.toNat = 1 := by
+      dsimp only [alloc2, Miri.Memory.Allocation.withExtra,
+        Miri.Memory.Allocation.withMutability]
+      exact congrArg (fun s : Miri.ABI.Size => s.bytes.toNat) h_bsz
+    have h_aal : alloc2.align.pow2 = 0 := by
+      dsimp only [alloc2, Miri.Memory.Allocation.withExtra,
+        Miri.Memory.Allocation.withMutability]
+      exact congrArg Miri.ABI.Align.pow2 h_bal
+    have h_amut : alloc2.mutability = .Not := rfl
+    have h_find :
+        memRo.live.find? (fun entry => entry.1 == allocId2) =
+          some (allocId2, ⟨.machine (), alloc2⟩) := rfl
+    refine ⟨memRo, ?_, ?_, ?_⟩
+    · dsimp only [refValidateRefInMiriV2]
+      rw [show (!Nat.blt (UInt64.toNat 0 *
+            (refScalarLayoutDataV2 IntWidth.i8 false).size.bytes.toNat)
+            (Nat.pow 2 63)) = false from rfl]
+      simp only [Bool.false_eq_true, ite_false]
+      rw [show refExactAllocIdV2 2 = some allocId2 from rfl]
+      dsimp only
+      rw [h_find]
+      dsimp only
+      rw [h_asz, h_aal]
+      rfl
+    · dsimp only [refValidateRefInMiriV2]
+      rw [show (!refIsSupportedPointeeTyV2 .unit ||
+            !refTyLayoutFitsU64V2 .unit) = false from rfl]
+      simp only [Bool.false_eq_true, ite_false]
+      rw [show refExactAllocIdV2 2 = some allocId2 from rfl]
+      dsimp only
+      rw [h_find]
+      dsimp only
+      rw [h_asz, h_aal]
+      rfl
+    · dsimp only [refValidateRefInMiriV2]
+      rw [show (!Nat.blt (UInt64.toNat 1 *
+            (refScalarLayoutDataV2 IntWidth.i8 false).size.bytes.toNat)
+            (Nat.pow 2 63)) = false from rfl]
+      simp only [Bool.false_eq_true, ite_false]
+      rw [show refExactAllocIdV2 2 = some allocId2 from rfl]
+      dsimp only
+      rw [h_find]
+      dsimp only
+      rw [h_asz, h_aal, h_amut]
+      rfl
+  exact ⟨h_entry_slice, h_entry_nonempty, h_entry_unit,
+    h_slice_ok.1, h_slice_ok.2.1, h_slice_err, h_unit_ok.1, h_unit_ok.2.1,
+    h_ref_miri, rfl, rfl⟩
 
 end Anneal.MirCorrespondence

@@ -87,7 +87,7 @@ theorem alloc_sanity_vec_box_valid :
   ⟨rfl, rfl, rfl, rfl⟩
 
 theorem alloc_sanity_heap_buf_valid :
-    zeroCapPtrValidInMem MemoryState.empty false 0 ⟨none, 1, .isize⟩ =
+    zeroCapPtrValidInMem MemoryState.empty 0 ⟨none, 1, .isize⟩ =
       .ok () ∧
     heapBufValidInMem (acMem [acBuf [acB 7, .uninit, .uninit, .uninit]])
         true acU8Ty acBufPtr 4 1 = .ok () ∧
@@ -96,6 +96,30 @@ theorem alloc_sanity_heap_buf_valid :
     boxPointeeValidInMem (acMem [acBuf [acB 7]]) false (.slice acU8Ty)
         acBufPtr (some 1) = .ok () :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Positive witness for the zero-byte-span mutability relaxation in
+`zeroCapPtrValidInMem` / `heapBufValidInMem`: under `isMut = true`, a
+provenance-bearing pointer into a live `.shared` allocation (empty or
+non-empty) is accepted when `cap = 0` (`u8`, `cap = 0, len = 0`) or when the
+element type is a ZST (`()`, both `cap = 0` and `cap > 0`), including through
+`ownedHeapBufValidInMem`, `vecValidInMem`, and `boxValidInMem`. -/
+theorem alloc_sanity_zero_cap_shared_mut_valid :
+    let sharedBuf : Allocation := { acBuf [acB 7] with mutability := .shared }
+    let shared0Buf : Allocation := { acBuf [] with mutability := .shared }
+    let sharedMem : MemoryState := acMem [sharedBuf]
+    let shared0Mem : MemoryState := acMem [shared0Buf]
+    zeroCapPtrValidInMem sharedMem 0 acBufPtr = .ok () ∧
+    zeroCapPtrValidInMem shared0Mem 0 acBufPtr = .ok () ∧
+    heapBufValidInMem sharedMem true acU8Ty acBufPtr 0 0 = .ok () ∧
+    heapBufValidInMem shared0Mem true acU8Ty acBufPtr 0 0 = .ok () ∧
+    heapBufValidInMem sharedMem true .unit acBufPtr 0 2 = .ok () ∧
+    heapBufValidInMem sharedMem true .unit acBufPtr 4 2 = .ok () ∧
+    ownedHeapBufValidInMem sharedMem true acU8Ty acBufPtr 0 0 = .ok () ∧
+    vecValidInMem sharedMem true ⟨acU8Ty, acBufPtr, 0, 0⟩ = .ok () ∧
+    vecValidInMem sharedMem true ⟨.unit, acBufPtr, 0, 2⟩ = .ok () ∧
+    boxValidInMem sharedMem true ⟨.slice acU8Ty, acBufPtr, some 0⟩ = .ok () ∧
+    boxValidInMem sharedMem true ⟨.unit, acBufPtr, none⟩ = .ok () :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem alloc_sanity_capacity :
     vecGrowCap 1 0 1 = some 8 ∧
