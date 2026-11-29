@@ -67,10 +67,12 @@ Pick the smallest decomposition matching the code pattern:
 
 ## Step 3: Certificate-first and 6 algebraic representation shifts
 
-Reach first for bundled `Anneal.*` certificate and lemma libraries listed in
-`theory/bundle-manifest.json`, then apply structural representation shifts:
+Reach first for the bundled `Anneal.*` certificate and lemma libraries shipped
+with `cargo anneal` (`share/anneal/theory/bundle-manifest.json` in an installed
+bundle, or `anneal/theory/bundle-manifest.json` in a `google/zerocopy` source
+checkout), then apply structural representation shifts:
 
-**Bundled cert & lemma modules (`theory/bundle-manifest.json`):**
+**Bundled cert & lemma modules (shipped with `cargo anneal`):**
 <!-- pass1-bundled-modules:begin -->
 - Zero-manual-WP MIR abstract-interpretation PCC (`AutoProve`, unsigned &
   signed `i8`..`i128`/`isize`, `bool`, `unit`, Bourdoncle cutpoints):
@@ -99,11 +101,11 @@ Reach first for bundled `Anneal.*` certificate and lemma libraries listed in
 <!-- pass1-bundled-modules:end -->
 
 Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, and
-`Anneal.PureLift.BvLin` are bundled above, while repo-local
+`Anneal.PureLift.BvLin` are bundled with `cargo anneal` above, while unbundled
+modules in a `google/zerocopy` source checkout (such as
 `anneal/theory/Anneal/PureLift.lean`, `Simd.lean`, `Core.lean`, and the rest of
-`MirTotal` and `PureLift` remain in-tree only; `theory/bundle-manifest.json`
-governs which `Anneal.*` modules `cargo anneal verify` bundles into standalone
-target proofs.
+`MirTotal` and `PureLift`) are available only inside the repository tree
+(`bundle-manifest.json` lists the bundled subset).
 
 **When and how to use `Anneal.LinearArith` (and `ci/farkas_cert_gen.py`):**
 Reach for `Anneal.LinearArith` (bundled in both `cargo-anneal` and
@@ -190,11 +192,14 @@ balanced certificate bounded within Lean's default `maxRecDepth=512` and
     the kernel never subtracts a symbolic value from a literal `2^128`.
 
 **6 algebraic representation shifts (when elaboration or `whnf` explodes):**
-1. **Import `prelude` + targeted `Init.*` (`~152 MiB` vs `~473 MiB`):** Pinned
-   `cargo anneal verify` and `anneal/theory/` reject monolithic `import Init`
-   fail-closed; import `prelude` plus only the specific pinned `Init.Data.*`
-   modules (`foundation-lock.json` in `anneal/theory/`, plus
-   `library-lock.json` in pinned `cargo anneal verify`).
+1. **Import `prelude` + targeted `Init.*` (`~152 MiB` vs `~473 MiB`):** Both
+   pinned `cargo anneal verify` and repository `anneal/theory/` checks reject
+   monolithic `import Init` fail-closed; import `prelude` plus only targeted
+   `Init.*` modules (`anneal/theory/` admits only the `51` modules in
+   `anneal/trusted/lean/foundation-lock.json`, whereas pinned
+   `cargo anneal verify` on target crates also admits sysroot modules covered
+   by its embedded `anneal/trusted/audit/library-lock.json`, such as
+   `Init.Data.BitVec.Basic`).
 2. **Defunctionalize closures and higher-order combinators:** Replace captured
    `fun` closures inside proof-carrying states with small inductive tags + an
    explicit `eval` function so kernel unification never reduces huge lambda
@@ -212,16 +217,17 @@ balanced certificate bounded within Lean's default `maxRecDepth=512` and
    `Anneal.LoopInv`, and `Anneal.BitVec` (and `PureLift` in `theory/`) before
    reasoned arithmetic/bitvector certs.
 
-## Step 4: Pass-1 `TrustedBoundary` rules (for `anneal/theory/` work)
+## Step 4: Pass-1 `TrustedBoundary` rules (repository checkout only)
 
-Target `proof` modules (`TargetRole::Proof`) import bundled `Anneal.*` modules
-to prove `Expected.claim`. When authoring Pass-1 libraries under
+Target `proof` modules (`TargetRole::Proof`) in standalone crates import bundled
+`Anneal.*` modules to prove `Expected.claim` and skip this step. Inside a
+`google/zerocopy` source checkout, when authoring Pass-1 libraries under
 `anneal/theory/` or `anneal/correspondence/` (`SourceRole.theory`),
 `TrustedBoundary.lean` enforces:
 - Imports: `prelude` + foundation-pinned `Init.*`
-  (`trusted/lean/foundation-lock.json`) + `Trusted.*` + `theory/` modules in
-  `anneal/theory/` (`anneal/correspondence/` also admits sysroot foundation
-  `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling
+  (`anneal/trusted/lean/foundation-lock.json`) + `Trusted.*` + `theory/`
+  modules in `anneal/theory/` (`anneal/correspondence/` also admits sysroot
+  foundation `Init.*`/`Std.*`/`Lean.*`, vendored `lean-miri`, and sibling
   `correspondence/` modules); axioms strictly in
   `[propext, Quot.sound, Classical.choice]`; zero `._unsafe_rec`.
 - Forbidden tactics/items: `omega`, `bv_decide`, `by_cases`, `native_decide`,

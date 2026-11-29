@@ -107,8 +107,10 @@ Other entrypoints:
 ## Create a request and starter proof
 
 Run `cargo anneal init` inside a Cargo package to scaffold `proof/Spec.lean`
-and `proof/Proof.lean` (or `cargo anneal init --standalone` for a runnable
-4-file example, or `cargo anneal skill --example` to print it). Pass
+and `proof/Proof.lean` (note: package-mode `init` intentionally emits `exact ?_`
+placeholders in `Proof.lean` that you must prove before `verify` exits `0`; use
+`cargo anneal init --standalone` for a complete, immediately passing 4-file
+`zero()` example, or `cargo anneal skill --example` to print it). Pass
 `--profile v2` (default `v1`; not with `--standalone`) for a `SpecsV2`
 starter when capture emits MIR Profile v2. Save standalone
 files in a temporary directory to test your environment; it proves termination
@@ -149,9 +151,11 @@ and a zero return for a safe no-argument function in the captured MIR model.
    `public import Expected`, non-public `import Anneal.*`, and
    `public theorem Proof.verify : Expected.claim`. Proof modules (never
    `specification` modules) may import bundled 3-axiom `Anneal.*` libraries
-   listed in `theory/bundle-manifest.json` (`Anneal.MirWp`, `Anneal.LoopInv`,
-   `Anneal.BitVec`, `Anneal.LinearArith`, `Anneal.BitTrieLrat`), compiled and
-   audited on demand when imported.
+   shipped with `cargo anneal` (`Anneal.MirWp`, `Anneal.LoopInv`,
+   `Anneal.BitVec`, `Anneal.LinearArith`, `Anneal.BitTrieLrat`; category guide
+   in `cargo anneal skill proof-scaling`, authoritative list in
+   `bundle-manifest.json` under the installed `share/anneal/theory/` dir or
+   `anneal/theory/` checkout), compiled and audited on demand when imported.
 4. Keep Lean imports tight: import `prelude` plus only targeted `Init.*`
    modules (`~4` imports, `~152 MiB` peak RSS). Monolithic `import Init`
    (`~473 MiB`) fails closed in pinned `verify` unless `--allow-unpinned-lean`
