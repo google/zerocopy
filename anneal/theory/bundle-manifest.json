@@ -58,6 +58,10 @@
       "sha256": "fea13f20ec00dceece4ed7a09183411442ab7e23e934093b75aa083e21e5f744"
     },
     {
+      "path": "theory/Anneal/CppEquiv.lean",
+      "sha256": "12e84a6dfa0aa34c72d1130f2091a128941b4c1a407e00a4f098115a2e212b5b"
+    },
+    {
       "path": "theory/Anneal/Firewall.lean",
       "sha256": "57e7f5b9ff25fe9a28045643da947c761e8ba55a32d67004f4e62a831dc4bd58"
     },
@@ -156,6 +160,10 @@
     {
       "path": "theory/Anneal/PureLift/BvLin.lean",
       "sha256": "9fa01666dcb728c92f4c89ffaac7f723c9b24ab7129508c88682d90346461da7"
+    },
+    {
+      "path": "theory/Anneal/PureLift/CppBridge.lean",
+      "sha256": "36ab46964996bf17577414a9e1d6595b11ff7359969b9f01a51d25cb5e1aa14f"
     },
     {
       "path": "theory/Anneal/RepAlgebra/Core.lean",

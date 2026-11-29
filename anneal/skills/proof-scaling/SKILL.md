@@ -89,10 +89,11 @@ checkout), then apply structural representation shifts:
 - MIR WP, step cores, symbolic execution, and envelope soundness:
   `Anneal.MirWp`, `Anneal.MirWp.Core`, `Anneal.MirWp.Execution`,
   `Anneal.MirWp.Reflection`, `Anneal.MirWp.Scalars`, `Anneal.MirWp.V2Memory`,
-  `Anneal.Wp`, `Anneal.Scalar`, `Anneal.MirTotal.Ops`,
-  `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`, `Anneal.MirSymExec.Bits`,
-  `Anneal.MirSymExecCall`, `Anneal.Framework`, `Anneal.Framework.Link`,
-  `Anneal.Framework.StepWp`
+  `Anneal.MirWp.V2StepShield`, `Anneal.Wp`, `Anneal.Scalar`,
+  `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, `Anneal.MirSymExec`,
+  `Anneal.MirSymExec.Bits`, `Anneal.MirSymExecCall`, `Anneal.Framework`,
+  `Anneal.Framework.Link`, `Anneal.Framework.StepWp`, `Anneal.CppEquiv`,
+  `Anneal.PureLift.CppBridge`
 - Loop invariants, byte/chunk layouts, forcing, `whnf`/rewrite firewalls, path
   trees, and SCC sharding: `Anneal.LoopInv`, `Anneal.LeBytes`,
   `Anneal.ListChunks`, `Anneal.SpineForce`, `Anneal.Firewall`, `Anneal.PTree`,
@@ -100,12 +101,12 @@ checkout), then apply structural representation shifts:
   `Anneal.SccSharding.InterprocCallModel`
 <!-- pass1-bundled-modules:end -->
 
-Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`, and
-`Anneal.PureLift.BvLin` are bundled with `cargo anneal` above, while unbundled
-modules in a `google/zerocopy` source checkout (such as
-`anneal/theory/Anneal/PureLift.lean`, `Simd.lean`, `Core.lean`, and the rest of
-`MirTotal` and `PureLift`) are available only inside the repository tree
-(`bundle-manifest.json` lists the bundled subset).
+Note: `Anneal.MirTotal.Ops`, `Anneal.MirTotal.StepCore`,
+`Anneal.PureLift.BvLin`, and `Anneal.PureLift.CppBridge` are bundled with
+`cargo anneal` above, while unbundled modules in a `google/zerocopy` source
+checkout (such as `anneal/theory/Anneal/PureLift.lean`, `Simd.lean`,
+`Core.lean`, and the rest of `MirTotal` and `PureLift`) are available only
+inside the repository tree (`bundle-manifest.json` lists the bundled subset).
 
 **When and how to use `Anneal.LinearArith` (and `ci/farkas_cert_gen.py`):**
 Reach for `Anneal.LinearArith` (bundled in both `cargo-anneal` and
