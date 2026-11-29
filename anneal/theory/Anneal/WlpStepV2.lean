@@ -177,9 +177,63 @@ theorem WlpV2.assign_local {p : Program} {body : Body} {bb : BasicBlock}
 
 /-! ## Terminators -/
 
+/-- A core panic trap aborts or faults. -/
+theorem evalCorePanicAbort_cases (ps : PanicStrategy) (u : UnwindAction)
+    (c : CallerMemory) (h : Bool) :
+    evalCorePanicAbort ps u c h = .done (.aborted c) ∨
+      ∃ k, evalCorePanicAbort ps u c h = .fault k := by
+  unfold evalCorePanicAbort
+  cases h <;> first
+    | exact Or.inr ⟨_, rfl⟩
+    | (cases ps <;> cases u <;> first
+        | exact Or.inl rfl
+        | exact Or.inr ⟨_, rfl⟩)
+
+private theorem wlp_coreCall_nonSplit {p : Program} {body : Body}
+    {frame : FrameState} {callers : List FrameState} {cm : CallerMemory}
+    {m : MemoryState} {op : CoreCallOp} {args : List Operand}
+    {dst : Place} {t : BasicBlockId} {dstTy : MirTy}
+    {stop : State → Prop} {post : TerminalOut → Prop}
+    {r1 : List (MirTy × Val) × List LocalSlot × MemoryState}
+    (hA : evalArgOperandsV2 body.locals frame.locals m args = .ok r1)
+    (hK : ∀ typedArgs l1 m1 res m2 l2 m3,
+      evalArgOperandsV2 body.locals frame.locals m args =
+        .ok (typedArgs, l1, m1) →
+      execCoreCallOpWithMem m1 op typedArgs dstTy = .ok (res, m2) →
+      writePlaceV2 body.locals l1 m2 dst dstTy res = .ok (l2, m3) →
+      WlpV2 p stop post
+        (mkStateV2 (frameAtHeadV2 frame t l2 :: callers) cm m3)) :
+    (match attachCallers callers
+        (match execCoreCallOpWithMem r1.2.2 op r1.1 dstTy with
+        | .error k => .fault k
+        | .ok (resVal, mem2) =>
+          match writePlaceV2 body.locals r1.2.1 mem2 dst dstTy resVal with
+          | .error k => .fault k
+          | .ok (locals2, mem3) =>
+            jumpToBlock { frame with locals := locals2 } mem3 cm t) with
+    | .step s' => WlpV2 p stop post s'
+    | .done out => post out
+    | .fault _ => True) := by
+  cases hC : execCoreCallOpWithMem r1.2.2 op r1.1 dstTy with
+  | error k =>
+    dsimp only
+    rw [attachCallers_fault]
+    exact True.intro
+  | ok r2 =>
+    dsimp only
+    cases hW : writePlaceV2 body.locals r1.2.1 r2.2 dst dstTy r2.1 with
+    | error k =>
+      dsimp only
+      rw [attachCallers_fault]
+      exact True.intro
+    | ok r3 =>
+      dsimp only
+      rw [attachCallers_jump]
+      exact hK r1.1 r1.2.1 r1.2.2 r2.1 r2.2 r3.1 r3.2 hA hC hW
+
 /-- `coreCall` with a continuation: for every successful argument
-evaluation, contract execution, and destination write, the continuation at
-the target block. -/
+evaluation, call evaluation, and destination write, the continuation at the
+target block. A contract panic that aborts must satisfy `post`. -/
 theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     {frame : FrameState} {callers : List FrameState} {cm : CallerMemory}
     {m : MemoryState} {op : CoreCallOp} {args : List Operand} {dst : Place}
@@ -195,6 +249,7 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     (hProj : dst.projection.isEmpty = true)
     (hDstTy : Trusted.MirSemantics.getElem? body.locals dst.localId =
       some dstTy)
+    (hAbort : ∀ c, post (.aborted c))
     (hK : ∀ typedArgs l1 m1 res m2 l2 m3,
       evalArgOperandsV2 body.locals frame.locals m args =
         .ok (typedArgs, l1, m1) →
@@ -218,22 +273,91 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
     exact True.intro
   | ok r1 =>
     dsimp only
-    cases hC : execCoreCallOpWithMem r1.2.2 op r1.1 dstTy with
-    | error k =>
+    cases hDst : Trusted.MirSemantics.getElem? r1.2.1 dst.localId with
+    | none =>
       dsimp only
       rw [attachCallers_fault]
       exact True.intro
-    | ok r2 =>
-      dsimp only
-      cases hW : writePlaceV2 body.locals r1.2.1 r2.2 dst dstTy r2.1 with
-      | error k =>
-        dsimp only
-        rw [attachCallers_fault]
-        exact True.intro
-      | ok r3 =>
-        dsimp only
-        rw [attachCallers_jump]
-        exact hK r1.1 r1.2.1 r1.2.2 r2.1 r2.2 r3.1 r3.2 hA hC hW
+    | some slot =>
+      cases hDead :
+          (match slot with
+          | .dead => true
+          | .immediate _ | .indirect _ | .partialTuple _ => false) with
+      | true =>
+        cases slot with
+        | dead =>
+          dsimp only
+          rw [attachCallers_fault]
+          exact True.intro
+        | immediate _ | indirect _ | partialTuple _ => cases hDead
+      | false =>
+        refine Eq.mpr (congrArg (fun x =>
+            match attachCallers callers x with
+            | .step s' => WlpV2 p stop post s'
+            | .done out => post out
+            | .fault _ => True)
+          (by
+            cases slot with
+            | dead => cases hDead
+            | immediate _ | indirect _ | partialTuple _ => rfl)) ?_
+        revert hK
+        cases op with
+        | sliceSplitAt reqMut elem =>
+          intro hK
+          dsimp only
+          cases hS : execSliceSplitAtCall r1.2.2 reqMut elem r1.1 dstTy with
+          | ok res m2 =>
+            dsimp only
+            cases hW : writePlaceV2 body.locals r1.2.1 m2 dst dstTy res with
+            | error k =>
+              dsimp only
+              rw [attachCallers_fault]
+              exact True.intro
+            | ok r3 =>
+              dsimp only
+              rw [attachCallers_jump]
+              have hCall : execCoreCallOpWithMem r1.2.2
+                  (.sliceSplitAt reqMut elem) r1.1 dstTy = .ok (res, m2) := by
+                unfold execCoreCallOpWithMem execAllocCoreCall
+                  execCoreCallWithMem execCoreContractOp
+                dsimp only
+                rw [hS]
+              exact hK r1.1 r1.2.1 r1.2.2 res m2 r3.1 r3.2 hA hCall hW
+          | panicked =>
+            dsimp only
+            cases evalCorePanicAbort_cases p.panicStrategy unwind
+                (extractCallerMemory cm r1.2.2) p.hasLocalPanicHandler with
+            | inl hP =>
+              rw [hP, attachCallers_done]
+              exact hAbort _
+            | inr hF =>
+              let ⟨k, hF⟩ := hF
+              rw [hF, attachCallers_fault]
+              exact True.intro
+          | fault k =>
+            dsimp only
+            rw [attachCallers_fault]
+            exact True.intro
+        | sliceLen | sliceGetUncheckedRangeTo | sliceGetUncheckedRangeFrom
+        | sliceGetUncheckedRange | sliceGetUncheckedIndex
+        | sliceIndexRange _ _ | sliceIndexRangeFrom _ _ | sliceIsEmpty _
+        | numIsMultipleOf _ _ | numNextMultipleOf _ _ | numDivCeil _ _
+        | numCheckedAdd _ _ | numCheckedMul _ _ | numCheckedSub _ _
+        | numCheckedShl _ _ | numSaturatingAdd _ _ | numWrappingShl _ _
+        | numWrappingShr _ _ | numLeadingZeros _ _ | numCountOnes _ _
+        | numTrailingZeros _ _ | numNextPowerOfTwo _ _ | numOverflowingAdd _ _
+        | numOverflowingSub _ _ | numOverflowingMul _ _ | cmpMin _ _
+        | cmpMax _ _ | memReplace _ | memSizeOf _ | optionIsSome _
+        | optionIsNone _ | optionTake _ | optionUnwrap _ | defaultVal _
+        | refIntPartialEq _ _ _ | unitPartialEq _ | ptrAdd _ _
+        | usizeUncheckedSub | intToLeBytes _ _ | intFromLeBytes _ _
+        | arrayEq _ _ | panicAbort | vecNew _ | vecWithCapacity _ | vecLen
+        | vecPush | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut
+        | vecDeref | vecDerefMut | vecReserve | boxFromVec | boxDeref
+        | boxDerefMut | boxClone | boxNew _ | partialEqNe _ =>
+          intro hK
+          dsimp only
+          exact wlp_coreCall_nonSplit hA hK
 
 /-- `t` is the branch target that `evalTerminatorV2` selects for a
 `switchInt` on the value `v`. -/

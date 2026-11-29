@@ -808,6 +808,33 @@ private theorem evalStepV2_assign_ref_local {p : Program} {frame : FrameState}
   rw [MirTy.beq_iff.mpr rfl, hRef]
   rw [ite_bool_false (!true) rfl]; dsimp only; rw [hWp]; rfl
 
+private theorem writePlaceV2_local_live {bodyLocals : List MirTy}
+    {locals locals' : List LocalSlot} {mem mem' : MemoryState}
+    {dst : Place} {dstTy : MirTy} {val : Val}
+    (hNoProj : dst.projection.isEmpty = true)
+    (hWp : writePlaceV2 bodyLocals locals mem dst dstTy val =
+      .ok (locals', mem')) :
+    ∃ s, Trusted.MirSemantics.getElem? locals dst.localId = some s ∧
+      s ≠ .dead := by
+  have hP : dst.projection = [] := by
+    cases h : dst.projection with
+    | nil => rfl
+    | cons _ _ => rw [h] at hNoProj; cases hNoProj
+  unfold writePlaceV2 resolvePlaceDestV2 writePlaceDestV2 at hWp
+  rw [hP] at hWp; dsimp only at hWp
+  cases hChk : checkValV2 val dstTy with
+  | false =>
+    rw [hChk] at hWp; rw [ite_bool_true (!false) rfl] at hWp; cases hWp
+  | true =>
+    rw [hChk] at hWp; rw [ite_bool_false (!true) rfl] at hWp
+    cases hDst : Trusted.MirSemantics.getElem? locals dst.localId with
+    | none => rw [hDst] at hWp; cases hWp
+    | some s =>
+      cases s with
+      | dead => rw [hDst] at hWp; cases hWp
+      | immediate _ | indirect _ | partialTuple _ =>
+        exact ⟨_, rfl, by intro h; cases h⟩
+
 private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     {mem mem2 mem3 : MemoryState} {cm : CallerMemory} {body : Body}
     {bb : BasicBlock} {op : CoreCallOp} {args : List Operand} {dst : Place}
@@ -835,8 +862,26 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
   rw [ite_bool_false (!dst.projection.isEmpty) (by rw [hNoProj]; rfl)]
-  rw [hTy]; dsimp only; rw [hArgs]; dsimp only; rw [hCall]; dsimp only
-  rw [hWp]; rfl
+  rw [hTy]; dsimp only; rw [hArgs]; dsimp only
+  let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hNoProj hWp
+  rw [hSlot]
+  cases slot with
+  | dead => exact False.elim (hNeDead rfl)
+  | immediate _ | indirect _ | partialTuple _ =>
+    dsimp only
+    cases op
+    case sliceSplitAt reqMut elem =>
+      have hC : execSliceSplitAtCall mem reqMut elem typedArgs dstTy =
+          .ok resVal mem2 := by
+        unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
+          execCoreContractOp at hCall
+        dsimp only at hCall
+        cases h : execSliceSplitAtCall mem reqMut elem typedArgs dstTy with
+        | ok v m' => rw [h] at hCall; cases hCall; rfl
+        | panicked => rw [h] at hCall; cases hCall
+        | fault k => rw [h] at hCall; cases hCall
+      dsimp only; rw [hC]; dsimp only; rw [hWp]; rfl
+    all_goals (dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl)
 
 private theorem evalStepV2_storageDead_indirect {p : Program}
     {frame : FrameState} {mem mem1 : MemoryState} {cm : CallerMemory}
