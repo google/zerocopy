@@ -109,8 +109,7 @@ impl ObservableSpine {
 }
 
 /// Scheduled environment response for an external call boundary (`MirCallE`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnvAction {
     /// Return raw little-endian bytes decoded via [`FromScheduleBytes`].
     ReturnBytes(Vec<u8>),
@@ -118,6 +117,44 @@ pub enum EnvAction {
     Unwind { message: String },
     /// Abort execution immediately via `std::process::abort()` at the boundary.
     Abort { reason: String },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum EnvActionSerializeRef<'a> {
+    ReturnBytes { bytes: &'a [u8] },
+    Unwind { message: &'a str },
+    Abort { reason: &'a str },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum EnvActionDeserializeOwned {
+    ReturnBytes { bytes: Vec<u8> },
+    Unwind { message: String },
+    Abort { reason: String },
+}
+
+impl Serialize for EnvAction {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let repr = match self {
+            Self::ReturnBytes(bytes) => EnvActionSerializeRef::ReturnBytes { bytes },
+            Self::Unwind { message } => EnvActionSerializeRef::Unwind { message },
+            Self::Abort { reason } => EnvActionSerializeRef::Abort { reason },
+        };
+        repr.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EnvAction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let repr = EnvActionDeserializeOwned::deserialize(deserializer)?;
+        Ok(match repr {
+            EnvActionDeserializeOwned::ReturnBytes { bytes } => Self::ReturnBytes(bytes),
+            EnvActionDeserializeOwned::Unwind { message } => Self::Unwind { message },
+            EnvActionDeserializeOwned::Abort { reason } => Self::Abort { reason },
+        })
+    }
 }
 
 /// Deterministic environment response schedule for multi-call ITree runs.
