@@ -137,3 +137,83 @@ impl ProcessOutcome {
         )
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    fn outcome(termination: Termination) -> ProcessOutcome {
+        ProcessOutcome {
+            invocation: Invocation::new("/bin/tool", &["--flag"]),
+            working_directory: PathBuf::from("/work"),
+            log_dir: PathBuf::from("/logs"),
+            termination,
+            stdout: b"out text".to_vec(),
+            stderr: b"err text".to_vec(),
+        }
+    }
+
+    #[test]
+    fn invocation_builders_preserve_args_and_env() {
+        let base = Invocation::new("/bin/echo", &["a", "b"]);
+        assert_eq!(base.executable, PathBuf::from("/bin/echo"));
+        assert!(base.environment.is_empty());
+        let built = base.env("K", "V").arg("c");
+        assert_eq!(built.arguments, ["a", "b", "c"]);
+        assert_eq!(built.environment.get(OsStr::new("K")).unwrap(), "V");
+
+        let os = Invocation::with_os_args("/bin/true", [OsStr::new("x"), OsStr::new("y")]);
+        assert_eq!(os.executable, PathBuf::from("/bin/true"));
+        assert!(os.environment.is_empty());
+        let os_built = os.env("A", "1").arg("z");
+        assert_eq!(os_built.arguments, ["x", "y", "z"]);
+        assert_eq!(os_built.environment.get(OsStr::new("A")).unwrap(), "1");
+    }
+
+    #[test]
+    fn termination_and_process_outcome_describe_and_metadata() {
+        let lf = Termination::LaunchFailed("no such file".into());
+        assert_eq!(lf.describe(), "child did not start: no such file");
+        assert_eq!(lf.metadata(), json!({"kind": "launch_failed", "error": "no such file"}));
+
+        let ex_ok = ExitStatus::from_raw(0);
+        let ex_err = ExitStatus::from_raw(7 << 8);
+        let t_ex = Termination::Exited(ex_err);
+        assert_eq!(t_ex.describe(), format!("child exited: {ex_err}"));
+        assert_eq!(
+            t_ex.metadata(),
+            json!({"kind": "exited", "code": 7, "status": ex_err.to_string()})
+        );
+
+        let sig = ExitStatus::from_raw(9);
+        let t_to = Termination::TimedOut(sig);
+        assert_eq!(t_to.describe(), format!("process timed out; reaped process group: {sig}"));
+        assert_eq!(t_to.metadata(), json!({"kind": "timed_out", "status": sig.to_string()}));
+
+        assert!(outcome(Termination::Exited(ex_ok)).expect_code(0).is_ok());
+
+        let bad = outcome(t_ex);
+        let expected_desc = format!(
+            "/bin/tool [\"--flag\"] in /work: child exited: {ex_err}\nstdout: out text\nstderr: err text"
+        );
+        assert_eq!(bad.describe(), expected_desc);
+        assert!(bad.expect_code(7).is_ok());
+        assert_eq!(
+            bad.expect_code(0).unwrap_err(),
+            format!("expected exit code 0: {expected_desc}")
+        );
+
+        let lf_err = outcome(lf).expect_code(0).unwrap_err();
+        assert!(
+            lf_err.starts_with("expected exit code 0: ")
+                && lf_err.contains("child did not start: no such file")
+        );
+        let to_err = outcome(t_to).expect_code(0).unwrap_err();
+        assert!(
+            to_err.starts_with("expected exit code 0: ")
+                && to_err.contains("process timed out; reaped process group:")
+        );
+    }
+}
