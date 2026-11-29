@@ -181,3 +181,99 @@ fn read_regular_non_symlink_to_string(path: &Path) -> Result<String, String> {
         .map_err(|e| format!("read seed file {}: {e}", path.display()))?;
     Ok(text)
 }
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::fuzzer::{DeterministicRng, FuzzStep};
+
+    fn jp(seed: u64, index: usize) -> String {
+        let p = FuzzProgram::generate(seed, index, &mut DeterministicRng::new(seed));
+        serde_json::to_string(&p).unwrap()
+    }
+
+    fn err_has<T: std::fmt::Debug>(res: Result<T, String>, pat: &str) {
+        assert!(res.unwrap_err().contains(pat));
+    }
+
+    #[test]
+    fn validate_dir_and_read_regular_reject_invalid_and_symlinks() {
+        let tmp = tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        err_has(validate_non_symlink_corpus_dir(Path::new("")), "non-empty");
+        err_has(validate_non_symlink_corpus_dir(&root.join("missing")), "read corpus dir");
+        let file = root.join("file.txt");
+        fs::write(&file, "hi").unwrap();
+        err_has(validate_non_symlink_corpus_dir(&file), "non-symlink directory");
+        let sub = root.join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert_eq!(validate_non_symlink_corpus_dir(&sub).unwrap(), sub);
+        assert_eq!(read_regular_non_symlink_to_string(&file).unwrap(), "hi");
+        err_has(read_regular_non_symlink_to_string(&sub), "regular non-symlink file");
+        #[cfg(unix)]
+        {
+            let link_dir = root.join("link_dir");
+            symlink(&sub, &link_dir).unwrap();
+            err_has(validate_non_symlink_corpus_dir(&link_dir), "non-symlink directory");
+            err_has(validate_non_symlink_corpus_dir(&link_dir.join("x")), "non-symlink directory");
+            let link_file = root.join("link_file");
+            symlink(&file, &link_file).unwrap();
+            err_has(read_regular_non_symlink_to_string(&link_file), "regular non-symlink file");
+        }
+    }
+
+    #[test]
+    fn load_programs_and_seeds_sort_filenames_and_ignore_non_seeds() {
+        let tmp = tempdir().unwrap();
+        let d = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir(d.join("nested.json")).unwrap();
+        fs::write(d.join("00_skip.txt"), "not json").unwrap();
+        fs::write(d.join("01_one.json"), jp(1, 0)).unwrap();
+        fs::write(d.join("02_arr.json"), format!("[{},{}]", jp(2, 1), jp(3, 2))).unwrap();
+        fs::write(d.join("03_a.jsonl"), format!("\n  \n{}\n{}\n", jp(4, 3), jp(5, 4))).unwrap();
+        fs::write(d.join("04_b.ndjson"), format!("{}\n\n", jp(6, 5))).unwrap();
+        let ids: Vec<_> =
+            load_fuzz_programs_from_dir(&d).unwrap().iter().map(|p| (p.seed, p.index)).collect();
+        let want = [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5)];
+        assert_eq!(ids, want);
+        let cases: Vec<_> =
+            load_fuzz_seeds_from_dir(&d).unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(cases, want.map(|(s, i)| format!("fuzz_s{s}_i{i:03}")));
+    }
+
+    #[test]
+    fn load_programs_rejects_bad_json_invalid_seed_duplicates_and_symlinks() {
+        let tmp = tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let mk = |name: &str, f: &str, txt: &str| {
+            let d = root.join(name);
+            fs::create_dir(&d).unwrap();
+            fs::write(d.join(f), txt).unwrap();
+            d
+        };
+        err_has(load_fuzz_programs_from_dir(&mk("j", "a.json", "{bad")), "parse seed");
+        err_has(load_fuzz_programs_from_dir(&mk("ja", "a.json", "[{bad]")), "parse seed array");
+        err_has(load_fuzz_programs_from_dir(&mk("jl", "a.jsonl", "{bad\n")), "parse seed");
+        let mut bad = FuzzProgram::generate(1, 0, &mut DeterministicRng::new(1));
+        bad.steps = vec![FuzzStep::HelperCall { callee_idx: 99, bias: 1 }];
+        let bad_txt = serde_json::to_string(&bad).unwrap();
+        err_has(load_fuzz_programs_from_dir(&mk("inv", "a.json", &bad_txt)), "invalid seed");
+        let dup = mk("dup", "a.json", &jp(7, 1));
+        fs::write(dup.join("b.ndjson"), jp(7, 1)).unwrap();
+        err_has(load_fuzz_programs_from_dir(&dup), "duplicate corpus FuzzProgram case_id");
+        #[cfg(unix)]
+        {
+            let target = root.join("real.txt");
+            fs::write(&target, jp(8, 0)).unwrap();
+            let sym_d = root.join("sym");
+            fs::create_dir(&sym_d).unwrap();
+            symlink(&target, sym_d.join("a.json")).unwrap();
+            err_has(load_fuzz_programs_from_dir(&sym_d), "must not be a symlink");
+        }
+    }
+}
