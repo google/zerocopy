@@ -2,34 +2,32 @@
 
 <p align="center"><em>logo by <a href="https://www.instagram.com/tinyneonspark">tinyneonspark</a></em></p>
 
+**Anneal** is an experimental formal verifier for Rust. Where `rustc` proves
+that safe Rust is memory safe, Anneal aims to let you prove that `unsafe` Rust
+is free of undefined behavior and obeys explicit contracts.
+
 > [!WARNING]
-> **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) is an
-> experimental verifier under active development and has **not** yet
-> completed an independent audit of its Trusted Computing Base (TCB). Today it
-> verifies only a small, pointer-free scalar subset of Rust without returning
-> calls (`x86_64-unknown-linux-gnu` Profile v1) across selected functions or
-> monomorphizations (`UnitTheorem`) or single scalar library or binary crates
-> with no required normal or build dependencies (`CrateTheorem`). Passing
-> results depend on an intact build host (`rustc`—and any `build.rs` or
-> proc-macro run to produce inputs—executes outside the Lean sandbox) as well
-> as human review of stated specifications (the declared primary specification
-> module, every `specification`-role module, and their transitive meaning
-> dependencies), compilation and scope configuration (`request.json` or
-> `verify rustc` flags), and TCB audit logs (complete review-surface reporting
-> remains under active development). Do not rely on alpha runs as a production
-> security or soundness guarantee, and expect frequent breaking changes. See
-> the [alpha guide][alpha-guide] and [threat model][threat-model].
+> **Alpha software:** Anneal is under active development and has not yet
+> undergone an independent security audit. Today's default profile verifies a
+> pointer-free scalar subset of Rust on x86-64 Linux; an experimental second
+> profile adds borrowed slices and raw pointers without a pointer aliasing
+> model. Automated reporting of the complete human review surface is still in
+> progress. Do not rely on alpha runs as a production soundness guarantee, and
+> expect breaking changes. See the [alpha guide][alpha-guide] and
+> [threat model][threat-model].
 
-For safe code, Rust promises that "if it compiles, then it is memory-safe."
-Anneal aims to provide the same compile-time guarantee for unsafe code via
-formal specifications and Lean 4 proofs (at Stage 0 alpha today, verification
-covers only a scalar, pointer-free subset).
+## Why safe Rust is not enough for `unsafe` code
 
-Rust promises that all safe Rust code is free of memory safety bugs. It does this by encoding the requirements for memory safety in the type system, ensuring that if a program type checks, then it is free of memory safety bugs. The lifetime system prevents use-after-free bugs, the ownership system prevents double-free bugs, and so on. **There do not exist type-checked safe Rust programs with memory safety bugs.**[^1] The same is not true of unsafe Rust code. **There do exist type-checked unsafe Rust programs with memory safety bugs.**
+Rust promises that all safe Rust code is memory safe. It does this by encoding
+the requirements for memory safety in the type system, ensuring that if a
+program type checks, then it is memory safe.[^1] The same is not true of unsafe
+Rust code.
 
 [^1]: Barring compiler and platform bugs, which do exist.
 
-One way to understand this distinction is that a safe Rust function must be free of memory safety bugs *no matter what value is passed in*. Consider [`usize::strict_div`](https://doc.rust-lang.org/std/primitive.usize.html#method.strict_div):
+One way to understand this distinction is that a safe Rust function must be
+memory safe *no matter what value is passed in*. Consider
+[`usize::strict_div`](https://doc.rust-lang.org/std/primitive.usize.html#method.strict_div):
 
 ```rust
 impl usize {
@@ -40,9 +38,13 @@ impl usize {
 }
 ```
 
-A safe implementation of `strict_div` would be forced to handle *all possible values* of `self` and `rhs`. `strict_div` must handle the case where `rhs == 0` (division by zero). It could choose to return an arbitrary `usize` or, as it does in practice, panic. But it cannot exhibit a memory safety bug – Rust would prevent such a program from compiling.
+A safe implementation of `strict_div` is forced to handle *all possible values*
+of `self` and `rhs`, including `rhs == 0`. It can choose to return an arbitrary
+`usize` or, as it does in practice, panic—but it cannot exhibit a memory safety
+bug, because `rustc` will reject any safe implementation that could.
 
-By contrast, consider the unsafe [`usize::unchecked_div_exact`](https://doc.rust-lang.org/std/primitive.usize.html#method.unchecked_div_exact):
+By contrast, consider the unsafe
+[`usize::unchecked_div_exact`](https://doc.rust-lang.org/std/primitive.usize.html#method.unchecked_div_exact):
 
 ```rust
 impl usize {
@@ -53,186 +55,143 @@ impl usize {
 }
 ```
 
-Rust doesn't have any way to express "a pair of `usize`s such that `rhs != 0`
-and `self % rhs == 0`". Thus, the type signature of `unchecked_div_exact` is
-*too permissive*. While it prevents some illegal values statically (e.g.,
-the type system will not permit you to pass `-1`), some illegal values will
-compile just fine, and will result in memory safety bugs at runtime:
+The Rust type system has no way to express *and enforce* "a pair of `usize`s
+such that `rhs != 0` and `self % rhs == 0`". The type signature of
+`unchecked_div_exact` is therefore *too permissive*. While the type system still
+rules out some invalid inputs (for example, `-1`), other illegal values compile
+cleanly and trigger undefined behavior at runtime:
 
 ```rust
 let res: usize = unsafe { 1usize.unchecked_div_exact(0) };
 ```
 
 In this view, unsafe Rust differs from safe Rust in that **some type-safe values
-are still illegal**, while in safe Rust, **all type-safe values are legal**
-(where "illegal" means "will result in a memory safety bug").
+are still illegal**, while in safe Rust **all type-safe values are legal**
+(where "illegal" means "will trigger undefined behavior").
 
-As we saw before, Rust ensures that **no type-checked safe Rust programs contain
-memory safety bugs.** Anneal's goal is to provide the same promise for unsafe
-Rust code by making preconditions, invariants, and postconditions
-machine-checked at verification time via the Lean 4 kernel. Anneal separates
-proof authoring (such as `Proof.lean`, kept outside the trusted review surfaces)
-from the two human-reviewed surfaces: stated specifications (the declared
-primary specification module plus every `specification`-role module and its
-transitive meaning dependencies) and the TCB audit log, which covers the
-[trusted computing base](https://en.wikipedia.org/wiki/Trusted_computing_base)
-(TCB) and compilation/scope configuration (`request.json`).
+Anneal's goal is to extend Rust's compile-time promise to `unsafe` code—and
+beyond memory safety to developer-defined contracts—by making those contracts
+machine-checked alongside `cargo check` and in CI.
 
-| | Rust | Anneal (target model; Stage 0 scalar subset today) |
-| - | ---- | ------ |
+| | Rust (`rustc`) | Anneal (target model; scalar alpha today) |
+| :--- | :--- | :--- |
 | **Command** | `cargo check` | `cargo anneal verify` |
-| **Contract surface** | Rust types | Rust types + formal specifications (declared primary and `specification`-role modules plus transitive dependencies today; inline Rust syntax planned) |
-| **Guarantee** | Safe code is free of memory safety bugs | Verified Rust is free of Rust UB under stated specs and TCB log* |
-| **Caveat** | `unsafe` code is unchecked | External code outside the Rust AM is unchecked; Stage 0 refuses constructs outside scalar Profile v1* |
-| **TCB** | Rust toolchain, `unsafe` code | Rust + Anneal toolchains, compilation/scope configuration (`request.json`), code outside the Rust AM* |
+| **Contract surface** | Rust types | Rust types + formal specifications[^2] |
+| **Guarantee** | Safe code is memory safe | Verified code is UB-free and obeys its stated specifications[^3] |
+| **Boundary** | `unsafe` code is unchecked | Code outside the Rust Abstract Machine (FFI, inline asm) is unchecked and must be axiomatized; alpha refuses unsupported constructs rather than failing open |
+| **Human review surface** | All `unsafe` blocks and their safety invariants | Stated specifications + TCB audit log (not proofs or verified implementation bodies) |
 
-\* *Anneal cannot verify code that lives outside the Rust Abstract Machine (AM),
-such as FFI or inline assembly; callers must axiomatically specify its behavior
-in the TCB. At Stage 0 alpha, Anneal supports only the pointer-free scalar MIR
-fragment without returning calls (`Profile v1` on `x86_64-unknown-linux-gnu`)
-and fails closed (`unsupported`) on references, raw pointers, structs, slices,
-returning calls, and unsupported items; see the [alpha guide][alpha-guide] for
-the exact boundary.*
+[^2]: In the current alpha, specifications live out-of-line in Lean modules
+  (with an untrusted Rust-syntax lowering tool in `tools/anneal-spec/`);
+  first-class inline Rust specification syntax is roadmap work.
+[^3]: Anneal's conditional promise: *if* the code in the TCB audit log is
+  correct, its assumptions are valid, *and* Anneal emits no errors in an
+  uncompromised environment, *then* the verified code is UB-free and satisfies
+  its stated specifications. See [Principles][principles] and the
+  [threat model][threat-model].
 
-### Development Philosophy
+## How Anneal earns your trust
 
-Anneal is a [formal verification][formal-verification] tool designed for
-inner-loop developer and CI feedback rather than purely post-hoc verification:
+Most of Anneal is generated by AI agents, which begs the question: ***why should
+you trust Anneal at all?***
 
-1. Developers already hold mental justifications (preconditions and invariants)
-   for why code is valid; Anneal turns those justifications into explicit formal
-   contracts.
-2. Verification shapes code toward modular, cleanly specified boundaries as code
-   is written.
-3. Short `cargo anneal verify` runs can execute locally alongside `cargo check`
-   and continuously in CI so specifications and proofs never drift from code.
+Our answer is this: Anneal's architecture, development infrastructure, and team
+practices follow three core principles:
 
-At Stage 0 alpha, specifications and proofs live out-of-line in Lean 4 (for
-example, `Spec.lean` and `Proof.lean` via `request.json`, or explicit
-`--spec-file` and `--proof-file` flags on `cargo anneal verify rustc`). Inline
-Rust specification syntax is planned roadmap work.
+1. **Keep the TCB simple, small, and auditable**: Anneal separates *finding* a
+   proof from *checking* it. Every verification obligation is stated in
+   [Lean 4][Lean 4], a proof assistant whose small typechecking kernel checks
+   proof terms from first principles. Untrusted tactics, proof libraries, and
+   AI-written proof scripts do the heavy lifting, while Anneal enforces strict
+   isolation so a buggy or adversarial proof can make verification fail, but
+   cannot smuggle a false theorem past the kernel. That confines
+   soundness-critical code to a small Trusted Computing Base (TCB) under
+   [`trusted/`][trusted-dir] with four components:
+   - **Compiler-to-MIR capture**: translates `rustc`'s Mid-level Intermediate
+     Representation (MIR) faithfully and records the exact compilation flags,
+     target layout, and scope.
+   - **Boundary and specification auditing**: ensures untrusted Lean code cannot
+     exploit macros, elaborators, namespaces, or compiler overrides to bypass
+     the kernel.
+   - **Orchestration and receipt integrity**: binds source inputs, compiler
+     configuration, specifications, and verification results into an auditable
+     receipt so human review can stay bounded to stated specifications and the
+     TCB audit log (automated complete review-surface reporting is still in
+     progress).
+   - **Mechanized Rust MIR semantics**: defines a semantics for MIR syntax that
+     has been mechanically lowered to Lean data types.
 
-### Human and agentic workflow
+2. **Ground semantics in existing semantic authorities**: Rather than judging
+   our Rust MIR model solely by tests or definitions we wrote ourselves, we
+   anchor it against established compilers, interpreters, and formal
+   specifications:
+   - **Formal refinement proofs against reference semantics (`lean-miri` and
+     `MiniRust`)**: in blocking CI on `main`, Anneal proves kernel-checked
+     refinement and fault-equivalence theorems showing that its MIR semantics
+     soundly abstract a pinned `lean-miri` reference model, complemented by
+     correspondence proofs anchored to a pinned `MiniRust` specification.[^4]
+   - **Differential testing and fuzzing against real `rustc` and Miri**: we
+     execute real and generated Rust programs through `rustc`, Miri, and
+     Anneal's MIR semantics to surface semantic divergences that no internal
+     proof can catch.[^5]
 
-Anneal is built for both human engineers and AI coding agents. Lean's kernel
-checks proof scripts automatically, keeping human review focused on the two
-trusted review surfaces rather than reading every line of proof modules (see the
-[threat model][threat-model]):
+3. **Continuously check meaningfulness**: No model or boundary check is
+   perfect, so we deploy continuous testing and structural defenses to surface
+   bugs quickly and rule out whole classes of mistakes by construction:
+   - **Mutation testing and adversarial red-teaming**: we deliberately mutate
+     `trusted/` guards, semantic rules, and real `zerocopy` verification
+     targets, and run red-team campaigns against the capture, sandbox, and audit
+     boundaries to verify that broken code and hostile inputs fail closed rather
+     than silently passing.
+   - **Structural containment and non-oracle invariants**: we enforce dependency
+     boundaries that align with our model of the TCB, isolate Lean elaboration
+     inside OS sandboxes, enforce default-deny syntactic pre-flight checks
+     before Lean elaboration, check proofs across independent kernels, and run
+     structural lints to eliminate classes of bugs by construction.[^6]
 
-1. Stated specifications (the declared primary specification module plus every
-   `specification`-role module and its transitive meaning dependencies—such as
-   `Spec.lean` or custom `--spec-file` modules declaring caller preconditions in
-   `safety` and behavior/postconditions in `property`); and
-2. The TCB audit log (covering the pinned toolchains, the compilation and
-   scope configuration in `request.json` or `verify rustc` flags—target triple,
-   `cfg`, `env`, `crate_root`, `source_files`, `scope.roots`,
-   `scope.excluded_traits`—and any host or axiomatic assumptions recorded in
-   the Receipt v3 fields: `taint_reasons`, `elaboration_sandbox`,
-   `excluded_items`, `assumptions`, `deferred`, and `audit`).
+[^4]: On `main` today, universal `lean-miri` refinement and fault-equivalence
+  proofs cover the default pointer-free scalar profile (Profile v1). The
+  experimental Profile v2 semantics (adding borrowed slices, arrays, and raw
+  pointers without a pointer aliasing model) are not yet universally bridged;
+  extending correspondence to Profile v2—starting with concrete canary proofs
+  and progressing toward per-primitive lemmas—is active work.
+[^5]: Today's differential harnesses (`tests/differential` and
+  `tests/itree_diff`) compare scalar return values, observable call and branch
+  traces, panics and aborts, divergence, and coarse UB/fault verdicts across
+  `rustc` (`-O0` and `-O2`), Miri (with Tree Borrows), and Anneal's MIR
+  semantics. Ongoing hardening extends these comparators to verify full
+  provenance-aware caller memory images and exact fault classifications.
+[^6]: In blocking CI on `main` today, `anneal-audit` enforces the Cargo
+  workspace zone boundary (`trusted/` cannot depend on `tests/` or `tools/`),
+  runs default-deny syntactic pre-flight checks, compiles and replays proofs
+  through Lean's standalone kernel, and enforces repository hygiene and pin
+  lints, while `cargo-anneal` sandboxes target Lean elaboration on Linux
+  (`bwrap` or Landlock+seccomp). Out-of-process proof replay across independent
+  external kernels (`nanoda` and `con-ron`) is implemented on `main` for newer
+  Lean toolchains (`v4.35.0+`, opt-in via `--allow-unpinned-lean`), and
+  additional structural lints—such as exhaustive wildcard-match enforcement
+  across `trusted/` and split spec/model cone hashing—are in progress.
 
-Automated reporting across the complete review surface (recorded in `deferred`
-as `"complete review-surface reporting"`) remains under active development.
+For the full explanation of our assurance model—what does not need to be
+trusted, where trust lives, and how we ground and test our trusted
+components—read **[How Anneal Earns Your Trust][how-anneal-earns-trust]**.
 
-[formal-verification]: https://en.wikipedia.org/wiki/Formal_verification
+## Trying the alpha and documentation map
 
-## Try the alpha
+You can find installation commands, local toolchain setup, and `cargo anneal`
+CLI usage alongside CI-tested workflows in the [alpha guide][alpha-guide].
+Anneal's verification core also supports
+[out-of-tree specification and proof modules][extensibility-quickstart] so
+downstream projects can add custom models and witness checkers without
+expanding the trusted computing base.
 
-The alpha verifies selected Rust functions or scalar library or binary crates
-with no required normal or build dependencies (dev-dependencies and inactive
-optional dependencies are ignored) on x86-64 Linux with glibc.
-
-Install a published prerelease from [GitHub Releases][releases] (replacing
-`<version>` with the version from the latest `anneal-v<version>` tag without the
-`anneal-v` prefix), verify with `setup` / `init` / `verify`, and check
-`cargo anneal skill` for agent guidance:
-
-```sh
-cargo install --locked cargo-anneal@<version>
-cargo anneal setup
-cargo anneal init --standalone --proof-dir hello
-cd hello
-cargo anneal verify --request request.json
-```
-
-When building from a source checkout whose `Cargo.toml` tracks `0.0.0-dev`
-with an all-zero archive digest, or when testing local compiler or Lean edits,
-either build and install a local archive via
-`cargo anneal setup --local-archive target/omnibus-link` or pass `--capture`,
-`--sysroot`, and `--lean` directly to `cargo anneal verify`; see the
-[alpha guide][alpha-guide].
-
-`cargo anneal init --standalone` writes four files into `hello/`:
-
-- `lib.rs` — a minimal scalar library crate (`pub fn zero() -> u64 { 0 }`);
-- `request.json` — binds `lib.rs`, `scope` (`selected_unit` root `zero`), and
-  the Lean modules below;
-- `Spec.lean` — defines `Spec.specs`, requiring `zero()` to terminate without
-  diverging and return `0u64`; and
-- `Proof.lean` — discharges `Expected.claim` against captured MIR using
-  `Anneal.MirWp`.
-
-```rust
-pub fn zero() -> u64 {
-    0
-}
-```
-
-On success (`exit 0`), `cargo anneal verify --request request.json` prints a
-human verification card to stdout (`[SCOPED]` for a selected function, `[OK]`
-only for untainted whole-crate verification). Pass `--format json` to emit the
-Receipt Schema v3 JSON object directly on stdout, or `--receipt-out <path>` to
-write it atomically to disk alongside the human card (condensed below from a
-Linux `ExecSeal` run: `audit`, `census`, `configuration`,
-`correspondence_provenance`, `selected`, `sources`, `toolchain_identity`,
-digests, and `timing_ms` fields are omitted for brevity; on Linux,
-`elaboration_sandbox` is `linux_bwrap` or `linux_landlock_seccomp` by default):
-
-```json
-{
-  "schema_version": 3,
-  "status": "selected_unit_verified",
-  "experimental": true,
-  "elaboration_sandbox": "linux_bwrap",
-  "taint_reasons": [],
-  "spec_warnings": [],
-  "scope": { "kind": "selected_unit", "roots": ["zero"] },
-  "assumptions": [
-    "faithful pinned compiler capture",
-    "experimental pointer-free MIR semantics",
-    "Lean kernel and admitted foundation",
-    "intact compiler and verification environment"
-  ],
-  "deferred": [
-    "complete review-surface reporting",
-    "source-to-deployed-binary correspondence"
-  ]
-}
-```
-
-To verify that the check is live, edit `lib.rs` to return `1` and rerun
-`cargo anneal verify --request request.json`: verification fails with exit code
-`1`, a `[FAIL]` card (`"status": "proof_failed"` with `--format json`), and the
-failing Lean diagnostic and file/line location in `Proof.lean`. To inspect
-captured MIR (`Captured.lean`) and the proof obligation (`Expected.lean`)
-directly, pass `--artifacts <new-directory>` (`verify` rejects a path that
-already exists, or whose parent is not an existing directory, before starting
-verification work). To rerun into the same path, add `--overwrite-artifacts`:
-it replaces only an earlier artifact directory that `verify` wrote, or an empty
-directory (see the [alpha guide][alpha-guide]).
-
-[alpha-guide]: https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md
-[releases]: https://github.com/google/zerocopy/releases
-[threat-model]: https://github.com/google/zerocopy/blob/main/anneal/THREAT_MODEL.md
-
-## Agent skill
+### Agent skills
 
 Run `cargo anneal skill` to print the bundled `cargo-anneal` `SKILL.md`
-without setting up the Anneal toolchain.
-
-To make the skill discoverable before an agent runs `cargo anneal`, install it
-with [GitHub CLI][gh-skill]. Set `ANNEAL_REV` to the release tag or source
-commit for your `cargo-anneal` build and run this from your project's Git
-repository.
+without setting up the Anneal toolchain, or `cargo anneal skill list` to list
+all bundled skills (including `spec-authoring` and `proof-scaling`). To install
+the skill into a project repository with [GitHub CLI][gh-skill], set
+`ANNEAL_REV` to your release tag or source commit:
 
 ```sh
 gh skill install google/zerocopy \
@@ -240,32 +199,32 @@ gh skill install google/zerocopy \
   --agent codex --scope project --pin "${ANNEAL_REV:?set the source revision}"
 ```
 
-For authoring formal specifications or scaling larger Lean proofs, see the
-companion [spec-authoring][spec-authoring-skill] and
-[proof-scaling][proof-scaling-skill] skills in the
-[Anneal skills index][skills-index]. `cargo-anneal` bundles both: run
-`cargo anneal skill list` to list the bundled skills, and
-`cargo anneal skill spec-authoring` or `cargo anneal skill proof-scaling` to
-print one.
+See the [Anneal skills index][skills-index] for the companion
+[spec-authoring][spec-authoring-skill] and [proof-scaling][proof-scaling-skill]
+skills.
 
-Choose the `--agent` value for your host. Commit the installed skill to share
-it with teammates and agents working in fresh checkouts.
+### What to read next
 
+| Document | What it covers |
+| :--- | :--- |
+| **[How Anneal Earns Your Trust][how-anneal-earns-trust]** | Complete account of our assurance model, the four `trusted/` components, and external grounding vs. internal checks. |
+| **[Project Principles][principles]** | Anneal's mission, conditional correctness promise, and design priorities. |
+| **[Threat Model][threat-model]** | Adversarial assumptions, bounded two-surface human review, and explicit assumptions vs. total defenses. |
+| **[Alpha Guide][alpha-guide]** | Supported vs. refused Rust constructs (Profile v1 and experimental Profile v2), installation, CLI usage, and receipt inspection. |
+| **[Out-of-Tree Extensibility][extensibility-quickstart]** | Adding project-specific specification models, witness checkers, and rewrite rules outside `trusted/`. |
+| **[Contributor & Architecture Docs][developing-anneal]** | Building from source, repository layout, CI checks, and deep architecture references. |
+
+[alpha-guide]: https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md
+[developing-anneal]: https://github.com/google/zerocopy/blob/main/anneal/docs/README.md
+[extensibility-quickstart]: https://github.com/google/zerocopy/blob/main/anneal/docs/extensibility-quickstart.md
 [gh-skill]: https://cli.github.com/manual/gh_skill_install
-[spec-authoring-skill]: https://github.com/google/zerocopy/blob/main/anneal/skills/spec-authoring/SKILL.md
+[how-anneal-earns-trust]: https://github.com/google/zerocopy/blob/main/anneal/docs/how-anneal-earns-trust.md
+[principles]: https://github.com/google/zerocopy/blob/main/anneal/PRINCIPLES.md
 [proof-scaling-skill]: https://github.com/google/zerocopy/blob/main/anneal/skills/proof-scaling/SKILL.md
 [skills-index]: https://github.com/google/zerocopy/blob/main/anneal/skills/README.md
-
-## Repository checks
-
-See the [contributor guide][developing-anneal] to build the local toolchain
-archive and audit the trust boundary, the [scaffold guide][scaffold-guide] to
-run installed smoke cases and reproduce retained failures, and the
-[Gate 2 review guide][codex-review] for required merge checks.
-
-[developing-anneal]: https://github.com/google/zerocopy/blob/main/anneal/docs/README.md
-[scaffold-guide]: https://github.com/google/zerocopy/blob/main/anneal/docs/scaffolding.md
-[codex-review]: https://github.com/google/zerocopy/blob/main/anneal/docs/codex-review.md
+[spec-authoring-skill]: https://github.com/google/zerocopy/blob/main/anneal/skills/spec-authoring/SKILL.md
+[threat-model]: https://github.com/google/zerocopy/blob/main/anneal/THREAT_MODEL.md
+[trusted-dir]: https://github.com/google/zerocopy/tree/main/anneal/trusted
 
 ## Acknowledgments
 
