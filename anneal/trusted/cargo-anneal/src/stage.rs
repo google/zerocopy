@@ -108,6 +108,17 @@ fn sysroot_consts_cache() -> &'static Mutex<SysrootConstsCacheMap> {
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+/// Cached specification-preflight inventory keyed by retained
+/// `(module -> sha256)` digests so [`Checker::inspect_target_with_modes`]
+/// skips redundant `"spec-preflight"` invocations after
+/// [`Checker::prepare_and_elaborate_target`].
+#[derive(Debug, Clone)]
+pub(crate) struct SpecPreflightCache {
+    pub(crate) spec_digests: BTreeMap<String, String>,
+    pub(crate) checked_specs: Vec<String>,
+    pub(crate) user_declarations: Vec<Json>,
+}
+
 /// Digest binding a process-cache entry to the admitted sysroot's content:
 /// the pinned foundation manifest digest when one was verified, and
 /// otherwise the Lean binary digest together with every admitted unpinned
@@ -1209,6 +1220,7 @@ pub struct Checker {
     pub(crate) olean_ledger: BTreeMap<PathBuf, String>,
     pub(crate) compiled_roles: BTreeMap<String, TargetRole>,
     pub(crate) generated_modules: BTreeSet<String>,
+    pub(crate) spec_preflight_cache: Option<SpecPreflightCache>,
 }
 
 impl Drop for Checker {
@@ -1307,6 +1319,7 @@ impl Checker {
             olean_ledger: BTreeMap::new(),
             compiled_roles: BTreeMap::new(),
             generated_modules: BTreeSet::new(),
+            spec_preflight_cache: None,
         })
     }
 
@@ -1929,6 +1942,7 @@ impl Checker {
         self.probed_backend = None;
         self.olean_ledger.clear();
         self.compiled_roles.clear();
+        self.spec_preflight_cache = None;
         Ok(())
     }
 

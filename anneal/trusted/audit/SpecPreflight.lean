@@ -1439,14 +1439,134 @@ def encodeCanonName : Name → String
     | .anonymous => s!"#{i}"
     | _ => s!"{encodeCanonName p}.#{i}"
 
+/-- Map a `Parser.Command.declaration` inner syntax node `stx[1]` to its
+canonical `SpecUserDecl.kind` string (`class ... where` parses as
+`Parser.Command.structure` headed by `classTk`). -/
+def specDeclKindTag? (decl : Syntax) : Option String :=
+  match decl.getKind with
+  | ``Parser.Command.definition => some "def"
+  | ``Parser.Command.abbrev => some "abbrev"
+  | ``Parser.Command.theorem => some "theorem"
+  | ``Parser.Command.structure =>
+    if decl[0].isOfKind ``Parser.Command.classTk then some "classInductive"
+    else some "structure"
+  | ``Parser.Command.inductive => some "inductive"
+  | ``Parser.Command.classInductive => some "classInductive"
+  | ``Parser.Command.instance => some "instance"
+  | _ => none
+
+/-- Return `true` when `declModifiers` carries an explicit `private` token. -/
+def declModifiersHasPrivate (declMods : Syntax) : Bool :=
+  declMods.getArgs.any fun child =>
+    child.isOfKind ``Parser.Command.private ||
+      (child.isOfKind nullKind &&
+        child.getArgs.any (·.isOfKind ``Parser.Command.private))
+
+/-- Recursively collect `where` and `let rec` (`Parser.Term.letRecDecl`)
+helper definitions nested inside `declPrefix` (`definition`, `abbrev`,
+`theorem`, or named `instance`), tracking each binding's elaborated
+`<declPrefix>.<letId>` constant path. Header binders and types elaborate under
+`declPrefix`, while value/equation bodies and termination suffixes elaborate
+under `<declPrefix>.<letId>`. Bindings inside tactic or termination clauses
+(`byTactic`, `byTactic'`, `tacticSeq`, `Termination.suffix`, `terminationBy`,
+or `decreasingBy`) carry `isOptional := true` because conditional tactics or
+unused termination clauses on non-recursive functions may leave them
+unelaborated. -/
+partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
+    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json) :
+    Array Json :=
+  let k := stx.getKind
+  if k == ``Parser.Term.byTactic || k == ``Parser.Term.byTactic' ||
+      k == ``Parser.Termination.suffix ||
+      k == ``Parser.Termination.terminationBy ||
+      k == ``Parser.Termination.decreasingBy ||
+      k == ``Parser.Tactic.tacticSeq then
+    stx.getArgs.foldl
+      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv true c a) acc
+  else if k == ``Parser.Term.letRecDecl then
+    let letInner := stx[2][0]
+    let isLetId := letInner.isOfKind ``Parser.Term.letIdDecl
+    let isLetEqns := letInner.isOfKind ``Parser.Term.letEqnsDecl
+    if (isLetId || isLetEqns) &&
+        letInner[0].isOfKind ``Parser.Term.letId &&
+        letInner[0][0].isIdent then
+      let recId := letInner[0][0].getId
+      let fullRec :=
+        (declPrefix ++ recId).replacePrefix rootNamespace .anonymous
+      let fields : List (String × Json) := [
+        ("module", Json.str modStr),
+        ("name", Json.str (encodeCanonName fullRec)),
+        ("kind", Json.str "def"),
+        ("isPrivate", Json.bool isPriv)
+      ]
+      let fields :=
+        if inTactic then fields ++ [("isOptional", Json.bool true)] else fields
+      let acc' := acc.push (Json.mkObj fields)
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        stx[0] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        stx[1] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        letInner[1] acc'
+      let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
+        letInner[2] acc'
+      let bodyIdx := if isLetId then 4 else 3
+      let acc' := collectLetRecSpecDecls modStr fullRec isPriv inTactic
+        letInner[bodyIdx] acc'
+      if stx.getNumArgs > 3 then
+        collectLetRecSpecDecls modStr fullRec isPriv inTactic stx[3] acc'
+      else
+        acc'
+    else
+      stx.getArgs.foldl
+        (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+        acc
+  else
+    stx.getArgs.foldl
+      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+      acc
+
+/-- Collect named `Parser.Command.declaration` items from a validated top-level
+command AST (covering direct declarations, `mutual` blocks, `Command.in`
+wrappers under active lexical namespace `currNs`, and nested `where` / `let rec`
+definitions). -/
+partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
+    (stx : Syntax) (acc : Array Json) : Array Json :=
+  let k := stx.getKind
+  if k == ``Parser.Command.declaration then
+    match specDeclKindTag? stx[1], declarationIdent? stx with
+    | some kindStr, some id =>
+      let fullUser := (currNs ++ id).replacePrefix rootNamespace .anonymous
+      let isPriv := declModifiersHasPrivate stx[0]
+      let acc' := acc.push <| Json.mkObj [
+        ("module", Json.str modStr),
+        ("name", Json.str (encodeCanonName fullUser)),
+        ("kind", Json.str kindStr),
+        ("isPrivate", Json.bool isPriv)
+      ]
+      if kindStr == "def" || kindStr == "abbrev" ||
+          kindStr == "theorem" || kindStr == "instance" then
+        collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
+      else
+        acc'
+    | _, _ => acc
+  else if k == ``Parser.Command.mutual then
+    stx[1].getArgs.foldl (fun a c => collectCommandSpecDecls modStr currNs c a)
+      acc
+  else if k == ``Parser.Command.in then
+    collectCommandSpecDecls modStr currNs stx[2] acc
+  else
+    acc
+
 /-- Parse and validate all commands in a `TargetRole::Specification` module
 against the authenticated `Init`/`Std` parser environment without elaborating
-any command. -/
-partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
+any command, returning authored `userDeclarations`. -/
+partial def parseAndInspectSpecCommandsDecls (ctx : Parser.InputContext)
     (commandLikeKinds tacticLikeKinds : NameSet) (parserEnv : Environment)
     (scopes : List ParseScope) (moduleName : Name)
     (state : Parser.ModuleParserState) (messages : MessageLog)
-    (isModule : Bool := false) : IO Unit := do
+    (isModule : Bool := false) (userDecls : Array Json := #[]) :
+    IO (Array Json) := do
   let previous := state.pos
   let top := scopes.head!
   let pmctx : Parser.ParserModuleContext := {
@@ -1460,13 +1580,15 @@ partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
   if nextMessages.hasErrors || nextState.recovering then
     fail s!"command parser error in specification {moduleName}"
   if stx.isOfKind ``Parser.Command.eoi then
-    return ()
+    return userDecls
   if nextState.pos <= previous then
     throw <| IO.userError "parser made no progress"
   unless allowedSpecCommandKinds.contains stx.getKind do
     fail s!"unsupported command {stx.getKind} in specification {moduleName}"
   inspectSpecSyntax commandLikeKinds tacticLikeKinds parserEnv
     top.currNamespace top.openDecls stx isModule
+  let nextDecls :=
+    collectCommandSpecDecls moduleName.toString top.currNamespace stx userDecls
   let (nextEnv, nextScopes) ← applySpecScope parserEnv scopes stx
   let (nextCmds, nextTacs) ←
     if stx.isOfKind ``Parser.Command.namespace ||
@@ -1476,8 +1598,19 @@ partial def parseAndInspectSpecCommands (ctx : Parser.InputContext)
       collectSpecParserSets nextEnv
     else
       pure (commandLikeKinds, tacticLikeKinds)
-  parseAndInspectSpecCommands ctx nextCmds nextTacs nextEnv nextScopes
-    moduleName nextState nextMessages isModule
+  parseAndInspectSpecCommandsDecls ctx nextCmds nextTacs nextEnv nextScopes
+    moduleName nextState nextMessages isModule nextDecls
+
+/-- Parse and validate all commands in a `TargetRole::Specification` module
+against the authenticated `Init`/`Std` parser environment without elaborating
+any command. -/
+def parseAndInspectSpecCommands (ctx : Parser.InputContext)
+    (commandLikeKinds tacticLikeKinds : NameSet) (parserEnv : Environment)
+    (scopes : List ParseScope) (moduleName : Name)
+    (state : Parser.ModuleParserState) (messages : MessageLog)
+    (isModule : Bool := false) : IO Unit := do
+  let _ ← parseAndInspectSpecCommandsDecls ctx commandLikeKinds tacticLikeKinds
+    parserEnv scopes moduleName state messages isModule
 
 /-- Execute batched fail-closed `"spec-preflight"` across all
 `TargetRole::Specification` modules against the authenticated `Init` + `Std`
@@ -1492,6 +1625,7 @@ def preflightSpecs (j : Json) (foundation : Array Name) : IO Json := do
   validateGraph j env
   let (commandLikeKinds, tacticLikeKinds) ← collectSpecParserSets env
   let mut checked : Array Json := #[]
+  let mut userDecls : Array Json := #[]
   for (modStr, pathStr) in sources do
     let moduleName := modStr.toName
     let text ← IO.FS.readFile pathStr
@@ -1505,10 +1639,15 @@ def preflightSpecs (j : Json) (foundation : Array Name) : IO Json := do
     validateTargetImports moduleName.toString imports (allowModule := isModule)
     let rootScope : ParseScope :=
       { header := "", currNamespace := .anonymous, openDecls := [] }
-    parseAndInspectSpecCommands ctx commandLikeKinds tacticLikeKinds env
-      [rootScope] moduleName initial log (isModule := isModule)
+    let modDecls ←
+      parseAndInspectSpecCommandsDecls ctx commandLikeKinds tacticLikeKinds env
+        [rootScope] moduleName initial log (isModule := isModule)
     checked := checked.push (toJson moduleName)
-  return Json.mkObj [("checked", .arr checked)]
+    userDecls := userDecls ++ modDecls
+  return Json.mkObj [
+    ("checked", .arr checked),
+    ("userDeclarations", .arr userDecls)
+  ]
 
 /-- Top-level namespaces reserved for the Lean kernel and standard library.
 Non-sysroot modules cannot declare definitions or arbitrary theorems under

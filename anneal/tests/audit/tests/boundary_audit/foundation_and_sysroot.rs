@@ -1095,6 +1095,9 @@ fn rejects_spec_preflight_and_target_audit_admission_and_namespace_violations() 
         assert_eq!((err.code, err.phase.as_str()), (1, expected_phase), "e2e {label}: {err}");
         assert!(err.message.contains(expected_msg), "e2e {label}: {err}");
     }
+    // `build_req` overwrites `inputs/Spec.lean` in place; restore the clean
+    // source matching `base_req` before section 3 calls `inspect_target`.
+    fs::write(inputs.join("Spec.lean"), spec_ok_src).unwrap();
 
     let tstage = tgt_chk.stage().to_path_buf();
     let spec_pf_dir = tstage.join("src/spec-pf");

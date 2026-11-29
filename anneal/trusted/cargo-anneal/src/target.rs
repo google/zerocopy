@@ -32,8 +32,8 @@ use crate::{
         parse_ndjson_reader, plan_expected_export, plan_sysroot_pin_export,
         validate_ndjson_verdict, verify_ndjson_structure,
     },
-    sandbox::set_mode,
-    stage::Checker,
+    sandbox::{create_dir_mode, set_mode},
+    stage::{Checker, SpecPreflightCache},
     toolchain::{
         AdmittedToolchain, Failure, ImportEdge, Json, PreflightResult, TOOLCHAIN,
         collect_pinned_sysroot_module_artifacts, compute_unpinned_foundation_closure,
@@ -399,6 +399,117 @@ impl Checker {
         };
         self.invoke_inspector("spec-preflight", &req)
     }
+
+    /// Group specification `(module, path)` pairs by their transitive
+    /// `(foundation_graph, library_modules)` import closure, run batched
+    /// `"spec-preflight"` per closure, validate completeness, and return
+    /// `(checked_spec_modules, user_declarations)`.
+    fn inspect_spec_preflight_grouped(
+        &mut self,
+        spec_sources: &[(String, PathBuf)],
+        imports: &BTreeMap<String, Vec<ImportEdge>>,
+    ) -> Result<(Vec<String>, Vec<Json>), Failure> {
+        if spec_sources.is_empty() {
+            let empty_fnd = BTreeSet::new();
+            let empty_libs = BTreeSet::new();
+            let spec_pf = self.inspect_spec_preflight_with_closures(
+                &[],
+                Some(&empty_fnd),
+                Some(&empty_libs),
+            )?;
+            if spec_pf.get("checked").and_then(Json::as_array).is_none() {
+                return Err(Failure::operational(
+                    "spec-preflight",
+                    "missing checked specification inventory",
+                ));
+            }
+            return Ok((Vec::new(), Vec::new()));
+        }
+        type ClosureKey = (BTreeSet<String>, BTreeSet<String>);
+        let spec_groups: BTreeMap<ClosureKey, Vec<(String, PathBuf)>> = {
+            let adm = self.admitted()?;
+            let mut groups: BTreeMap<ClosureKey, Vec<(String, PathBuf)>> = BTreeMap::new();
+            for (spec_mod, spec_path) in spec_sources {
+                let mut visited_mods: BTreeSet<String> = BTreeSet::new();
+                let mut fnd: BTreeSet<String> = BTreeSet::new();
+                let mut libs: BTreeSet<String> = BTreeSet::new();
+                let mut queue: VecDeque<String> = VecDeque::from([spec_mod.clone()]);
+                while let Some(curr) = queue.pop_front() {
+                    if !visited_mods.insert(curr.clone()) {
+                        continue;
+                    }
+                    if adm.foundation_graph.contains_key(&curr) {
+                        fnd.insert(curr.clone());
+                    } else if adm.library_modules.contains(&curr) {
+                        libs.insert(curr.clone());
+                    }
+                    let edges = imports
+                        .get(&curr)
+                        .map(Vec::as_slice)
+                        .or_else(|| adm.graph.get(&curr).map(Vec::as_slice));
+                    if let Some(edges) = edges {
+                        for edge in edges {
+                            if !visited_mods.contains(&edge.module) {
+                                queue.push_back(edge.module.clone());
+                            }
+                        }
+                    }
+                }
+                groups
+                    .entry((fnd, libs))
+                    .or_default()
+                    .push((spec_mod.clone(), spec_path.clone()));
+            }
+            groups
+        };
+        let mut checked_specs: BTreeSet<String> = BTreeSet::new();
+        let mut preflight_user_decls: Vec<Json> = Vec::new();
+        for ((group_fnd, group_libs), group_sources) in &spec_groups {
+            let spec_pf = self.inspect_spec_preflight_with_closures(
+                group_sources,
+                Some(group_fnd),
+                Some(group_libs),
+            )?;
+            let group_checked: BTreeSet<&str> = spec_pf
+                .get("checked")
+                .and_then(Json::as_array)
+                .ok_or_else(|| {
+                    Failure::operational(
+                        "spec-preflight",
+                        "missing checked specification inventory",
+                    )
+                })?
+                .iter()
+                .filter_map(Json::as_str)
+                .collect();
+            if group_checked.len() != group_sources.len()
+                || !group_sources.iter().all(|(m, _)| group_checked.contains(m.as_str()))
+            {
+                return Err(Failure::operational(
+                    "spec-preflight",
+                    "incomplete specification preflight inventory",
+                ));
+            }
+            let group_decls =
+                spec_pf.get("userDeclarations").and_then(Json::as_array).ok_or_else(|| {
+                    Failure::operational(
+                        "spec-preflight",
+                        "missing specification userDeclarations inventory",
+                    )
+                })?;
+            preflight_user_decls.extend(group_decls.iter().cloned());
+            checked_specs.extend(group_checked.into_iter().map(str::to_owned));
+        }
+        if checked_specs.len() != spec_sources.len()
+            || !spec_sources.iter().all(|(m, _)| checked_specs.contains(m.as_str()))
+        {
+            return Err(Failure::operational(
+                "spec-preflight",
+                "incomplete specification preflight inventory",
+            ));
+        }
+        Ok((checked_specs.into_iter().collect(), preflight_user_decls))
+    }
 }
 
 /// Closed set of foundation axioms permitted in any `"target-audit"` report
@@ -698,6 +809,23 @@ impl Checker {
         request: &TargetAuditRequest,
         is_modules: &BTreeMap<String, bool>,
     ) -> Result<Json, Failure> {
+        self.inspect_target_with_modes_inner(request, is_modules, false)
+    }
+
+    fn inspect_target_with_modes_inner(
+        &mut self,
+        request: &TargetAuditRequest,
+        is_modules: &BTreeMap<String, bool>,
+        trust_cached_spec_digests: bool,
+    ) -> Result<Json, Failure> {
+        for m in request.modules.iter().filter(|m| m.role == TargetRole::Specification) {
+            if !target_name_valid(&m.module) {
+                return Err(Failure::policy(
+                    "target-input",
+                    format!("invalid target module name {}", m.module),
+                ));
+            }
+        }
         let proof_modules: BTreeSet<&str> = request
             .modules
             .iter()
@@ -723,6 +851,95 @@ impl Checker {
         })?;
         set_mode(&proof_export_host, 0o444)?;
 
+        let req_spec_digests: BTreeMap<String, String> = request
+            .modules
+            .iter()
+            .filter(|m| m.role == TargetRole::Specification)
+            .map(|m| (m.module.clone(), m.expected_sha256.clone()))
+            .collect();
+        let cache_hit = self
+            .spec_preflight_cache
+            .as_ref()
+            .filter(|cache| cache.spec_digests == req_spec_digests)
+            .map(|cache| (cache.checked_specs.clone(), cache.user_declarations.clone()));
+
+        let (spec_pf_mods, spec_pf_decls) = if let (true, Some(hit)) =
+            (trust_cached_spec_digests, &cache_hit)
+        {
+            hit.clone()
+        } else {
+            let mut staged_specs: Vec<(String, PathBuf)> = Vec::new();
+            let mut seen_specs: BTreeSet<String> = BTreeSet::new();
+            let pf_run_id = self.next_counter();
+            let pf_dir = self.stage.join(format!("spec-pf-{pf_run_id:03}"));
+            let spec_modules: Vec<&TargetModule> =
+                request.modules.iter().filter(|m| m.role == TargetRole::Specification).collect();
+            if !spec_modules.is_empty() {
+                create_dir_mode(&pf_dir, 0o700)?;
+            }
+            for m in spec_modules {
+                if !seen_specs.insert(m.module.clone()) {
+                    return Err(Failure::policy(
+                        "target-input",
+                        format!("duplicate specification module {}", m.module),
+                    ));
+                }
+                if !is_sha256_hex(&m.expected_sha256) {
+                    return Err(Failure::policy("target-input", "invalid source digest"));
+                }
+                let dest = pf_dir.join(format!("{}.lean", m.module.replace('.', "/")));
+                stage_regular_file(&m.source, &dest, "target-input")?;
+                if !sha256_file(&dest, "target-input")?.eq_ignore_ascii_case(&m.expected_sha256) {
+                    return Err(Failure::policy(
+                        "target-input",
+                        format!("source digest differs for {}", m.module),
+                    ));
+                }
+                set_mode(&dest, 0o444)?;
+                staged_specs.push((m.module.clone(), dest));
+            }
+            if let Some(hit) = cache_hit {
+                hit
+            } else {
+                let mut spec_imports = BTreeMap::new();
+                if !staged_specs.is_empty() {
+                    let headers: PreflightResult =
+                        serde_json::from_value(self.inspect_headers(&staged_specs)?)
+                            .map_err(|e| Failure::operational("headers", e.to_string()))?;
+                    for header in headers.headers {
+                        if !seen_specs.contains(&header.module)
+                            || spec_imports.contains_key(&header.module)
+                        {
+                            return Err(Failure::policy(
+                                "headers",
+                                "duplicate or foreign source header",
+                            ));
+                        }
+                        spec_imports.insert(header.module, header.imports);
+                    }
+                    if spec_imports.len() != staged_specs.len() {
+                        return Err(Failure::policy(
+                            "headers",
+                            "incomplete target source header inventory",
+                        ));
+                    }
+                }
+                match self.inspect_spec_preflight_grouped(&staged_specs, &spec_imports) {
+                    Ok((mods, decls)) => (mods, decls),
+                    // Direct `InspectorRequest::TargetAudit` defense-in-depth
+                    // callers bypass `elaborate_target` to test `target-audit`
+                    // gates on compiled `.olean`s whose raw source may violate
+                    // `spec-preflight` (`code == 1`). Propagate operational
+                    // failures (`code != 1`) and digest/header rejections above
+                    // immediately; on `code == 1`, let `target-audit` run its
+                    // `.olean` gates while `resolveAuthoredSpecDefs` fails
+                    // closed at the end.
+                    Err(err) if err.code == 1 => (Vec::new(), Vec::new()),
+                    Err(err) => return Err(err),
+                }
+            }
+        };
+
         // Step 2: Run `"target-audit"` with ZERO `Proof` `.olean` artifacts in
         // either `artifacts` or its sandbox mount namespace.
         let audit_req = {
@@ -743,6 +960,8 @@ impl Checker {
                 "graph": &adm.graph,
                 "axioms": &adm.axioms,
                 "proofExportPath": proof_export_host.to_string_lossy(),
+                "specPreflightMods": spec_pf_mods,
+                "specPreflightDecls": spec_pf_decls,
                 "target": &inspector_target,
             })
         };
@@ -1215,96 +1434,19 @@ impl Checker {
             .map(|(m, p)| (m.clone(), p.clone()))
             .collect();
         on_progress(TargetProgress::SpecPreflight { module_count: spec_sources.len() });
-        if spec_sources.is_empty() {
-            let empty_fnd = BTreeSet::new();
-            let empty_libs = BTreeSet::new();
-            let spec_pf = self.inspect_spec_preflight_with_closures(
-                &[],
-                Some(&empty_fnd),
-                Some(&empty_libs),
-            )?;
-            if spec_pf.get("checked").and_then(Json::as_array).is_none() {
-                return Err(Failure::operational(
-                    "spec-preflight",
-                    "missing checked specification inventory",
-                ));
-            }
-        } else {
-            type ClosureKey = (BTreeSet<String>, BTreeSet<String>);
-            let spec_groups: BTreeMap<ClosureKey, Vec<(String, PathBuf)>> = {
-                let adm = self.admitted()?;
-                let mut groups: BTreeMap<ClosureKey, Vec<(String, PathBuf)>> = BTreeMap::new();
-                for (spec_mod, spec_path) in &spec_sources {
-                    let mut visited_mods: BTreeSet<String> = BTreeSet::new();
-                    let mut fnd: BTreeSet<String> = BTreeSet::new();
-                    let mut libs: BTreeSet<String> = BTreeSet::new();
-                    let mut queue: VecDeque<String> = VecDeque::from([spec_mod.clone()]);
-                    while let Some(curr) = queue.pop_front() {
-                        if !visited_mods.insert(curr.clone()) {
-                            continue;
-                        }
-                        if adm.foundation_graph.contains_key(&curr) {
-                            fnd.insert(curr.clone());
-                        } else if adm.library_modules.contains(&curr) {
-                            libs.insert(curr.clone());
-                        }
-                        let edges = imports
-                            .get(&curr)
-                            .map(Vec::as_slice)
-                            .or_else(|| adm.graph.get(&curr).map(Vec::as_slice));
-                        if let Some(edges) = edges {
-                            for edge in edges {
-                                if !visited_mods.contains(&edge.module) {
-                                    queue.push_back(edge.module.clone());
-                                }
-                            }
-                        }
-                    }
-                    groups
-                        .entry((fnd, libs))
-                        .or_default()
-                        .push((spec_mod.clone(), spec_path.clone()));
-                }
-                groups
-            };
-            let mut checked_specs: BTreeSet<String> = BTreeSet::new();
-            for ((group_fnd, group_libs), group_sources) in &spec_groups {
-                let spec_pf = self.inspect_spec_preflight_with_closures(
-                    group_sources,
-                    Some(group_fnd),
-                    Some(group_libs),
-                )?;
-                let group_checked: BTreeSet<&str> = spec_pf
-                    .get("checked")
-                    .and_then(Json::as_array)
-                    .ok_or_else(|| {
-                        Failure::operational(
-                            "spec-preflight",
-                            "missing checked specification inventory",
-                        )
-                    })?
-                    .iter()
-                    .filter_map(Json::as_str)
-                    .collect();
-                if group_checked.len() != group_sources.len()
-                    || !group_sources.iter().all(|(m, _)| group_checked.contains(m.as_str()))
-                {
-                    return Err(Failure::operational(
-                        "spec-preflight",
-                        "incomplete specification preflight inventory",
-                    ));
-                }
-                checked_specs.extend(group_checked.into_iter().map(str::to_owned));
-            }
-            if checked_specs.len() != spec_sources.len()
-                || !spec_sources.iter().all(|(m, _)| checked_specs.contains(m.as_str()))
-            {
-                return Err(Failure::operational(
-                    "spec-preflight",
-                    "incomplete specification preflight inventory",
-                ));
-            }
-        }
+        let (checked_specs_vec, preflight_user_decls) =
+            self.inspect_spec_preflight_grouped(&spec_sources, &imports)?;
+        let spec_digests: BTreeMap<String, String> = filtered_request
+            .modules
+            .iter()
+            .filter(|m| m.role == TargetRole::Specification)
+            .map(|m| (m.module.clone(), m.expected_sha256.clone()))
+            .collect();
+        self.spec_preflight_cache = Some(SpecPreflightCache {
+            spec_digests,
+            checked_specs: checked_specs_vec,
+            user_declarations: preflight_user_decls,
+        });
         // Compilation consumes authenticated private copies and explicit
         // imported artifacts across the verified module DAG inside `ExecSeal`.
         self.compiled_roles = roles.clone();
@@ -1365,7 +1507,7 @@ impl Checker {
                      nanoda_bin, con-ron, con-leche, and lean4lean",
                 ));
             }
-            self.inspect_target_with_modes(&filtered_request, &is_module)?
+            self.inspect_target_with_modes_inner(&filtered_request, &is_module, true)?
         };
         let mut provenance = Vec::new();
         for module in &filtered_request.modules {

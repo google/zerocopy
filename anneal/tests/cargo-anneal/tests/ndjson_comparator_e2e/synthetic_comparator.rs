@@ -568,7 +568,7 @@ if "--run" in args:
             "Init.Tactics": [edge("Init.Prelude")],
         }}}}
     elif mode == "spec-preflight":
-        res = {{"checked": [m for m, _ in req["sources"]]}}
+        res = {{"checked": [m for m, _ in req["sources"]], "userDeclarations": []}}
     elif mode == "sysroot-consts":
         res = {{"sysrootConsts": [["Init.Core", ["Classical.choice", "Quot.sound", "propext"]]]}}
     elif mode == "target-consts":

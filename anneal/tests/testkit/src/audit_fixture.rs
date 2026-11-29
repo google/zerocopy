@@ -671,7 +671,7 @@ if prog == "lean":
                "Captured": ["Captured.program"], "Spec": ["Spec.specs"], "Expected": ["Expected.claim"]}}
         res = ({{"headers": [{{"module": k, "imports": [], "isModule": False}} for k, _ in req["sources"]]}} if m == "headers" else
                {{"graph": {{**{{k: ([edge("Init.Prelude")] if k != "Init.Prelude" else []) for k in fnd}}, "Init.Core": [edge(k) for k in fnd]}}}} if m == "resolve-imports" else
-               {{"checked": [k for k, _ in req["sources"]]}} if m == "spec-preflight" else
+               {{"checked": [k for k, _ in req["sources"]], "userDeclarations": []}} if m == "spec-preflight" else
                {{"sysrootConsts": [["Init.Core", ["Classical.choice", "Quot.sound", "propext"]]]}} if m == "sysroot-consts" else
                {{"targetConsts": [[k, lst.get(k, []), [], []] for k, _ in req["targets"]]}})
         pathlib.Path(args[i + 3]).write_text(json.dumps({{"ok": True, "result": res}}))
