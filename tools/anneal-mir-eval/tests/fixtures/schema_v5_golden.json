@@ -1,0 +1,70 @@
+{
+  "schema_version": 5,
+  "compiler": {
+    "commit": "<normalized-compiler-commit>",
+    "version": "<normalized-compiler-version>",
+    "sysroot": "<normalized-sysroot>",
+    "rustc_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "driver": {"linkage": "dynamic_dso", "driver_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "dso_digests": {}}
+  },
+  "configuration": {
+    "crate_root": "lib.rs",
+    "crate_name": "schema_v5_golden",
+    "crate_type": "lib",
+    "panic": "unwind",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [],
+    "env": {},
+    "opt_level": 0,
+    "debug_assertions": false,
+    "overflow_checks": false,
+    "mir_preserve_ub": true,
+    "pointer_bits": 64,
+    "endian": "little",
+    "declared_source_files": ["lib.rs"]
+  },
+  "source_files": [
+    {"path": "lib.rs", "sha256": "eb89ab797ad88e65df462d5c65e37fe5d166a9a82341b38b75c6f535a2a2bcdf", "read_kind": "text"}
+  ],
+  "census": [
+    {"def_id": 0, "path": "", "kind": "Mod", "has_body": false, "selected": false, "required": false},
+    {"def_id": 1, "path": "core", "kind": "ExternCrate", "has_body": false, "selected": false, "required": false},
+    {"def_id": 2, "path": "{use#0}", "kind": "Use", "has_body": false, "selected": false, "required": false},
+    {"def_id": 3, "path": "tag_add", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+    {"def_id": 4, "path": "slice_byte", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+    {"def_id": 5, "path": "bytes_and_rodata", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+    {"def_id": 6, "path": "bytes_and_rodata::{constant#0}", "kind": "AnonConst", "has_body": true, "selected": false, "required": true},
+    {"def_id": 7, "path": "call_tag_add", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+    {"def_id": 8, "path": "ptr_add", "kind": "Fn", "has_body": true, "selected": true, "required": true},
+    {"def_id": 9, "path": "Tag", "kind": "Enum", "has_body": false, "selected": false, "required": true},
+    {"def_id": 10, "path": "Tag::Zero", "kind": "Variant", "has_body": false, "selected": false, "required": false},
+    {"def_id": 11, "path": "Tag::Zero", "kind": "Ctor(Variant, Const)", "has_body": false, "selected": false, "required": false},
+    {"def_id": 12, "path": "Tag::Zero::{constant#0}", "kind": "AnonConst", "has_body": true, "selected": false, "required": true},
+    {"def_id": 13, "path": "Tag::One", "kind": "Variant", "has_body": false, "selected": false, "required": false},
+    {"def_id": 14, "path": "Tag::One", "kind": "Ctor(Variant, Const)", "has_body": false, "selected": false, "required": false},
+    {"def_id": 15, "path": "Tag::One::{constant#0}", "kind": "AnonConst", "has_body": true, "selected": false, "required": true},
+    {"def_id": 16, "path": "<Tag as core::clone::TrivialClone>", "kind": "Impl { of_trait: true }", "has_body": false, "selected": false, "required": true},
+    {"def_id": 17, "path": "<Tag as core::clone::Clone>", "kind": "Impl { of_trait: true }", "has_body": false, "selected": false, "required": true},
+    {"def_id": 18, "path": "<Tag as core::clone::Clone>::clone", "kind": "AssocFn", "has_body": true, "selected": false, "required": true},
+    {"def_id": 19, "path": "<Tag as core::marker::Copy>", "kind": "Impl { of_trait: true }", "has_body": false, "selected": false, "required": true},
+    {"def_id": 20, "path": "slice_byte::'_", "kind": "LifetimeParam", "has_body": false, "selected": false, "required": false},
+    {"def_id": 21, "path": "<Tag as core::clone::Clone>::clone::'_", "kind": "LifetimeParam", "has_body": false, "selected": false, "required": false}
+  ],
+  "selected": [
+    {"def_id": 3, "path": "tag_add", "body_index": 0},
+    {"def_id": 4, "path": "slice_byte", "body_index": 1},
+    {"def_id": 5, "path": "bytes_and_rodata", "body_index": 2},
+    {"def_id": 7, "path": "call_tag_add", "body_index": 3},
+    {"def_id": 8, "path": "ptr_add", "body_index": 4}
+  ],
+  "unsupported": [],
+  "program": {
+    "scope": {"kind": "selected_unit", "roots": ["bytes_and_rodata", "call_tag_add", "ptr_add", "slice_byte", "tag_add"]},
+    "overflow_checks": false,
+    "panic": "unwind",
+    "has_local_panic_handler": false,
+    "mir_profile_version": 2,
+    "bodies": [{"arg_count": 2, "is_unsafe": false, "local_tys": [{"kind": "option", "elem": {"kind": "int", "signed": false, "width": "i32"}}, {"kind": "enum", "id": 933338508, "discr_width": "i8", "discr_signed": false, "tag_repr": {"kind": "scalar", "width": "i8", "signed": false}, "discriminants": ["0", "1"]}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "int", "width": "i8", "signed": false}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "int", "width": "i32", "signed": false}], "blocks": [{"statements": [{"kind": "storage_live", "local": 3}, {"kind": "place_mention", "local": 1}, {"kind": "assign", "local": 4, "value": {"kind": "discriminant", "place": {"local": 1, "projection": []}}}], "terminator": {"kind": "switch_int", "operand": {"kind": "move", "local": 4}, "targets": [["0", 3], ["1", 2]], "otherwise": 1}}, {"statements": [], "terminator": {"kind": "unreachable"}}, {"statements": [{"kind": "assign", "local": 3, "value": {"kind": "use", "operand": {"kind": "constant", "ty": {"kind": "int", "width": "i32", "signed": false}, "lit": {"kind": "scalar", "bits": "1"}}, "with_retag": true}}], "terminator": {"kind": "goto", "block": 4}}, {"statements": [{"kind": "assign", "local": 3, "value": {"kind": "use", "operand": {"kind": "copy", "local": 2}, "with_retag": true}}], "terminator": {"kind": "goto", "block": 4}}, {"statements": [{"kind": "storage_live", "local": 5}, {"kind": "assign", "local": 5, "value": {"kind": "use", "operand": {"kind": "copy", "local": 3}, "with_retag": true}}, {"kind": "storage_live", "local": 6}, {"kind": "assign", "local": 6, "value": {"kind": "use", "operand": {"kind": "copy", "local": 2}, "with_retag": true}}], "terminator": {"kind": "core_call", "op": {"kind": "num_checked_add", "width": "i32", "signed": false}, "args": [{"kind": "move", "local": 5}, {"kind": "move", "local": 6}], "dst": {"local": 0, "projection": []}, "target": 5, "unwind": "continue"}}, {"statements": [{"kind": "storage_dead", "local": 6}, {"kind": "storage_dead", "local": 5}, {"kind": "storage_dead", "local": 3}], "terminator": {"kind": "ret"}}], "identity": "rust-path-v1::tag_add"}, {"arg_count": 1, "is_unsafe": false, "local_tys": [{"kind": "int", "width": "i8", "signed": false}, {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "slice"}}, {"kind": "int", "width": "isize", "signed": false}, {"kind": "int", "width": "isize", "signed": false}, {"kind": "bool"}], "blocks": [{"statements": [{"kind": "storage_live", "local": 2}, {"kind": "assign", "local": 2, "value": {"kind": "use", "operand": {"kind": "constant", "ty": {"kind": "int", "width": "isize", "signed": false}, "lit": {"kind": "scalar", "bits": "0"}}, "with_retag": true}}, {"kind": "assign", "local": 3, "value": {"kind": "unary", "op": "ptr_metadata", "operand": {"kind": "copy", "local": 1}}}, {"kind": "assign", "local": 4, "value": {"kind": "binary", "op": "lt", "left": {"kind": "copy", "local": 2}, "right": {"kind": "copy", "local": 3}}}], "terminator": {"kind": "assert", "cond": {"kind": "move", "local": 4}, "expected": true, "msg": {"kind": "bounds_check"}, "target": 1, "unwind": "continue"}}, {"statements": [{"kind": "assign", "local": 0, "value": {"kind": "use", "operand": {"kind": "copy_place", "place": {"local": 1, "projection": [{"kind": "deref"}, {"kind": "index", "local": 2}]}}, "with_retag": true}}, {"kind": "storage_dead", "local": 2}], "terminator": {"kind": "ret"}}], "identity": "rust-path-v1::slice_byte"}, {"arg_count": 1, "is_unsafe": false, "local_tys": [{"kind": "tuple", "fields": [{"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "array", "len": 4}, {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "slice"}}]}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "array", "elem": {"kind": "int", "signed": false, "width": "i8"}, "len": 4}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "slice"}}, {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "array", "len": 2}}, {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "array", "len": 2}}], "blocks": [{"statements": [{"kind": "storage_live", "local": 2}, {"kind": "storage_live", "local": 3}, {"kind": "assign", "local": 3, "value": {"kind": "use", "operand": {"kind": "copy", "local": 1}, "with_retag": true}}], "terminator": {"kind": "core_call", "op": {"kind": "int_to_le_bytes", "int_ty": {"width": "i32", "signed": false}}, "args": [{"kind": "move", "local": 3}], "dst": {"local": 2, "projection": []}, "target": 1, "unwind": "continue"}}, {"statements": [{"kind": "storage_dead", "local": 3}, {"kind": "storage_live", "local": 4}, {"kind": "storage_live", "local": 5}, {"kind": "storage_live", "local": 6}, {"kind": "assign", "local": 6, "value": {"kind": "use_retag", "operand": {"kind": "constant", "ty": {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "array", "len": 2}}, "lit": {"kind": "rodata_ref", "bytes": [{"kind": "init", "byte": 97}, {"kind": "init", "byte": 98}], "align_log2": 0, "offset_bytes": 0, "slice_len": null}}}}, {"kind": "assign", "local": 5, "value": {"kind": "ref", "mutability": "shared", "place": {"local": 6, "projection": [{"kind": "deref"}]}}}, {"kind": "assign", "local": 4, "value": {"kind": "cast", "cast_kind": "unsize", "operand": {"kind": "move", "local": 5}, "ty": {"kind": "ref", "mutability": "shared", "pointee": {"elem": {"kind": "int", "signed": false, "width": "i8"}, "kind": "slice"}}}}, {"kind": "storage_dead", "local": 5}, {"kind": "assign", "local": 0, "value": {"kind": "aggregate_tuple", "fields": [{"kind": "move", "local": 2}, {"kind": "move", "local": 4}]}}, {"kind": "storage_dead", "local": 4}, {"kind": "storage_dead", "local": 2}, {"kind": "storage_dead", "local": 6}], "terminator": {"kind": "ret"}}], "identity": "rust-path-v1::bytes_and_rodata"}, {"arg_count": 2, "is_unsafe": false, "local_tys": [{"kind": "option", "elem": {"kind": "int", "signed": false, "width": "i32"}}, {"kind": "enum", "id": 933338508, "discr_width": "i8", "discr_signed": false, "tag_repr": {"kind": "scalar", "width": "i8", "signed": false}, "discriminants": ["0", "1"]}, {"kind": "int", "width": "i32", "signed": false}, {"kind": "enum", "id": 933338508, "discr_width": "i8", "discr_signed": false, "tag_repr": {"kind": "scalar", "width": "i8", "signed": false}, "discriminants": ["0", "1"]}, {"kind": "int", "width": "i32", "signed": false}], "blocks": [{"statements": [{"kind": "storage_live", "local": 3}, {"kind": "assign", "local": 3, "value": {"kind": "use", "operand": {"kind": "copy", "local": 1}, "with_retag": true}}, {"kind": "storage_live", "local": 4}, {"kind": "assign", "local": 4, "value": {"kind": "use", "operand": {"kind": "copy", "local": 2}, "with_retag": true}}], "terminator": {"kind": "call", "callee": 0, "args": [{"kind": "move", "local": 3}, {"kind": "move", "local": 4}], "dst": 0, "target": 1, "unwind": "continue"}}, {"statements": [{"kind": "storage_dead", "local": 4}, {"kind": "storage_dead", "local": 3}], "terminator": {"kind": "ret"}}], "identity": "rust-path-v1::call_tag_add"}, {"arg_count": 1, "is_unsafe": true, "local_tys": [{"kind": "raw_ptr", "mutability": "shared", "pointee": {"kind": "int", "signed": false, "width": "i8"}}, {"kind": "raw_ptr", "mutability": "shared", "pointee": {"kind": "int", "signed": false, "width": "i8"}}, {"kind": "raw_ptr", "mutability": "shared", "pointee": {"kind": "int", "signed": false, "width": "i8"}}], "blocks": [{"statements": [{"kind": "storage_live", "local": 2}, {"kind": "assign", "local": 2, "value": {"kind": "use", "operand": {"kind": "copy", "local": 1}, "with_retag": true}}], "terminator": {"kind": "core_call", "op": {"kind": "ptr_add", "mutability": "shared", "pointee": {"kind": "int", "width": "i8", "signed": false}}, "args": [{"kind": "move", "local": 2}, {"kind": "constant", "ty": {"kind": "int", "width": "isize", "signed": false}, "lit": {"kind": "scalar", "bits": "1"}}], "dst": {"local": 0, "projection": []}, "target": 1, "unwind": "continue"}}, {"statements": [{"kind": "storage_dead", "local": 2}], "terminator": {"kind": "ret"}}], "identity": "rust-path-v1::ptr_add"}]
+  }
+}
