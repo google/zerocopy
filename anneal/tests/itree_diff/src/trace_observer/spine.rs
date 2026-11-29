@@ -193,3 +193,81 @@ impl EnvSchedule {
         self.global.len() + self.per_callee.values().map(VecDeque::len).sum::<usize>()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observable_spine_projections_and_digest() {
+        let enter = ObservableEvent::CallEnter {
+            callee: "f".into(),
+            arg_bytes: vec![vec![Some(1)]],
+            arg_reprs: vec!["1u8".into()],
+        };
+        let branch = ObservableEvent::BranchTag { block: 1, discr: "0".into(), target: 2 };
+        let check = ObservableEvent::CallerFrameCheck {
+            point: "post".into(),
+            locals_preserved: true,
+            allocs_preserved: false,
+            preserved: false,
+        };
+        let ret = ObservableEvent::CallReturn {
+            callee: "f".into(),
+            ret_bytes: vec![Some(2)],
+            ret_repr: "2u8".into(),
+        };
+        let unwind = ObservableEvent::CallUnwind { callee: "f".into(), reason: "p".into() };
+        let spine = ObservableSpine {
+            events: vec![enter.clone(), branch, check.clone(), ret.clone(), unwind.clone()],
+        };
+        assert_eq!(spine.erased_call_spine(), vec![enter.clone(), ret.clone(), unwind]);
+        assert_eq!(
+            spine.erased_branch_spine(),
+            vec![enter, check, ret.clone(), spine.events[4].clone()]
+        );
+        assert_eq!(spine.branch_tags(), vec![(1, "0".into(), 2)]);
+        assert_eq!(spine.caller_frame_checks(), vec![("post".into(), true, false, false)]);
+        let hex = spine.digest_hex();
+        assert_eq!(hex.len(), 64);
+        assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(hex, spine.digest_hex());
+        let other = ObservableSpine {
+            events: vec![
+                ret,
+                ObservableEvent::CallUnwind { callee: "f".into(), reason: "q".into() },
+            ],
+        };
+        assert_ne!(hex, other.digest_hex());
+    }
+
+    #[test]
+    fn env_action_serde_and_schedule_routing() {
+        for (act, tag) in [
+            (EnvAction::ReturnBytes(vec![7, 8]), r#""action":"return_bytes""#),
+            (EnvAction::Unwind { message: "u".into() }, r#""action":"unwind""#),
+            (EnvAction::Abort { reason: "a".into() }, r#""action":"abort""#),
+        ] {
+            let s = serde_json::to_string(&act).unwrap();
+            assert!(s.contains(tag), "{s}");
+            assert_eq!(serde_json::from_str::<EnvAction>(&s).unwrap(), act);
+        }
+
+        let mut sched = EnvSchedule::default();
+        assert!(sched.is_empty());
+        assert_eq!(sched.remaining_count(), 0);
+        sched.push_callee("f", EnvAction::ReturnBytes(vec![1]));
+        assert_eq!(sched.remaining_count(), 1);
+        assert!(!sched.is_empty());
+        sched.push_callee("f", EnvAction::ReturnBytes(vec![2]));
+        sched.push_global(EnvAction::Unwind { message: "g1".into() });
+        sched.push_global(EnvAction::Abort { reason: "g2".into() });
+        assert_eq!(sched.remaining_count(), 4);
+        assert_eq!(sched.pop_for("other"), Some(EnvAction::Unwind { message: "g1".into() }));
+        assert_eq!(sched.pop_for("f"), Some(EnvAction::ReturnBytes(vec![1])));
+        assert_eq!(sched.pop_for("f"), Some(EnvAction::ReturnBytes(vec![2])));
+        assert_eq!(sched.pop_for("f"), Some(EnvAction::Abort { reason: "g2".into() }));
+        assert!(sched.is_empty());
+        assert_eq!(sched.pop_for("f"), None);
+    }
+}
