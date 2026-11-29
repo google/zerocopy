@@ -534,24 +534,26 @@ structure EquivPartitionContract
       (changes.map (fun s => s.when) ++ drops.map (fun d => d.when))
   dropWitnesses :
     ∀ d, d ∈ drops → DropSupportWitness dBase d
+  adapterCovers :
+    ∀ qB, dBase qB → (∀ d, d ∈ drops → ¬ d.when qB) → adapter.dom qB
   sourceWitness :
     SourceNonUBWitness MBase pBase
-      (fun q => dBase q ∧ adapter.dom q ∧ ∀ d, d ∈ drops → ¬ d.when q) changes
+      (fun q => dBase q ∧ ∀ d, d ∈ drops → ¬ d.when q) changes
   defaultRefines :
     ∀ qB qH,
       dBase qB →
       (∀ d, d ∈ drops → ¬ d.when qB) →
       (∀ s, s ∈ changes → ¬ s.when qB) →
-      adapter.dom qB → adapter.relIn qB qH →
+      adapter.relIn qB qH →
       ExecUbRefines MBase MHead pBase pHead qB qH rel
   changeBaseChars :
     ∀ s, s ∈ changes →
       BaseCharacterization MBase pBase
-        (fun q => dBase q ∧ adapter.dom q ∧ ∀ d, d ∈ drops → ¬ d.when q) s
+        (fun q => dBase q ∧ ∀ d, d ∈ drops → ¬ d.when q) s
   changeHeadObls :
     ∀ s, s ∈ changes → ∀ qB qH,
       dBase qB → (∀ d, d ∈ drops → ¬ d.when qB) →
-      s.when qB → adapter.dom qB → adapter.relIn qB qH →
+      s.when qB → adapter.relIn qB qH →
       MHead.wellFormed pHead qH ∧
         (MHead.diverges pHead qH ↔ MBase.diverges pBase qB) ∧
         ∀ oH, MHead.produces pHead qH oH → s.newClaim qH oH
@@ -611,7 +613,7 @@ theorem refute_equivPartitionContract_of_default_disagreement
     (hDBase : dBase qB)
     (hNoDrop : ∀ d, d ∈ drops → ¬ d.when qB)
     (hNoChange : ∀ s, s ∈ changes → ¬ s.when qB)
-    (hADom : adapter.dom qB) (hRelIn : adapter.relIn qB qM)
+    (hRelIn : adapter.relIn qB qM)
     (hWfB : MBase.wellFormed pBase qB)
     (hNoUBB : ¬ MBase.faultsUB pBase qB)
     (hUniqB : ∀ oB', MBase.produces pBase qB oB' → oB' = oB)
@@ -621,7 +623,7 @@ theorem refute_equivPartitionContract_of_default_disagreement
         changes drops := by
   intro hC
   exact refute_execUbRefines_of_disagreement hWfB hNoUBB hUniqB hProdM
-    hDisagree (hC.defaultRefines qB qM hDBase hNoDrop hNoChange hADom hRelIn)
+    hDisagree (hC.defaultRefines qB qM hDBase hNoDrop hNoChange hRelIn)
 
 /-- Lift a default-slice head-fault Pole-B refutation to the whole
 `EquivPartitionContract`, proving mutant `pMut` is killed by the contract. -/
@@ -638,13 +640,33 @@ theorem refute_equivPartitionContract_of_default_not_headWf
     (hDBase : dBase qB)
     (hNoDrop : ∀ d, d ∈ drops → ¬ d.when qB)
     (hNoChange : ∀ s, s ∈ changes → ¬ s.when qB)
-    (hADom : adapter.dom qB) (hRelIn : adapter.relIn qB qM)
+    (hRelIn : adapter.relIn qB qM)
     (hBad : ¬ MHead.wellFormed pMut qM) :
     ¬ EquivPartitionContract MBase MHead pBase pMut dBase adapter rel
         changes drops := by
   intro hC
   exact refute_execUbRefines_of_not_headWf hBad
-    (hC.defaultRefines qB qM hDBase hNoDrop hNoChange hADom hRelIn)
+    (hC.defaultRefines qB qM hDBase hNoDrop hNoChange hRelIn)
+
+/-- A partial `InputAdapter` cannot silently drop an undeclared base-domain
+input: any `qB` in `dBase` outside `drops` with `¬ adapter.dom qB` refutes
+`EquivPartitionContract`. -/
+theorem refute_equivPartitionContract_of_uncovered_base
+    {PB BB SB QB RB MB PH BH SH QH RH MH : Type}
+    {MBase : ExecutionModel PB BB SB QB RB MB}
+    {MHead : ExecutionModel PH BH SH QH RH MH}
+    {pBase : PB} {pHead : PH} {dBase : QB → Prop}
+    {adapter : InputAdapter QB QH}
+    {rel : ComposableOutcomeRel RB MB RH MH}
+    {changes : List (ChangeSlice QB RB MB QH RH MH)}
+    {drops : List (DropSupportSlice QB)}
+    {qB : QB}
+    (hDBase : dBase qB)
+    (hNoDrop : ∀ d, d ∈ drops → ¬ d.when qB)
+    (hNotDom : ¬ adapter.dom qB) :
+    ¬ EquivPartitionContract MBase MHead pBase pHead dBase adapter rel
+        changes drops :=
+  fun hC => hNotDom (hC.adapterCovers qB hDBase hNoDrop)
 
 end Anneal.SafeTwin
 
