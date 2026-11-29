@@ -24,52 +24,31 @@ public section
 /-!
 # Profile v2 Adapter- and Observation-Aware `SafeTwin` (`Anneal.SafeTwin.V2`)
 
-Extends `Anneal.SafeTwin.Equiv` from Profile v1 exact scalar equivalence to
-Profile v2 (`CallerMemory`, references, slices, raw pointers) with explicit
-input coupling, `AllocId` alpha-equivalence (`alloc_alpha`), and fixed-polarity
-observation non-vacuity (`ObsNonTrivial`):
+Extends `Anneal.SafeTwin.Equiv` to Profile v2 (`CallerMemory`, references,
+slices, raw pointers) with input coupling, `AllocId` alpha-equivalence, and
+fixed-polarity non-vacuity:
 
-1. **Input Coupling (`InputAdapter`) & `SimConv` Bridge:**
-   - `InputAdapter Q₁ Q₂` packages an explicit validity domain `dom : Q₁ → Prop`
-     (e.g. pointer-validity domains for partial adapters such as
-     `c_ptr_len_to_slice`), an input relation `relIn : Q₁ → Q₂ → Prop`, and
-     domain totality `∀ q₁, dom q₁ → ∃ q₂, relIn q₁ q₂`.
-   - Provides total-function, partial-function, identity, composition, and
-     `Trusted.Framework.SimConv` constructors without conflating input coupling
-     with operational UB-freedom.
-2. **Observation Quotienting & `AllocId` Alpha-Renaming (`AllocAlpha`,
-   `CallerMemAlphaRel`, `TerminalOutAlphaRel`):**
-   - Bijective `AllocId` renaming (`AllocAlpha`) with reflexivity, symmetry, and
-     transitivity (`[]` axioms), lifted over `AllocByte`, `Allocation`, and
-     `CallerMemory` (matching allocations in list order) via structural
-     inductive `ListRel` (`0` `._unsafe_rec`).
-   - Internal scratch allocations are already projected out of `CallerMemory`;
-     `CallerMemAlphaEquiv` quotients out caller `AllocId` numbering while
-     preserving caller byte mutations, mutability, alignment, liveness, return
-     values, and terminal kinds (`.returned`, `.unwound`, `.aborted`).
-3. **Profile v2 Relational Equivalence (`SafeTwinV2QueryEquiv`,
-   `TotalSafeTwinV2BodyEquiv`):**
-   - Enforces `WellFormedV2` on both programs, bidirectional `BehaviorV2` parity
-     modulo `relOut : TerminalOut → TerminalOut → Prop`, and bidirectional
-     `DivergesV2` parity across coupled queries `(qSafe, qCand)`.
-   - Discharges `Trusted.MirSemantics.BodyVerifiedV2` via
-     `bodyVerifiedV2_of_totalSafeTwinV2BodyEquiv` and bridges asymmetric-fuel
-     `execProgV2` executions via `safeTwinV2QueryEquiv_of_execProgV2`.
-4. **Fixed-Polarity Non-Vacuity & Concrete Pole-B Refutation (`ObsNonTrivial`,
-   `refute_safeTwinV2QueryEquiv_of_execV2`):**
-   - Avoids the fibre-insensitivity and subsingleton traps in
-     `Anneal.Core.SpecRealizability`
-     (`not_dichotomyModuloObservation_of_fibre_insensitive` and
-     `not_postconditionDichotomy_of_subsingleton`) by distinguishing pairwise
-     output variation (`PairwiseObsNonTrivial`) and in-place mutator state
-     change (`MutatorObsNonTrivial`, covering unit-returning mutators like
-     `FromZeros::zero(&mut self)`) while allowing genuinely constant-output
-     functions to rely on concrete mutation refutations.
-   - Provides constructive Pole-B refutation theorems from `execProgV2` outcome
-     disagreement or Profile v2 faults (`refute_safeTwinV2QueryEquiv_of_execV2`,
-     `refute_safeTwinV2QueryEquiv_of_faultV2`,
-     `refute_totalSafeTwinV2BodyEquiv_of_execV2`,
-     `refute_totalSafeTwinV2BodyEquiv_of_faultV2`).
+1. **Input Coupling (`InputAdapter`) & `SimConv` Bridge:** Explicit domain
+   `dom`, relation `relIn`, and `totalOnDom`, with total/partial/identity/comp
+   and `Trusted.Framework.SimConv` constructors.
+2. **`AllocId` Alpha-Renaming (`AllocAlpha`, `CallerMemAlphaEquiv`,
+   `TerminalOutAlphaRel`):** Bijective `AllocId` renaming (`[]` axioms) lifted
+   over `AllocByte`, `Allocation`, and `CallerMemory` via inductive `ListRel`
+   (`0` `._unsafe_rec`), quotienting caller `AllocId` numbering while preserving
+   bytes, mutability, alignment, liveness, return values, and terminal kinds.
+3. **Profile v2 Equivalence (`SafeTwinV2QueryEquiv`,
+   `TotalSafeTwinV2BodyEquiv`):** Enforces `WellFormedV2`, bidirectional
+   `BehaviorV2` modulo `relOut`, `DivergesV2` parity, and `adapterCovers`;
+   discharges `BodyVerifiedV2` and bridges asymmetric-fuel `execProgV2`.
+4. **Non-Vacuity & Pole-B Refutation (`ObsNonTrivial`,
+   `refute_safeTwinV2QueryEquiv_of_execV2`):** Strips passthrough `CallerMemory`
+   from pairwise variation (`PairwiseObsNonTrivial` over `RetKind`) and compares
+   entry vs. normal-return `CallerMemory` under one `memProj`
+   (`MutatorObsNonTrivial`). Proves constant-`RetKind`, memory-preserving
+   programs (e.g. no-op mutators and constant getters) cannot satisfy
+   `ObsNonTrivial`
+   (`not_obsNonTrivial_of_const_retKind_and_preserves_callerMem`), alongside
+   constructive `execProgV2` and Profile v2 fault refutations.
 -/
 
 namespace Anneal.SafeTwin
@@ -600,18 +579,20 @@ structure TotalSafeTwinV2BodyEquiv
     (adapter : InputAdapter Query Query)
     (dom : Query → Prop)
     (relOut : TerminalOut → TerminalOut → Prop) : Prop where
-  safeLookup   :
+  safeLookup    :
     Trusted.MirSemantics.getElem? pSafe.bodies safeId = some bodySafe
-  safeAdmitted : BodyStaticAdmittedV2 pSafe bodySafe = true
-  candLookup   :
+  safeAdmitted  : BodyStaticAdmittedV2 pSafe bodySafe = true
+  candLookup    :
     Trusted.MirSemantics.getElem? pCand.bodies candId = some bodyCand
-  candAdmitted : BodyStaticAdmittedV2 pCand bodyCand = true
-  queryEquiv   :
+  candAdmitted  : BodyStaticAdmittedV2 pCand bodyCand = true
+  adapterCovers :
+    ∀ qSafe : Query, ValidEntryArgsV2 bodySafe qSafe → dom qSafe →
+      adapter.dom qSafe
+  queryEquiv    :
     ∀ qSafe qCand : Query,
       ValidEntryArgsV2 bodySafe qSafe →
       ValidEntryArgsV2 bodyCand qCand →
       dom qSafe →
-      adapter.dom qSafe →
       adapter.relIn qSafe qCand →
       SafeTwinV2QueryEquiv
         (entryProgForBody pSafe safeId)
@@ -620,7 +601,7 @@ structure TotalSafeTwinV2BodyEquiv
 
 /-- Discharges `Trusted.MirSemantics.BodyVerifiedV2` for `bodyCand` from
 `TotalSafeTwinV2BodyEquiv` whenever every valid candidate query has a coupled
-valid base query in `dom ∧ adapter.dom`. -/
+valid base query in `dom`. -/
 theorem bodyVerifiedV2_of_totalSafeTwinV2BodyEquiv
     {pSafe : Program} {safeId : DefId} {bodySafe : Body}
     {pCand : Program} {candId : DefId} {bodyCand : Body}
@@ -634,37 +615,42 @@ theorem bodyVerifiedV2_of_totalSafeTwinV2BodyEquiv
       (bodyCand.isUnsafe = true → safetyPre qCand) →
       ∃ qSafe : Query,
         ValidEntryArgsV2 bodySafe qSafe ∧
-        dom qSafe ∧ adapter.dom qSafe ∧ adapter.relIn qSafe qCand) :
+        dom qSafe ∧ adapter.relIn qSafe qCand) :
     BodyVerifiedV2 pCand candId bodyCand safetyPre := by
   refine ⟨hTwin.candLookup, hTwin.candAdmitted, ?_⟩
   intro qCand hValidC hUnsafePre
   cases hCover qCand hValidC hUnsafePre with
   | intro qSafe hS =>
-    exact (hTwin.queryEquiv qSafe qCand hS.1 hValidC
-      hS.2.1 hS.2.2.1 hS.2.2.2).wfCand
+    exact (hTwin.queryEquiv qSafe qCand hS.1 hValidC hS.2.1 hS.2.2).wfCand
 
 /-! ## Part IV: Fixed-Polarity `ObsNonTrivial` & Pole-B Concrete Refutation -/
 
-/-- Explicit observation projection mapping `TerminalOut` into an observation
-type `ObsTy` (for example `(Ret × α-CallerMem')`). -/
-structure ObsProjection (ObsTy : Type) where
-  project : TerminalOut → ObsTy
+/-- Return/termination outcome stripped of passthrough `CallerMemory`, so
+memory-preserving no-ops cannot trivially vary across different initial caller
+memories. -/
+inductive RetKind where
+  | returned (ret : Val)
+  | unwound
+  | aborted
 
-/-- Pairwise output variation witness: two domain queries yield distinct
-observations under `proj`. -/
+/-- Project `TerminalOut` to its `CallerMemory`-free `RetKind`. -/
+@[expose] def terminalRetKind : TerminalOut → RetKind
+  | .returned out => .returned out.ret
+  | .unwound _    => .unwound
+  | .aborted _    => .aborted
+
+/-- Pairwise return/termination variation witness: two domain queries yield
+distinct `RetKind` observations under `retProj` (excluding passthrough
+`CallerMemory`). -/
 @[expose] def PairwiseObsNonTrivial {ObsTy : Type}
-    (p : Program) (dom : Query → Prop) (proj : ObsProjection ObsTy) : Prop :=
+    (p : Program) (dom : Query → Prop) (retProj : RetKind → ObsTy) : Prop :=
   ∃ q₁ q₂ : Query, ∃ o₁ o₂ : TerminalOut,
-    dom q₁ ∧ dom q₂ ∧
-    BehaviorV2 p q₁ o₁ ∧ BehaviorV2 p q₂ o₂ ∧
-    proj.project o₁ ≠ proj.project o₂
+    dom q₁ ∧ dom q₂ ∧ BehaviorV2 p q₁ o₁ ∧ BehaviorV2 p q₂ o₂ ∧
+    retProj (terminalRetKind o₁) ≠ retProj (terminalRetKind o₂)
 
-/-- In-place mutator observation witness (covers constant-output mutators such
-as `FromZeros::zero(&mut self)` whose return value is always `()` while
-`callerMem` changes from non-zero to zero). Applies the same caller-memory
-projection `memProj` to both the entry `q.callerMem` and the normal-return
-`out.callerMem`, so no memory-preserving getter or no-op can satisfy it
-regardless of `memProj`. -/
+/-- In-place mutator observation witness (e.g. `FromZeros::zero(&mut self)`):
+applies one projection `memProj` to both entry `q.callerMem` and normal-return
+`out.callerMem`. -/
 @[expose] def MutatorObsNonTrivial {MemObsTy : Type}
     (p : Program) (dom : Query → Prop)
     (memProj : CallerMemory → MemObsTy) : Prop :=
@@ -672,78 +658,84 @@ regardless of `memProj`. -/
     dom q ∧ BehaviorV2 p q (.returned out) ∧
     memProj q.callerMem ≠ memProj out.callerMem
 
-/-- Fixed-polarity observation non-triviality: either two inputs produce
-distinct observations under `proj`, or a mutator alters caller-visible memory
-under `memProj` on a normal return. Constant-output getters and no-op trait
-markers need not satisfy this and rely on concrete Pole-B mutation refutations
-instead. -/
+/-- Fixed-polarity observation non-triviality: either return/termination varies
+across `dom` (`RetKind`, free of passthrough memory), or caller memory changes
+on a normal return. Constant-return, memory-preserving programs cannot satisfy
+either branch and rely on Pole-B mutation refutations. -/
 @[expose] def ObsNonTrivial {ObsTy MemObsTy : Type}
     (p : Program) (dom : Query → Prop)
-    (proj : ObsProjection ObsTy)
+    (retProj : RetKind → ObsTy)
     (memProj : CallerMemory → MemObsTy) : Prop :=
-  PairwiseObsNonTrivial p dom proj ∨ MutatorObsNonTrivial p dom memProj
+  PairwiseObsNonTrivial p dom retProj ∨ MutatorObsNonTrivial p dom memProj
 
-/-- A program producing the same `TerminalOut` across all domain queries
-cannot satisfy `PairwiseObsNonTrivial` for any observation projection
-`proj`. -/
-theorem not_pairwiseObsNonTrivial_of_const_out {ObsTy : Type}
-    {p : Program} {dom : Query → Prop} {proj : ObsProjection ObsTy}
-    {oConst : TerminalOut}
-    (hConst : ∀ q o, dom q → BehaviorV2 p q o → o = oConst) :
-    ¬ PairwiseObsNonTrivial p dom proj := by
+/-- A program producing the same `RetKind` across all domain queries (even if
+passthrough `callerMem` varies with `q.callerMem`) cannot satisfy
+`PairwiseObsNonTrivial` for any `retProj`. -/
+theorem not_pairwiseObsNonTrivial_of_const_retKind {ObsTy : Type}
+    {p : Program} {dom : Query → Prop} {retProj : RetKind → ObsTy}
+    {rk : RetKind}
+    (hConst : ∀ q o, dom q → BehaviorV2 p q o → terminalRetKind o = rk) :
+    ¬ PairwiseObsNonTrivial p dom retProj := by
   intro hP
   cases hP with
-  | intro q₁ h1 =>
-    cases h1 with
-    | intro q₂ h2 =>
-      cases h2 with
-      | intro o₁ h3 =>
-        cases h3 with
+  | intro q₁ h1 => cases h1 with
+    | intro q₂ h2 => cases h2 with
+      | intro o₁ h3 => cases h3 with
         | intro o₂ h4 =>
           have hE₁ := hConst q₁ o₁ h4.1 h4.2.2.1
           have hE₂ := hConst q₂ o₂ h4.2.1 h4.2.2.2.1
           rw [hE₁, hE₂] at h4
           exact h4.2.2.2.2 rfl
 
-/-- A memory-preserving program (such as a pure getter or no-op) cannot
-satisfy `MutatorObsNonTrivial` for any caller-memory projection `memProj`. -/
+/-- A memory-preserving program cannot satisfy `MutatorObsNonTrivial` for any
+caller-memory projection `memProj`. -/
 theorem not_mutatorObsNonTrivial_of_preserves_callerMem {MemObsTy : Type}
-    {p : Program} {dom : Query → Prop}
-    {memProj : CallerMemory → MemObsTy}
+    {p : Program} {dom : Query → Prop} {memProj : CallerMemory → MemObsTy}
     (hPres : ∀ q out, dom q → BehaviorV2 p q (.returned out) →
       out.callerMem = q.callerMem) :
     ¬ MutatorObsNonTrivial p dom memProj := by
   intro hM
   cases hM with
-  | intro q h1 =>
-    cases h1 with
+  | intro q h1 => cases h1 with
     | intro out h2 =>
       have hEq := hPres q out h2.1 h2.2.1
       rw [hEq] at h2
       exact h2.2.2 rfl
 
+/-- A constant-`RetKind`, memory-preserving program (such as a no-op mutator
+`fn zero(&mut self) {}` or a constant pure getter) cannot satisfy
+`ObsNonTrivial` for any `retProj` or `memProj`. -/
+theorem not_obsNonTrivial_of_const_retKind_and_preserves_callerMem
+    {ObsTy MemObsTy : Type} {p : Program} {dom : Query → Prop}
+    {retProj : RetKind → ObsTy} {memProj : CallerMemory → MemObsTy}
+    {rk : RetKind}
+    (hConst : ∀ q o, dom q → BehaviorV2 p q o → terminalRetKind o = rk)
+    (hPres : ∀ q out, dom q → BehaviorV2 p q (.returned out) →
+      out.callerMem = q.callerMem) :
+    ¬ ObsNonTrivial p dom retProj memProj :=
+  fun h => h.elim
+    (not_pairwiseObsNonTrivial_of_const_retKind hConst)
+    (not_mutatorObsNonTrivial_of_preserves_callerMem hPres)
+
 /-- Construct `PairwiseObsNonTrivial` from two concrete `execProgV2` runs with
-distinct projected observations. -/
+distinct projected `RetKind`s. -/
 theorem pairwiseObsNonTrivial_of_execV2 {ObsTy : Type}
-    {p : Program} {dom : Query → Prop} {proj : ObsProjection ObsTy}
+    {p : Program} {dom : Query → Prop} {retProj : RetKind → ObsTy}
     {q₁ q₂ : Query} {f₁ f₂ : Nat} {o₁ o₂ : TerminalOut}
     (hd₁ : dom q₁) (hd₂ : dom q₂)
     (h₁ : execProgV2 p f₁ q₁ (fun o => o = o₁))
     (h₂ : execProgV2 p f₂ q₂ (fun o => o = o₂))
-    (hNe : proj.project o₁ ≠ proj.project o₂) :
-    PairwiseObsNonTrivial p dom proj :=
+    (hNe : retProj (terminalRetKind o₁) ≠ retProj (terminalRetKind o₂)) :
+    PairwiseObsNonTrivial p dom retProj :=
   ⟨q₁, q₂, o₁, o₂, hd₁, hd₂,
     (spec_and_behaviorV2_of_exec_eq h₁).2.1,
     (spec_and_behaviorV2_of_exec_eq h₂).2.1, hNe⟩
 
 /-- Construct `MutatorObsNonTrivial` from one concrete `execProgV2` run whose
-normal-return `callerMem` differs from entry `q.callerMem` under `memProj`
-(for example `FromZeros::zero(&mut self)` zeroing non-zero caller bytes). -/
+normal-return `callerMem` differs from entry `q.callerMem` under `memProj`. -/
 theorem mutatorObsNonTrivial_of_execV2 {MemObsTy : Type}
-    {p : Program} {dom : Query → Prop}
-    {memProj : CallerMemory → MemObsTy}
-    {q : Query} {f : Nat} {out : Out}
-    (hd : dom q)
+    {p : Program} {dom : Query → Prop} {memProj : CallerMemory → MemObsTy}
+    {q : Query} {f : Nat} {out : Out} (hd : dom q)
     (hExec : execProgV2 p f q (fun o => o = .returned out))
     (hNe : memProj q.callerMem ≠ memProj out.callerMem) :
     MutatorObsNonTrivial p dom memProj :=
@@ -790,8 +782,7 @@ theorem refute_totalSafeTwinV2BodyEquiv_of_execV2
     {outSafe outMut : TerminalOut}
     (hValidS : ValidEntryArgsV2 bodySafe qSafe)
     (hValidM : ValidEntryArgsV2 bodyMut qMut)
-    (hDom : dom qSafe) (hADom : adapter.dom qSafe)
-    (hRelIn : adapter.relIn qSafe qMut)
+    (hDom : dom qSafe) (hRelIn : adapter.relIn qSafe qMut)
     (hSafe : execProgV2 (entryProgForBody pSafe safeId) fuelSafe qSafe
       (fun o => o = outSafe))
     (hMut : execProgV2 (entryProgForBody pMut mutId) fuelMut qMut
@@ -801,7 +792,7 @@ theorem refute_totalSafeTwinV2BodyEquiv_of_execV2
         pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut := by
   intro hTwin
   exact refute_safeTwinV2QueryEquiv_of_execV2 hSafe hMut hDisagree
-    (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hADom hRelIn)
+    (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hRelIn)
 
 /-- Concrete Pole-B refutation of `TotalSafeTwinV2BodyEquiv` witnessing that a
 mutant body `bodyMut` reaches a Profile v2 fault on `(qSafe, qMut)`. -/
@@ -813,14 +804,13 @@ theorem refute_totalSafeTwinV2BodyEquiv_of_faultV2
     {qSafe qMut : Query} {k : FaultKind}
     (hValidS : ValidEntryArgsV2 bodySafe qSafe)
     (hValidM : ValidEntryArgsV2 bodyMut qMut)
-    (hDom : dom qSafe) (hADom : adapter.dom qSafe)
-    (hRelIn : adapter.relIn qSafe qMut)
+    (hDom : dom qSafe) (hRelIn : adapter.relIn qSafe qMut)
     (hFault : ReachesResultV2 (entryProgForBody pMut mutId) qMut (.fault k)) :
     ¬ TotalSafeTwinV2BodyEquiv
         pSafe safeId bodySafe pMut mutId bodyMut adapter dom relOut := by
   intro hTwin
   exact refute_safeTwinV2QueryEquiv_of_faultV2 hFault
-    (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hADom hRelIn)
+    (hTwin.queryEquiv qSafe qMut hValidS hValidM hDom hRelIn)
 
 end Anneal.SafeTwin
 
