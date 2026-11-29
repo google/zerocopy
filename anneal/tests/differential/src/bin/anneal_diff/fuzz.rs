@@ -160,3 +160,111 @@ pub(super) fn run_fuzz_subcommand(args: &[String]) -> Result<ExitCode, String> {
 
     Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(tail: &[&str]) -> Vec<String> {
+        std::iter::once("fuzz").chain(tail.iter().copied()).map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn fuzz_subcommand_help_and_unknown_flags() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(run_fuzz_subcommand(&args(&[flag])), Ok(ExitCode::SUCCESS), "{flag}");
+        }
+        for flag in ["--bogus", "--max-locals"] {
+            let err = run_fuzz_subcommand(&args(&[flag])).unwrap_err();
+            assert!(err.contains(&format!("unknown flag {flag:?}")), "{err}");
+            assert!(err.contains(usage()), "{err}");
+        }
+    }
+
+    #[test]
+    fn fuzz_subcommand_missing_flag_values() {
+        for flag in [
+            "--seed",
+            "--cases",
+            "--max-stmts",
+            "--ub-ratio",
+            "--capture-bin",
+            "--mir-eval-bin",
+            "--mir-eval-manifest",
+            "--cache-root",
+            "--min-admission-rate",
+            "--fuel",
+            "--out",
+        ] {
+            let err = run_fuzz_subcommand(&args(&[flag])).unwrap_err();
+            assert_eq!(err, format!("missing argument after {flag}"), "{flag}");
+        }
+    }
+
+    #[test]
+    fn fuzz_subcommand_invalid_numeric_values() {
+        for flag in
+            ["--seed", "--cases", "--max-stmts", "--ub-ratio", "--min-admission-rate", "--fuel"]
+        {
+            let err = run_fuzz_subcommand(&args(&[flag, "nope"])).unwrap_err();
+            assert!(err.starts_with(&format!("invalid {flag} \"nope\": ")), "{flag}: {err}");
+        }
+    }
+
+    #[test]
+    fn fuzz_subcommand_max_stmts_bounds() {
+        for bad in ["0", "21"] {
+            let err = run_fuzz_subcommand(&args(&["--max-stmts", bad])).unwrap_err();
+            assert_eq!(err, format!("--max-stmts must be in 1..=20, got {bad}"));
+        }
+        for good in ["1", "20"] {
+            let err =
+                run_fuzz_subcommand(&args(&["--max-stmts", good, "--cases", "0"])).unwrap_err();
+            assert!(err.contains("`--cases >= 1`"), "{good}: {err}");
+        }
+    }
+
+    #[test]
+    fn fuzz_subcommand_ub_ratio_bounds() {
+        for bad in ["-0.01", "0.851", "NaN", "inf"] {
+            let err = run_fuzz_subcommand(&args(&["--ub-ratio", bad])).unwrap_err();
+            assert!(err.starts_with("--ub-ratio must be in 0.0..=0.85, got "), "{bad}: {err}");
+        }
+        for good in ["0.0", "0.85"] {
+            let err =
+                run_fuzz_subcommand(&args(&["--ub-ratio", good, "--cases", "0"])).unwrap_err();
+            assert!(err.contains("`--cases >= 1`"), "{good}: {err}");
+        }
+    }
+
+    #[test]
+    fn fuzz_subcommand_accepts_toggles_and_paths_before_validation() {
+        let err = run_fuzz_subcommand(&args(&[
+            "--seed",
+            "42",
+            "--max-stmts",
+            "4",
+            "--ub-ratio",
+            "0.25",
+            "--shrink",
+            "--no-shrink",
+            "--rustc",
+            "--no-rustc",
+            "--capture-bin",
+            "/tmp/cap",
+            "--cache-root",
+            "/tmp/cache",
+            "--min-admission-rate",
+            "0.5",
+            "--fuel",
+            "100",
+            "--json",
+            "--out",
+            "/tmp/out.json",
+            "--cases",
+            "0",
+        ]))
+        .unwrap_err();
+        assert!(err.contains("`--cases >= 1`"), "{err}");
+    }
+}
