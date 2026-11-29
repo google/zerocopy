@@ -16,7 +16,7 @@ public section
 namespace Anneal.CnfOrd
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.Framework.StepWp Anneal.MirWp
-  Anneal.LoopInv
+  Anneal.LoopInv Anneal.InitLemmas
 
 /-!
 # `< ω^ω` MIR Loop Induction & Multi-Rank Worklists (`Anneal.CnfOrd.Worklist`)
@@ -131,115 +131,67 @@ private theorem boolFalseNeTrueW (h : false = true) : False :=
 private theorem boolTrueNeFalseW (h : true = false) : False :=
   Bool.noConfusion h
 
-private theorem bandLeftW {a b : Bool} (h : (a && b) = true) : a = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrueW h)
-  | true => rfl
+private theorem bandLeftW {a b : Bool} (h : (a && b) = true) : a = true :=
+  bool_and_left h
 
-private theorem bandRightW {a b : Bool} (h : (a && b) = true) : b = true := by
-  cases a with
-  | false => exact False.elim (boolFalseNeTrueW h)
-  | true => exact h
+private theorem bandRightW {a b : Bool} (h : (a && b) = true) : b = true :=
+  bool_and_right h
 
-private theorem natBeq_reflW (a : Nat) : Nat.beq a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBeq_reflW (a : Nat) : Nat.beq a a = true :=
+  nat_beq_refl a
 
 private theorem natBeq_symmW (a b : Nat) : Nat.beq a b = Nat.beq b a := by
-  revert b
-  induction a with
-  | zero => intro b; cases b <;> rfl
-  | succ _ ih =>
-    intro b
-    cases b with
-    | zero => rfl
-    | succ b' => exact ih b'
+  cases h : Nat.beq a b with
+  | true =>
+    rw [nat_eq_of_beq h, nat_beq_refl]
+  | false =>
+    cases h' : Nat.beq b a with
+    | false => rfl
+    | true =>
+      rw [nat_eq_of_beq h', nat_beq_refl] at h
+      exact False.elim (Bool.noConfusion h)
 
-private theorem natEq_of_beqW (a b : Nat) (h : Nat.beq a b = true) : a = b := by
-  revert b
-  induction a with
-  | zero =>
-    intro b h
-    cases b with
-    | zero => rfl
-    | succ _ => exact False.elim (boolFalseNeTrueW h)
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrueW h)
-    | succ b' => exact congrArg Nat.succ (ih b' h)
+private theorem natEq_of_beqW (a b : Nat) (h : Nat.beq a b = true) : a = b :=
+  nat_eq_of_beq h
 
-private theorem natBle_reflW (a : Nat) : Nat.ble a a = true := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natBle_reflW (a : Nat) : Nat.ble a a = true :=
+  Nat.ble_eq_true_of_le (Nat.le_refl a)
 
-private theorem natBle_zero_leftW (a : Nat) : Nat.ble 0 a = true := by
-  cases a <;> rfl
+private theorem natBle_zero_leftW (a : Nat) : Nat.ble 0 a = true :=
+  Nat.ble_eq_true_of_le (Nat.zero_le a)
 
 private theorem natBle_succ_rightW (a b : Nat) (h : Nat.ble a b = true) :
-    Nat.ble a (b + 1) = true := by
-  revert b h
-  induction a with
-  | zero => intro _ _; rfl
-  | succ _ ih =>
-    intro b h
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrueW h)
-    | succ b' => exact ih b' h
+    Nat.ble a (b + 1) = true :=
+  Nat.ble_eq_true_of_le (Nat.le_succ_of_le (Nat.le_of_ble_eq_true h))
 
 private theorem natBle_transW (a b c : Nat)
     (h1 : Nat.ble a b = true) (h2 : Nat.ble b c = true) :
-    Nat.ble a c = true := by
-  revert b c
-  induction a with
-  | zero => intro _ c _ _; exact natBle_zero_leftW c
-  | succ _ ih =>
-    intro b c h1 h2
-    cases b with
-    | zero => exact False.elim (boolFalseNeTrueW h1)
-    | succ b' =>
-      cases c with
-      | zero => exact False.elim (boolFalseNeTrueW h2)
-      | succ c' => exact ih b' c' h1 h2
+    Nat.ble a c = true :=
+  Nat.ble_eq_true_of_le
+    (Nat.le_trans (Nat.le_of_ble_eq_true h1) (Nat.le_of_ble_eq_true h2))
 
-private theorem natAdd_zero_leftW (a : Nat) : 0 + a = a := by
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_zero_leftW (a : Nat) : 0 + a = a :=
+  Nat.zero_add a
 
-private theorem natAdd_succ_leftW (a b : Nat) : (a + 1) + b = (a + b) + 1 := by
-  induction b with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_succ_leftW (a b : Nat) : (a + 1) + b = (a + b) + 1 :=
+  Nat.succ_add a b
 
-private theorem natAdd_commW (a b : Nat) : a + b = b + a := by
-  induction a with
-  | zero => exact natAdd_zero_leftW b
-  | succ a' ih => exact Eq.trans (natAdd_succ_leftW a' b) (congrArg Nat.succ ih)
+private theorem natAdd_commW (a b : Nat) : a + b = b + a :=
+  Nat.add_comm a b
 
-private theorem natAdd_assocW (a b c : Nat) : (a + b) + c = a + (b + c) := by
-  induction c with
-  | zero => rfl
-  | succ _ ih => exact congrArg Nat.succ ih
+private theorem natAdd_assocW (a b c : Nat) : (a + b) + c = a + (b + c) :=
+  Nat.add_assoc a b c
 
 private theorem natBle_add_mono_rightW (a b c : Nat) (h : Nat.ble a b = true) :
-    Nat.ble (a + c) (b + c) = true := by
-  induction c with
-  | zero => exact h
-  | succ _ ih => exact ih
+    Nat.ble (a + c) (b + c) = true :=
+  Nat.ble_eq_true_of_le (Nat.add_le_add_right (Nat.le_of_ble_eq_true h) c)
 
 private theorem natBle_add_mono_leftW (c a b : Nat) (h : Nat.ble a b = true) :
-    Nat.ble (c + a) (c + b) = true := by
-  rw [natAdd_commW c a, natAdd_commW c b]
-  exact natBle_add_mono_rightW a b c h
+    Nat.ble (c + a) (c + b) = true :=
+  Nat.ble_eq_true_of_le (Nat.add_le_add_left (Nat.le_of_ble_eq_true h) c)
 
-private theorem natLtIrreflW (a : Nat) : natLt a a = false := by
-  dsimp only [natLt]
-  induction a with
-  | zero => rfl
-  | succ _ ih => exact ih
+private theorem natLtIrreflW (a : Nat) : natLt a a = false :=
+  (nat_blt_false_iff a a).mpr (Nat.le_refl a)
 
 private theorem natLtSuccSelfW (a : Nat) : natLt a (a + 1) = true :=
   natBle_reflW (a + 1)
@@ -260,14 +212,14 @@ private theorem natBeqFalseOfLtW {a b : Nat} (h : natLt a b = true) :
   cases hb : Nat.beq a b with
   | false => rfl
   | true =>
-    rw [natEq_of_beqW a b hb] at h
-    exact False.elim (boolTrueNeFalseW (Eq.trans (Eq.symm h) (natLtIrreflW b)))
+    rw [nat_eq_of_beq hb] at h
+    exact False.elim (Bool.noConfusion (Eq.trans (Eq.symm h) (natLtIrreflW b)))
 
 private theorem natLt_add_left_of_ltW (a b r : Nat) (h : natLt a b = true) :
     natLt (a + r) (b + r) = true := by
   dsimp only [natLt] at h
   dsimp only [natLt]
-  rw [natAdd_commW a r, natAdd_commW b r]
+  rw [Nat.add_comm a r, Nat.add_comm b r]
   exact natBle_add_mono_leftW r (a + 1) b h
 
 @[expose] def listFoldAuxW {α β : Type} (nil : β) (cons : α → List α → β → β)
