@@ -146,3 +146,135 @@ pub(super) fn make_open_bug_bucket(
 pub(super) fn skeleton_prefix6(skel_hash: &str) -> String {
     skel_hash.chars().take(6).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{outcome::UbFaultClass, shrink::ShrinkFailureSignature};
+
+    fn mk_w(case_id: &str, scope: &str, skel: &str, p0: bool) -> RetainedWitness {
+        let (verdict_kind, mismatch_category) =
+            if p0 { ("unsound_accept", "missed_ub") } else { ("sm", "spurious_lean_ub") };
+        let sigs = vec!["assign".into()];
+        let fp = CanonicalBugFingerprint::new(scope, "mir_v1", "vc", sigs, "ub", "ret", skel);
+        RetainedWitness {
+            minimized_skeleton_hash: skel.into(),
+            repro_case_id: case_id.into(),
+            signature: ShrinkFailureSignature {
+                verdict_kind,
+                ref_outcome_kind: "fault_ub",
+                lean_outcome_kind: "returned",
+                mismatch_category,
+                ref_ub_class: Some(UbFaultClass::PointerOrMemoryAccess),
+                lean_ub_class: None,
+                lean_fault_site_kind: "returned".into(),
+                metamorphic_relations: Vec::new(),
+                metamorphic_leg_kinds: String::new(),
+                spine_relation: None,
+            },
+            fingerprint: fp,
+            program: None,
+            shrinkable_case: None,
+            repro_schedule: None,
+            repro_rust_source: String::new(),
+            mir_lean_source: String::new(),
+            first_seen_sha: "seen".into(),
+            evals: 4,
+            converged_1_minimal: true,
+        }
+    }
+
+    fn mk_b(id: &str, case: &str, scope: &str, skel: &str) -> BugBucket {
+        let w = mk_w(case, scope, skel, false);
+        let fp = w.fingerprint.clone();
+        let sig = w.signature.clone();
+        make_open_bug_bucket(id.into(), "zc", fp, &sig, w, false, "i")
+    }
+
+    fn attach(b: &mut BugBucket, w: RetainedWitness) -> DedupRecordOutcome {
+        let fp = w.fingerprint.clone();
+        attach_or_reopen_bucket(b, &fp, w)
+    }
+
+    #[test]
+    fn prefix_and_make_open_bucket_initialize_expected_fields() {
+        assert_eq!(skeleton_prefix6("abcdef123456"), "abcdef");
+        assert_eq!(skeleton_prefix6("abc"), "abc");
+
+        let b = mk_b("B1", "c0", "unstable_only", "s0");
+        assert_eq!(b.bug_id, "B1");
+        assert_eq!(b.repo, "zc");
+        assert_eq!(b.branch_scope, "unstable_only");
+        assert!(!b.exposed_on_main);
+        assert_eq!(b.source, ITREE_FUZZER_SOURCE);
+        assert_eq!(b.status, BugStatus::Open);
+        assert_eq!(b.severity, "P2");
+        assert_eq!(b.witness_polarity, "spurious_lean_ub");
+        assert_eq!(b.repro_case_id, "c0");
+        assert_eq!(b.introduced_sha, "i");
+        assert!(b.fixed_sha.is_empty());
+        assert!(b.tracking_url.is_empty());
+        assert_eq!(b.witnesses.len(), 1);
+        assert_eq!(b.hit_count, 1);
+        assert!(b.split_children.is_empty());
+    }
+
+    #[test]
+    fn attach_reopen_and_scope_preserving_eviction_handle_full_and_fixed_buckets() {
+        let mut b = mk_b("B2", "c0", "unstable_only", "s0");
+
+        let out = attach(&mut b, mk_w("c0-m", "main", "s0", false));
+        assert!(matches!(out, DedupRecordOutcome::DuplicateHit { hit_count: 2, .. }));
+        assert_eq!(b.branch_scope, "both");
+        assert!(b.exposed_on_main);
+        assert_eq!(b.witnesses[0].fingerprint.branch_scope, "both");
+
+        b.status = BugStatus::Fixed;
+        b.fixed_sha = "sha-f".into();
+        let out = attach(&mut b, mk_w("c0-r", "main", "s0", true));
+        assert!(matches!(out, DedupRecordOutcome::DuplicateHit { hit_count: 3, .. }));
+        assert_eq!(b.status, BugStatus::Open);
+        assert!(b.fixed_sha.is_empty());
+        assert_eq!(b.severity, "P0");
+        assert_eq!(b.repro_case_id, "c0-r");
+        assert_eq!(b.witnesses[0].repro_case_id, "c0-r");
+
+        let mut full = mk_b("B3", "prim", "unstable_only", "k0");
+        for i in 1..MAX_WITNESSES_PER_BUG {
+            let w = mk_w(&format!("c{i}"), "unstable_only", &format!("k{i}"), false);
+            assert!(matches!(
+                attach(&mut full, w),
+                DedupRecordOutcome::NewSkeletonAttached { retained_count, .. }
+                    if retained_count == i + 1
+            ));
+        }
+
+        let out = attach(&mut full, mk_w("c8", "unstable_only", "k8", false));
+        assert!(matches!(out, DedupRecordOutcome::DuplicateHit { .. }));
+        assert_eq!(full.witnesses.len(), MAX_WITNESSES_PER_BUG);
+
+        let out = attach(&mut full, mk_w("c9", "main", "k9", false));
+        assert!(matches!(out, DedupRecordOutcome::NewSkeletonAttached { retained_count: 8, .. }));
+        assert_eq!(full.branch_scope, "both");
+        assert_eq!(full.witnesses[0].repro_case_id, "prim");
+        assert_eq!(full.witnesses.last().unwrap().repro_case_id, "c9");
+
+        full.status = BugStatus::Fixed;
+        full.fixed_sha = "sha-f2".into();
+        let out = attach(&mut full, mk_w("c10", "unstable_only", "k10", true));
+        assert!(matches!(out, DedupRecordOutcome::NewSkeletonAttached { retained_count: 8, .. }));
+        assert_eq!(full.status, BugStatus::Open);
+        assert!(full.fixed_sha.is_empty());
+        assert_eq!(full.repro_case_id, "c10");
+        let ws = [
+            mk_w("p", "unstable_only", "a", false),
+            mk_w("u", "unstable_only", "b", false),
+            mk_w("m", "main", "c", false),
+        ];
+        let pick = pick_scope_preserving_eviction_idx;
+        assert_eq!(pick(&ws, "p", "unstable_only", "both"), Some(1));
+        assert_eq!(pick(&ws[..2], "u", "main", "both"), Some(0));
+        assert_eq!(pick(&ws[..1], "p", "unstable_only", "both"), None);
+        assert_eq!(pick(&ws[..1], "", "unstable_only", "both"), Some(0));
+    }
+}
