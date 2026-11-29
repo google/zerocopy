@@ -40,6 +40,26 @@ fn five_cell_elf_store_matches_runpath_rpath_rules_and_cleans_up() {
         .unwrap()
         .file_type()
         .is_symlink());
+    assert_eq!(
+        fs::canonicalize(
+            layout.sysroot_dir.join("lib/rustlib/x86_64-unknown-linux-gnu/lib/libLLVM-21.so")
+        )
+        .unwrap(),
+        fs::canonicalize(layout.sysroot_dir.join("lib/libLLVM-21.so")).unwrap()
+    );
+    assert!(
+        inspect_elf64(&layout.gcc_lib_dir.join("lib/libgcc_s.so.1")).unwrap().is_executable_or_dyn
+    );
+    let rustc_closure = resolve_elf64_dependency_closure(&layout.sysroot_dir.join("bin/rustc"))
+        .expect(
+            "rustc transitive DT_RUNPATH closure must resolve driver, LLVM, libgcc_s, and zlib",
+        );
+    for needed in ["librustc_driver-test.so", "libLLVM-21.so", "libgcc_s.so.1", "libz.so.1"] {
+        assert!(
+            rustc_closure.iter().any(|p| p.ends_with(needed)),
+            "rustc dependency closure missing {needed}: {rustc_closure:?}"
+        );
+    }
 
     // Exercise all 5 cells under dynamic resolution rules.
     for (cell, consumer) in &layout.cell_consumers {
