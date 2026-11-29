@@ -16,9 +16,13 @@ use std::{
 
 use anneal_lower_common::{chunk, scc};
 
+mod cfg_and_program;
 mod lean_program;
 mod lean_terms;
 
+pub use self::cfg_and_program::{
+    BinOp, Block, Body, EmitMeta, Expr, LocalDecl, Program, Signature, Stmt, Terminator, UnOp,
+};
 pub(crate) use self::lean_terms::comment_text;
 use self::lean_terms::{lean_bool, lean_ident_suffix, lean_list, lean_str};
 
@@ -147,124 +151,4 @@ impl Place {
         self.projs.push(p);
         self
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnOp {
-    Neg,
-    BitNot,
-    LogNot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-    Shl,
-    Shr,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
-    ConstInt(Width, Sign, bool, i128),
-    ConstBool(bool),
-    NullPtr(Ty),
-    ReadPlace(Place, Ty),
-    AddrOf(Place, Ty),
-    Unary(UnOp, Ty, Box<Expr>),
-    Binary(BinOp, Ty, Box<Expr>, Box<Expr>),
-    IntCast(Width, Sign, Width, Sign, bool, Box<Expr>),
-    IntToBool(Box<Expr>),
-    BoolToInt(Width, Sign, Box<Expr>),
-    PtrAdd(Ty, Ty, Box<Expr>, Box<Expr>),
-    PtrCast(Ty, Box<Expr>),
-    /// `__builtin_bit_cast` from the first type to the second.
-    BitCast(Ty, Ty, Box<Expr>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stmt {
-    StorageLive(usize),
-    StorageDead(usize),
-    Assign(Place, Ty, Expr),
-    /// C++ zero-initialization of a place.
-    ZeroInit(Place, Ty),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Terminator {
-    Goto(usize),
-    Branch(Expr, usize, usize),
-    Call(String, Vec<Expr>, Option<(Place, Ty)>, usize),
-    Ret,
-    Unreachable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Block {
-    pub stmts: Vec<Stmt>,
-    pub term: Terminator,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalDecl {
-    pub ty: Ty,
-    pub is_param: bool,
-    /// Source-level name, for comments only (not part of `Trusted.CppAst`).
-    pub debug_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature {
-    pub params: Vec<Ty>,
-    pub ret: Ty,
-    /// Itanium C++ ABI (C++ functions without `extern "C"`).
-    pub abi_cxx: bool,
-    /// Per parameter: a C++ reference or `this` (non-null pointer).
-    pub param_non_null: Vec<bool>,
-}
-
-impl Signature {
-    pub fn c(params: Vec<Ty>, ret: Ty) -> Signature {
-        Signature { params, ret, abi_cxx: false, param_non_null: Vec::new() }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Body {
-    pub identity: String,
-    pub is_external: bool,
-    pub sig: Signature,
-    pub locals: Vec<LocalDecl>,
-    pub blocks: Vec<Block>,
-    pub entry_block: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Program {
-    pub policy: LangPolicy,
-    pub is_partial: bool,
-    pub records: Vec<RecordDef>,
-    pub bodies: Vec<Body>,
-    pub entry_def_id: usize,
-}
-
-/// Header metadata recorded as comments in the generated file.
-pub struct EmitMeta<'a> {
-    pub namespace: &'a str,
-    pub tu_main_file: &'a str,
-    pub target_triple: &'a str,
-    pub lang_standard: &'a str,
 }
