@@ -110,6 +110,10 @@
       "sha256": "def6834160764f204a162b3085985179edaadd0f7640701e0f08d8f13e07198b"
     },
     {
+      "path": "theory/Anneal/MirSymExec/SymTree.lean",
+      "sha256": "13506d0f00c2852c975757b183e835bfff2281b6e52ca12cfec209c3fa1ab17e"
+    },
+    {
       "path": "theory/Anneal/MirSymExecCall.lean",
       "sha256": "40f6b4e558f9a39cca3b0aeb015e31b37051073f702682f0689009d2981cc2fc"
     },

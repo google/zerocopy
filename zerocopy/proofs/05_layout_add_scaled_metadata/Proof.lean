@@ -10,22 +10,24 @@ prelude
 import Expected
 import Anneal.MirWp
 import Anneal.MirSymExecCall
+import Anneal.MirSymExec.SymTree
 
 /-!
 `add_scaled_metadata` calls the `core::num` methods `unchecked_mul` and
 `unchecked_add`, so `bodyVerified_of_safe` (which requires a call-free body)
-does not apply. Instead the multi-frame symbolic executor
-`Anneal.MirSymExecCall` runs all 21 steps, across both pushed sysroot frames,
-in five `rfl` chunks. The run returns `base + metadata * multiple` under one
-side condition per unchecked operation (that it does not overflow). Every
-contract obligation needs the caller's safety bound
-`base + metadata * multiple ≤ usize::MAX`, which discharges both.
+does not apply. Instead the lazy path-tree symbolic executor
+`Anneal.MirSymExec.SymTree` runs all 21 steps across both pushed sysroot frames
+in a single `rfl` without intermediate frame or slot checkpoints. The run
+returns `base + metadata * multiple` under one side condition per unchecked
+operation (that it does not overflow). Every contract obligation needs the
+caller's safety bound `base + metadata * multiple ≤ usize::MAX`, which
+discharges both.
 -/
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Anneal.MirTotal
-open Anneal.MirSymExec Anneal.MirSymExecCall
+open Anneal.MirSymExec Anneal.MirSymExecCall Anneal.MirSymExec.SymTree
 
 private abbrev isz : MirTy := .int .isize false
 
@@ -40,21 +42,6 @@ private abbrev vk : SymScalar := .var 2 .isize false
 private abbrev vmk : SymScalar := .binOp .mul vm vk
 private abbrev vres : SymScalar := .binOp .add vb vmk
 
-private abbrev I (v : SymScalar) : SymSlot := .immediate (some (.scalar v))
-private abbrev N : SymSlot := .immediate none
-private abbrev D : SymSlot := .dead
-
-private abbrev rootF (blk stmt : Nat) (ls : List SymSlot) : SymFrame :=
-  { core := { block := blk, stmt := stmt, slots := ls },
-    hdr := ⟨0, none, none, none⟩ }
-
-/-- A pushed sysroot frame computing `kind(a, b)` into caller local `dst` and
-resuming the caller at block `tgt`. -/
-private abbrev calleeF (kind : SysrootNumKind) (a b : SymScalar)
-    (dst tgt : Nat) : SymFrame :=
-  { core := { block := 0, stmt := 0, slots := [N, I a, I b] },
-    hdr := ⟨0, some ⟨kind, .isize, false⟩, some ⟨dst, []⟩, some tgt⟩ }
-
 private noncomputable abbrev entry : SymProg :=
   symProgEntry 0 Captured.body_0 [.scalar vb, .scalar vm, .scalar vk]
 
@@ -62,53 +49,8 @@ private noncomputable abbrev entry : SymProg :=
 private abbrev conds : List SymCond :=
   [.ok .addUnchecked vb vmk, .ok .mulUnchecked vm vk]
 
--- bb0: StorageLive(_4); StorageLive(_5); _5 = copy _2; StorageLive(_6);
--- _6 = copy _3; _4 = unchecked_mul(move _5, move _6) -> bb1
-private theorem chunk1 :
-    symProgRunSteps P 6 entry =
-      .step { frames := [calleeF .uncheckedMul vm vk 4 1,
-                rootF 0 5 [N, I vb, I vm, I vk, N, N, N, D, D]],
-              conds := [] } := rfl
-
-private theorem chunk2 :
-    symProgRunSteps P 2
-        { frames := [calleeF .uncheckedMul vm vk 4 1,
-            rootF 0 5 [N, I vb, I vm, I vk, N, N, N, D, D]], conds := [] } =
-      .step { frames := [rootF 1 0 [N, I vb, I vm, I vk, I vmk, N, N, D, D]],
-              conds := [.ok .mulUnchecked vm vk] } := rfl
-
--- bb1: StorageDead(_6); StorageDead(_5); StorageLive(_7); _7 = copy _1;
--- StorageLive(_8); _8 = copy _4; _0 = unchecked_add(move _7, move _8) -> bb2
-private theorem chunk3 :
-    symProgRunSteps P 7
-        { frames := [rootF 1 0 [N, I vb, I vm, I vk, I vmk, N, N, D, D]],
-          conds := [.ok .mulUnchecked vm vk] } =
-      .step { frames := [calleeF .uncheckedAdd vb vmk 0 2,
-                rootF 1 6 [N, I vb, I vm, I vk, I vmk, D, D, N, N]],
-              conds := [.ok .mulUnchecked vm vk] } := rfl
-
-private theorem chunk4 :
-    symProgRunSteps P 2
-        { frames := [calleeF .uncheckedAdd vb vmk 0 2,
-            rootF 1 6 [N, I vb, I vm, I vk, I vmk, D, D, N, N]],
-          conds := [.ok .mulUnchecked vm vk] } =
-      .step { frames := [rootF 2 0
-                [I vres, I vb, I vm, I vk, I vmk, D, D, N, N]],
-              conds := conds } := rfl
-
--- bb2: StorageDead(_8); StorageDead(_7); StorageDead(_4); return
-private theorem chunk5 :
-    symProgRunSteps P 4
-        { frames := [rootF 2 0
-            [I vres, I vb, I vm, I vk, I vmk, D, D, N, N]],
-          conds := conds } =
-      .ret (.scalar vres) conds := rfl
-
-private theorem run :
-    symProgRunSteps P (6 + (2 + (7 + (2 + 4)))) entry =
-      .ret (.scalar vres) conds :=
-  symProgRunSteps_trans chunk1 (symProgRunSteps_trans chunk2
-    (symProgRunSteps_trans chunk3 (symProgRunSteps_trans chunk4 chunk5)))
+private theorem runTree :
+    symProgExecTree P [] 25 entry = some (.ret (.scalar vres) conds) := rfl
 
 /-! ## `usize` arithmetic without overflow -/
 
@@ -358,9 +300,12 @@ private theorem outcome {b m k : Nat} (hb : b < Nat.pow 2 64)
         (SymVal.eval (env b m k))) := by
     rw [hArgs]
     exact valid_args (check_scal hb) (check_scal hm) (check_scal hk)
-  have hRes := symProgRunSteps_entry_behavior (p := Captured.program)
-    (defId := 0) rfl body0_adm (env b m k) hValid run hConds
-  rw [hArgs, hOut] at hRes
+  have hHolds : SymTreeHolds P (env b m k)
+      (fun v => v = scal (b + m * k)) (.ret (.scalar vres) conds) :=
+    ⟨hConds, hOut⟩
+  have hRes := symProgExecTree_entry_eq_behavior (p := Captured.program)
+    (defId := 0) rfl body0_adm (env b m k) hValid runTree hHolds
+  rw [hArgs] at hRes
   exact hRes
 
 /-- The per-argument obligations of `BodyContractSatisfied`, discharged from
