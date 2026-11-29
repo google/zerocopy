@@ -9,17 +9,12 @@ those terms. -->
 # Developing Anneal
 
 > [!WARNING]
-> **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) is an
-> experimental verifier whose TCB audit is incomplete. Today it checks only a
-> small, pointer-free scalar subset of Rust without returning calls
-> (`Profile v1` on `x86_64-unknown-linux-gnu`). Passing results depend on an
-> intact build host (`rustc`—and any `build.rs` or proc-macro run to produce
-> inputs—executes outside the Lean sandbox) and human review of stated
-> specifications (the declared primary specification module, every
-> `specification`-role module, and their transitive meaning dependencies),
-> compilation and scope configuration, and TCB audit logs (complete
-> review-surface reporting remains under active development). See
-> [alpha usage](alpha.md) and the [threat model](../THREAT_MODEL.md).
+> **Alpha software:** Anneal is an experimental verifier under active
+> development and has not yet completed an independent TCB audit. Today's
+> default profile checks a pointer-free scalar subset of Rust on x86-64 Linux,
+> and automated complete review-surface reporting is still in progress; see
+> [How Anneal Earns Your Trust](how-anneal-earns-trust.md),
+> [alpha usage](alpha.md), and the [threat model](../THREAT_MODEL.md).
 
 The MIR-based implementation lives at [`anneal/`](../). See the
 [repository layout](architecture.md#repository-layout) for the workspace
@@ -74,11 +69,19 @@ cargo run --locked -p anneal-audit -- \
 
 ## Documentation index
 
-Documents below distinguish between **Current** behavior (what runs in Stage 0
-alpha today) and **Target Architecture** or **Planned Interop** designs landing
+Documents below distinguish between **Current** behavior (what runs in alpha
+today) and **Target Architecture** or **Planned Interop** designs landing
 incrementally.
 
-### Governing and top-level docs
+### Start here
+
+| Document | Status | Scope |
+| :--- | :--- | :--- |
+| [Anneal overview](../README.md) | Current | High-level introduction to Anneal, why safe Rust is not enough for `unsafe` code, and how Anneal earns trust. |
+| [How Anneal Earns Your Trust](how-anneal-earns-trust.md) | Current | Plain-English assurance model: the four `trusted/` components and external grounding vs. internal checks. |
+| [MIR verifier alpha](alpha.md) | Current | Exact Profile v1 scalar subset, experimental Profile v2 slice/raw-pointer subset, `cargo anneal` usage, taint flags, and alpha releases. |
+
+### Governing docs
 
 | Document | Status | Scope |
 | :--- | :--- | :--- |
@@ -87,12 +90,11 @@ incrementally.
 | [Meta-principles](../META_PRINCIPLES.md) | Current (governing) | Invariant goals governing principles and threat model. |
 | [Agent instructions](../AGENTS.md) | Current | Contributor and AI-agent repository obligations. |
 
-### Current developer and architecture docs
+### Current developer and architecture references
 
 | Document | Status | Scope |
 | :--- | :--- | :--- |
-| [Design overview](design.md) | Current + planned | Detailed verification workflow, library-centric model, specification modes, and incremental adoption. |
-| [MIR verifier alpha](alpha.md) | Current (Stage 0) | Exact Profile v1 scalar MIR subset, the experimental Profile v2 borrowed-slice and raw-pointer subset, `verify` usage, taint flags, and alpha releases. |
+| [Design overview](design.md) | Target vision | High-level target verification workflow, library-centric model, specification modes, and incremental adoption. |
 | [Scaffolding and testing](scaffolding.md) | Current | Running workspace tests, `installed_smoke`, packaging checks, and failure bundles. |
 | [Multi-step MIR architecture](architecture.md) | Current + planned | Three-stage MIR pipeline, repository layout, and compiler integration. |
 | [Trust model and boundary enforcement](trust-model.md) | Current | The `trusted/` boundary, dependency pins, and repository CI audits. |

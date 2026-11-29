@@ -8,15 +8,20 @@ those terms. -->
 
 # Anneal Design Overview
 
-> **Note:** Anneal is under active development. Parts of the design and
-> architecture described in this document are not yet implemented or may be
-> implemented differently; this document may be aspirational or stale relative
-> to the codebase.
+> **Note (target vision):** This document describes Anneal's longer-term target
+> design (including inline specifications, interior mutability, and verified
+> lowering passes). For what runs in today's alpha—currently a pointer-free
+> scalar default profile plus an experimental slice/raw-pointer profile with
+> out-of-line specifications—see [`README.md`](../README.md),
+> [`docs/how-anneal-earns-trust.md`](how-anneal-earns-trust.md), and
+> [`docs/alpha.md`](alpha.md).
 
-Anneal is a formal verification framework for Rust. It allows engineers to
-prove that Rust crates—including crates that rely on `unsafe` pointers, custom
-memory layouts, interior mutability, and inline assembly—are sound (cannot
-trigger undefined behavior (UB)) and satisfy any stated specifications.
+Anneal is a formal verification framework for Rust. Its target design enables
+engineers to prove that Rust crates—including crates that rely on `unsafe`
+pointers, custom memory layouts, and interior mutability (with external code
+outside the Rust Abstract Machine, such as FFI or inline assembly, specified
+axiomatically in the TCB)—are sound (cannot trigger undefined behavior (UB)) and
+satisfy any stated specifications.
 
 Anneal is designed around three commitments that implement
 [`META_PRINCIPLES.md`](../META_PRINCIPLES.md),

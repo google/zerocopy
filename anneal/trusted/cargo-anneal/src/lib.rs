@@ -6,24 +6,49 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Admits Lean 4.34.1 toolchains against locked digests and verifies external
-//! target theorems (`cargo-anneal`).
+//! Command-line driver and verification runtime for **Anneal**, an
+//! experimental formal verifier for Rust.
 //!
-//! External callers construct a [`Checker`] over a staged bundle root and pass
-//! a [`TargetAuditRequest`] to [`Checker::run_target`]. Each run stages the
-//! declared [`TargetModule`] sources into a private `0o700` directory, enforces
+//! > **Alpha software:** `cargo-anneal` is under active development and has
+//! > not yet undergone an independent security audit. Today's default profile
+//! > verifies a pointer-free scalar subset of Rust on x86-64 Linux; an
+//! > experimental second profile adds borrowed slices and raw pointers without
+//! > a pointer aliasing model.
+//!
+//! # Using `cargo-anneal`
+//!
+//! Most users interact with this crate as the `cargo anneal` CLI rather than
+//! as a Rust library. See the repository documentation for overview, trust
+//! model, and CLI instructions:
+//!
+//! - [Anneal README][readme]
+//! - [How Anneal Earns Your Trust][trust]
+//! - [Alpha Guide][alpha]
+//! - [Threat Model][threat-model]
+//!
+//! [readme]: https://github.com/google/zerocopy/blob/main/anneal/README.md
+//! [trust]: https://github.com/google/zerocopy/blob/main/anneal/docs/how-anneal-earns-trust.md
+//! [alpha]: https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md
+//! [threat-model]:
+//!   https://github.com/google/zerocopy/blob/main/anneal/THREAT_MODEL.md
+//!
+//! # Internal verification API
+//!
+//! The public Rust items below are unstable verification plumbing shared
+//! between the `cargo-anneal` binary and the repository's `anneal-audit`
+//! checker. Callers construct a [`Checker`] over a staged bundle root and pass
+//! a [`TargetAuditRequest`] to [`Checker::run_target`], which stages declared
+//! [`TargetModule`] sources into an isolated `0o700` directory, enforces
 //! [`TargetRole::allows`] over parsed imports and compiled kernel declaration
-//! edges, replays logically reached declarations onto `foundation-lock.json`,
-//! and verifies exact definitional equality against the canonical obligation.
+//! edges, replays reached declarations onto the pinned Lean foundation, and
+//! checks exact definitional equality against the canonical obligation.
 //!
-//! Admission hashes the `lean` executable, the `foundation-lock.json` modules,
-//! the sysroot `{Init,Std,Lean}*` `.olean`/`.ir` manifest
-//! (`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`), the `x86_64` Linux Lean
-//! runtime shared libraries (`LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`), and the
-//! 4-tree `Init`/`Std` sysroot digests in `library-lock.json`. Lean shared
-//! libraries on uncatalogued triples are identified only by `lean --version`,
-//! under the uncompromised execution environment that `THREAT_MODEL.md`
-//! assumes.
+//! Toolchain admission hashes the pinned `lean` executable, foundation
+//! modules, sysroot `{Init,Std,Lean}*` `.olean`/`.ir` manifest, the 4-tree
+//! `Init`/`Std` sysroot digests in `library-lock.json`, and (on `x86_64`
+//! Linux) Lean runtime shared libraries; on uncatalogued triples, shared
+//! libraries are identified by `lean --version` under the uncompromised
+//! execution environment assumed by `THREAT_MODEL.md`.
 
 #[doc(hidden)]
 pub mod bundle;
