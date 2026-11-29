@@ -103,6 +103,7 @@ incrementally.
 | [Lean-Miri provenance](lean-miri-provenance.md) | Current | Provenance and patching policy for `vendor/lean-miri/`. |
 | [Review policy design](review-policy-design.md) | Current | Contributor review rules and policy-placement structure. |
 | [Upstream `rustc` workarounds](rustc-workarounds.md) | Current | Tracking, upstream evaluation, and compiler-bump retirement of workarounds for upstream Rust toolchain (`rustc`, `rustdoc`, `cargo`, and standard-library) limitations. |
+| [Two-phase soundness bug management](two-phase-bug-management.md) | Current | Fail-closed Phase-0 `PHASE0_TRIPWIRE!` capture containment, issue lifecycle, and `Trusted.MirSemantics` fallback runbooks. |
 | [Gate 2 review guide](codex-review.md) | Current | Automated review gates and standalone diagnostic evaluator. |
 | [Linear arithmetic certifier](farkas-cert-gen.md) | Current | Synthesizes `Anneal.LinearArith` Farkas and Chvatal-Gomory certificates. |
 | [Anneal Lean 4 LSP helper](anneal-lsp.md) | Current | Warm Lean 4 LSP CLI and stdio MCP server with zero-`.lake` unit discovery. |

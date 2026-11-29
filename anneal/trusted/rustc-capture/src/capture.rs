@@ -48,7 +48,7 @@ use rustc_span::source_map::{FileLoader, RealFileLoader};
 use rustc_span::{DUMMY_SP, FileName, Symbol, kw, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{Args, Failure, extract, identity, ir, mono};
+use crate::{Args, Failure, extract, identity, ir, mono, tripwires};
 
 // RUSTC-WORKAROUND(#4365): fn-pointer query providers force a OnceLock hook.
 // rustc query providers are function pointers, so the hook cannot borrow a
@@ -1727,6 +1727,7 @@ fn admit_const_item(
     is_type_const: bool,
     has_body: bool,
     exclusion_index: &ExclusionIndex,
+    crate_facts: &tripwires::CrateFacts<'_>,
 ) -> extract::Result<()> {
     let kind_label = if is_assoc { "AssocConst" } else { "Const" };
     let context = format!(
@@ -1760,6 +1761,8 @@ fn admit_const_item(
     if ctfe_mir.tainted_by_errors.is_some() {
         return Err(format!("{context}: constant MIR tainted by compiler errors"));
     }
+    let def_path = tcx.def_path_str(def);
+    tripwires::check_mir_body(crate_facts, &def_path, ctfe_mir)?;
     exclusion_index
         .check_body_disjoint(tcx, TypingEnv::fully_monomorphized(), ctfe_mir)
         .map_err(|reason| format!("{context}: {reason}"))?;
@@ -1780,6 +1783,7 @@ fn admit_anon_const(
     def: LocalDefId,
     has_body: bool,
     exclusion_index: &ExclusionIndex,
+    crate_facts: &tripwires::CrateFacts<'_>,
 ) -> extract::Result<()> {
     let context = "whole-crate obligation is unsupported: AnonConst";
     if !has_body {
@@ -1804,6 +1808,8 @@ fn admit_anon_const(
     if ctfe_mir.tainted_by_errors.is_some() {
         return Err(format!("{context}: MIR tainted by compiler errors"));
     }
+    let def_path = tcx.def_path_str(def);
+    tripwires::check_mir_body(crate_facts, &def_path, ctfe_mir)?;
     exclusion_index
         .check_body_disjoint(tcx, TypingEnv::fully_monomorphized(), ctfe_mir)
         .map_err(|reason| format!("{context}: {reason}"))?;
@@ -1837,6 +1843,7 @@ fn whole_crate_item(
     def: LocalDefId,
     has_body: bool,
     exclusion_index: &ExclusionIndex,
+    crate_facts: &tripwires::CrateFacts<'_>,
 ) -> extract::Result<()> {
     match tcx.def_kind(def) {
         DefKind::Fn | DefKind::AssocFn if has_body => Ok(()),
@@ -1870,12 +1877,12 @@ fn whole_crate_item(
         DefKind::Trait => admit_safe_trait(tcx, def),
         DefKind::Impl { of_trait } => admit_safe_impl(tcx, def, of_trait),
         DefKind::Const { is_type_const } => {
-            admit_const_item(tcx, def, false, is_type_const, has_body, exclusion_index)
+            admit_const_item(tcx, def, false, is_type_const, has_body, exclusion_index, crate_facts)
         }
         DefKind::AssocConst { is_type_const } => {
-            admit_const_item(tcx, def, true, is_type_const, has_body, exclusion_index)
+            admit_const_item(tcx, def, true, is_type_const, has_body, exclusion_index, crate_facts)
         }
-        DefKind::AnonConst => admit_anon_const(tcx, def, has_body, exclusion_index),
+        DefKind::AnonConst => admit_anon_const(tcx, def, has_body, exclusion_index, crate_facts),
         // `instantiate_identity` "Makes the identity replacement
         // `T0 => T0, ..., TN => TN`", so a generic enum keeps its own
         // parameters and `extract::ty` refuses it. The enum's own type has no
@@ -1906,7 +1913,7 @@ fn whole_crate_item(
             if tcx.def_kind(parent) != DefKind::Struct {
                 return Err("whole-crate obligation is unsupported: Ctor".into());
             }
-            whole_crate_item(tcx, parent, false, exclusion_index)
+            whole_crate_item(tcx, parent, false, exclusion_index, crate_facts)
         }
         other => Err(format!("whole-crate obligation is unsupported: {other:?}")),
     }
@@ -2412,19 +2419,26 @@ fn check_operator_features(operator: &[String]) -> Result<(), String> {
     )
 }
 
-/// `#![feature(...)]` gates that `tcx.features()` reports for a normal crate.
+/// `#![feature(...)]` gates classified from `tcx.features()`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ObservedFeatures {
-    /// Enabled unstable language and library features (sorted).
-    pub(crate) unstable: Vec<String>,
-    /// The subset of `unstable` that `rustc_feature` marks incomplete.
-    pub(crate) incomplete: Vec<String>,
-    /// Enabled language features that the pinned compiler has stabilized.
-    pub(crate) stabilized: Vec<String>,
+    /// All enabled gated unstable features (sorted), populated across both
+    /// normal and `--stdlib-crate` captures for Phase-0 tripwire predicates.
+    pub(crate) tripwire_unstable: Vec<String>,
+    /// Enabled unstable language and library features recorded in normal-crate
+    /// manifests (sorted; empty on `--stdlib-crate` captures).
+    pub(crate) manifest_unstable: Vec<String>,
+    /// The subset of `manifest_unstable` that `rustc_feature` marks incomplete
+    /// (empty on `--stdlib-crate` captures).
+    pub(crate) manifest_incomplete: Vec<String>,
+    /// Enabled language features that the pinned compiler has stabilized
+    /// (empty on `--stdlib-crate` captures).
+    pub(crate) manifest_stabilized: Vec<String>,
 }
 
 /// Verify that every feature recorded in `tcx.features()` is admitted by
-/// `policy`, and report what a normal crate enabled.
+/// `policy`, reporting all enabled gated unstable features for Phase-0
+/// tripwires and normal-crate manifest taint fields.
 ///
 /// `rustc_expand::config::features` populates `enabled_lang_features` (both
 /// unstable features and already-accepted `ACCEPTED_LANG_FEATURES` with
@@ -2439,10 +2453,16 @@ pub(crate) fn check_allowed_features(
     tcx: TyCtxt<'_>,
     policy: FeaturePolicy<'_>,
 ) -> Result<ObservedFeatures, String> {
+    check_allowed_features_table(tcx.features(), policy)
+}
+
+fn check_allowed_features_table(
+    features: &Features,
+    policy: FeaturePolicy<'_>,
+) -> Result<ObservedFeatures, String> {
     // RUSTC-WORKAROUND(#4362): `tcx.features()` is crate-global with no record
     // of which items a feature affected, so observations (and the receipt
     // taint they back) are crate-level rather than per selected unit.
-    let features = tcx.features();
     let mut gated: BTreeSet<Symbol> = BTreeSet::new();
     let mut stabilized: BTreeSet<String> = BTreeSet::new();
     for feat in features.enabled_lang_features() {
@@ -2470,19 +2490,25 @@ pub(crate) fn check_allowed_features(
         )?;
     }
     check_feature_allowlist(gated.iter().map(|name| name.as_str()), policy)?;
+    let unstable: Vec<String> = gated
+        .iter()
+        .map(|name| name.as_str().to_owned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     if !matches!(policy, FeaturePolicy::Normal(_)) {
-        return Ok(ObservedFeatures::default());
+        return Ok(ObservedFeatures { tripwire_unstable: unstable, ..ObservedFeatures::default() });
     }
-    let unstable: BTreeSet<String> = gated.iter().map(|name| name.as_str().to_owned()).collect();
     let incomplete: BTreeSet<String> = gated
         .iter()
         .filter(|&&name| features.incomplete(name))
         .map(|name| name.as_str().to_owned())
         .collect();
     Ok(ObservedFeatures {
-        unstable: unstable.into_iter().collect(),
-        incomplete: incomplete.into_iter().collect(),
-        stabilized: stabilized.into_iter().collect(),
+        tripwire_unstable: unstable.clone(),
+        manifest_unstable: unstable,
+        manifest_incomplete: incomplete.into_iter().collect(),
+        manifest_stabilized: stabilized.into_iter().collect(),
     })
 }
 
@@ -3365,6 +3391,17 @@ fn collect(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_codegen_ssa/src/mir/mod.rs#L350-L407
     let observed_features =
         check_allowed_features(tcx, feature_policy).map_err(Failure::unsupported)?;
+    let crate_facts = tripwires::CrateFacts {
+        crate_name: &args.crate_name,
+        crate_type: requested_crate_type,
+        panic: requested_panic,
+        overflow_checks: profile.overflow_checks,
+        observed_unstable_features: &observed_features.tripwire_unstable,
+        declared_env,
+    };
+    if let Err(reason) = tripwires::check_crate(&crate_facts) {
+        return Err(Failure::unsupported(reason));
+    }
 
     // `iter_local_def_id` finishes analysis and visits all definitions,
     // including definitions created during enumeration: "Recompute the number
@@ -3445,7 +3482,9 @@ fn collect(
             continue;
         }
         let admission = match scope {
-            ir::Scope::Crate { .. } => whole_crate_item(tcx, def, has_body, &exclusion_index),
+            ir::Scope::Crate { .. } => {
+                whole_crate_item(tcx, def, has_body, &exclusion_index, &crate_facts)
+            }
             ir::Scope::SelectedUnit { .. } if callable(kind) && has_body => Ok(()),
             ir::Scope::SelectedUnit { .. } => {
                 Err("selected roots must be callable definitions with bodies".into())
@@ -3485,7 +3524,10 @@ fn collect(
     // passes no `-Cincremental`, so no stored result can stand in for the
     // provider call.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L638-L641
-    struct LocalCaptureState<'tcx> {
+    struct LocalCaptureState<'a, 'tcx> {
+        features: FeaturePolicy<'a>,
+        exclusion_index: &'a ExclusionIndex,
+        crate_facts: &'a tripwires::CrateFacts<'a>,
         raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody)>,
         body_indices: BTreeMap<u32, usize>,
         seen_instances: HashSet<ty::Instance<'tcx>>,
@@ -3494,7 +3536,7 @@ fn collect(
         unsupported: Vec<ir::Unsupported>,
     }
 
-    impl<'tcx> LocalCaptureState<'tcx> {
+    impl<'tcx> LocalCaptureState<'_, 'tcx> {
         // Only operator-requested roots enter `selected`; transitive
         // callees appear solely in `program.bodies`.
         fn record_local_body(
@@ -3503,8 +3545,6 @@ fn collect(
             target: LocalDefId,
             path: String,
             is_root: bool,
-            features: FeaturePolicy<'_>,
-            exclusion_index: &ExclusionIndex,
         ) -> Result<(), Failure> {
             let key = target.local_def_index.as_u32();
             let steal = tcx.mir_drops_elaborated_and_const_checked(target);
@@ -3518,14 +3558,17 @@ fn collect(
                 Err("Runtime(PostCleanup) MIR was already stolen before capture".into())
             } else {
                 let body_ref = steal.borrow();
-                if let Err(reason) = exclusion_index.check_body_disjoint(
+                if let Err(reason) = tripwires::check_mir_body(self.crate_facts, &path, &body_ref)
+                {
+                    Err(reason)
+                } else if let Err(reason) = self.exclusion_index.check_body_disjoint(
                     tcx,
                     TypingEnv::fully_monomorphized(),
                     &body_ref,
                 ) {
                     Err(reason)
                 } else {
-                    extract::extract_body(tcx, target, &body_ref, features)
+                    extract::extract_body(tcx, target, &body_ref, self.features)
                 }
             };
             match result {
@@ -3552,6 +3595,9 @@ fn collect(
     }
 
     let mut state = LocalCaptureState {
+        features: feature_policy,
+        exclusion_index: &exclusion_index,
+        crate_facts: &crate_facts,
         raw_bodies: Vec::new(),
         body_indices: BTreeMap::new(),
         seen_instances: HashSet::new(),
@@ -3562,14 +3608,7 @@ fn collect(
     let mut visited_callees: BTreeSet<u32> = BTreeSet::new();
     for def in selected_defs {
         visited_callees.insert(def.local_def_index.as_u32());
-        state.record_local_body(
-            tcx,
-            def,
-            tcx.def_path_str(def),
-            true,
-            feature_policy,
-            &exclusion_index,
-        )?;
+        state.record_local_body(tcx, def, tcx.def_path_str(def), true)?;
     }
     if let ir::Scope::SelectedUnit { instantiations, .. } = scope {
         for inst in instantiations {
@@ -3586,6 +3625,10 @@ fn collect(
                         .contains(&key);
                     let extracted = if !observed {
                         Err("compiler did not provide Runtime(PostCleanup) MIR".into())
+                    } else if let Err(reason) =
+                        tripwires::check_mir_body(&crate_facts, &inst_path, &resolved.body)
+                    {
+                        Err(reason)
                     } else {
                         extract::extract_instantiated_body(tcx, &resolved, feature_policy)
                     };
@@ -3655,7 +3698,7 @@ fn collect(
             });
             continue;
         }
-        state.record_local_body(tcx, callee, path, false, feature_policy, &exclusion_index)?;
+        state.record_local_body(tcx, callee, path, false)?;
     }
     if !exclusion_index.is_empty() {
         for (def, path, _) in &state.raw_bodies {
@@ -3845,9 +3888,9 @@ fn collect(
             declared_source_files,
             stdlib_crate,
             allowed_unstable_features: args.allow_unstable_feature.clone(),
-            observed_unstable_features: observed_features.unstable,
-            incomplete_observed_unstable_features: observed_features.incomplete,
-            stabilized_features_present: observed_features.stabilized,
+            observed_unstable_features: observed_features.manifest_unstable,
+            incomplete_observed_unstable_features: observed_features.manifest_incomplete,
+            stabilized_features_present: observed_features.manifest_stabilized,
         },
         source_files,
         census,
@@ -4984,5 +5027,241 @@ mod tests {
             let err = check_no_cfg_miri(cfgs).unwrap_err();
             assert!(err.contains("cfg(miri)"), "{err}");
         }
+    }
+
+    #[test]
+    fn stdlib_core_features_populate_tripwire_facts_without_manifest_taint() {
+        fn has_adt_const_params(facts: &tripwires::CrateFacts<'_>) -> bool {
+            facts.observed_unstable_features.iter().any(|feat| feat == "adt_const_params")
+        }
+
+        fn has_const_closures(facts: &tripwires::CrateFacts<'_>) -> bool {
+            facts.observed_unstable_features.iter().any(|feat| feat == "const_closures")
+        }
+
+        fn has_specialization(facts: &tripwires::CrateFacts<'_>) -> bool {
+            facts.observed_unstable_features.iter().any(|feat| feat == "specialization")
+        }
+
+        fn has_doc_alias(facts: &tripwires::CrateFacts<'_>) -> bool {
+            facts.observed_unstable_features.iter().any(|feat| feat == "doc_alias")
+        }
+
+        rustc_span::create_default_session_globals_then(|| {
+            // Under `--stdlib-crate core`, all enabled gated features populate
+            // `tripwire_unstable` (sorted) while manifest taint fields remain
+            // empty.
+            let stdlib_names = owned(&["no_core", "lang_items", "f16", "adt_const_params"]);
+            let (stdlib_probe, _) = enabled_probe(&stdlib_names);
+            let stdlib_observed = check_allowed_features_table(
+                &stdlib_probe,
+                FeaturePolicy::Stdlib(ir::StdlibCrate::Core),
+            )
+            .expect("pinned core features admitted");
+            assert_eq!(
+                stdlib_observed.tripwire_unstable,
+                owned(&["adt_const_params", "f16", "lang_items", "no_core"])
+            );
+            assert!(stdlib_observed.manifest_unstable.is_empty());
+            assert!(stdlib_observed.manifest_incomplete.is_empty());
+            assert!(stdlib_observed.manifest_stabilized.is_empty());
+
+            let empty_env = BTreeMap::new();
+            let stdlib_facts = tripwires::CrateFacts {
+                crate_name: "core",
+                crate_type: ir::CrateType::Lib,
+                panic: ir::PanicStrategy::Unwind,
+                overflow_checks: false,
+                observed_unstable_features: &stdlib_observed.tripwire_unstable,
+                declared_env: &empty_env,
+            };
+            let matching_rule = tripwires::Phase0Tripwire {
+                bug_id: "DIFF-STDLIB-0123456789ab",
+                issue: "https://github.com/google/zerocopy/issues/4415",
+                owner: "anneal-maintainers",
+                added_date: "2026-11-27",
+                scope: "Refuse adt_const_params across normal and stdlib captures",
+                rationale: "Regression check for stdlib CrateFacts unstable features",
+                regression_test: "anneal/tests/rustc-capture/tests/phase0_tripwires.rs::stdlib_core_crate_tripwire_observes_unstable_features_without_manifest_taint",
+                activation: tripwires::TripwireActivation::Always,
+                predicate: tripwires::TripwirePredicate::Crate(has_adt_const_params),
+            };
+            let err =
+                tripwires::evaluate_crate_tripwires(&stdlib_facts, &[matching_rule]).unwrap_err();
+            assert!(err.contains("[PHASE0_TRIPWIRE:DIFF-STDLIB-0123456789ab]"), "{err}");
+
+            let non_matching_rule = tripwires::Phase0Tripwire {
+                predicate: tripwires::TripwirePredicate::Crate(has_const_closures),
+                ..matching_rule
+            };
+            assert!(
+                tripwires::evaluate_crate_tripwires(&stdlib_facts, &[non_matching_rule]).is_ok()
+            );
+
+            // Under normal crates, `tripwire_unstable` mirrors
+            // `manifest_unstable` while stabilized language features stay out
+            // of both unstable lists.
+            let operator = owned(&["doc_cfg", "specialization"]);
+            let (mut normal_probe, _) = enabled_probe(&owned(&["specialization", "doc_cfg"]));
+            let doc_alias = ACCEPTED_LANG_FEATURES
+                .iter()
+                .find(|feat| feat.name.as_str() == "doc_alias")
+                .expect("doc_alias is an accepted lang feature");
+            normal_probe.set_enabled_lang_feature(EnabledLangFeature {
+                gate_name: doc_alias.name,
+                attr_sp: DUMMY_SP,
+                stable_since: Some(Symbol::intern(doc_alias.since)),
+            });
+            let normal_observed =
+                check_allowed_features_table(&normal_probe, FeaturePolicy::Normal(&operator))
+                    .expect("operator-allowed normal features admitted");
+            assert_eq!(normal_observed.tripwire_unstable, owned(&["doc_cfg", "specialization"]));
+            assert_eq!(normal_observed.manifest_unstable, owned(&["doc_cfg", "specialization"]));
+            assert_eq!(normal_observed.manifest_incomplete, owned(&["specialization"]));
+            assert_eq!(normal_observed.manifest_stabilized, owned(&["doc_alias"]));
+
+            let normal_facts = tripwires::CrateFacts {
+                crate_name: "demo",
+                observed_unstable_features: &normal_observed.tripwire_unstable,
+                ..stdlib_facts
+            };
+            let spec_rule = tripwires::Phase0Tripwire {
+                predicate: tripwires::TripwirePredicate::Crate(has_specialization),
+                ..matching_rule
+            };
+            assert!(tripwires::evaluate_crate_tripwires(&normal_facts, &[spec_rule]).is_err());
+
+            let stabilized_rule = tripwires::Phase0Tripwire {
+                predicate: tripwires::TripwirePredicate::Crate(has_doc_alias),
+                ..matching_rule
+            };
+            assert!(tripwires::evaluate_crate_tripwires(&normal_facts, &[stabilized_rule]).is_ok());
+        });
+    }
+
+    #[test]
+    fn body_tripwire_predicate_matches_mir_body_def_path_and_returns_refusal() {
+        fn has_two_or_more_args(
+            _facts: &tripwires::CrateFacts<'_>,
+            def_path: &str,
+            body: &mir::Body<'_>,
+        ) -> bool {
+            def_path.ends_with("tripped_pair") && body.arg_count >= 2
+        }
+
+        static USING_INTERNAL_FEATURES: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let mut opts = Options {
+            unstable_features: rustc_feature::UnstableFeatures::Allow,
+            ..Options::default()
+        };
+        opts.unstable_opts.allow_features =
+            Some(vec!["no_core".to_owned(), "lang_items".to_owned()]);
+        let config = rustc_interface::Config {
+            opts,
+            crate_cfg: Vec::new(),
+            crate_check_cfg: Vec::new(),
+            input: rustc_session::config::Input::Str {
+                name: FileName::Custom("body_tripwire_test.rs".into()),
+                input: concat!(
+                    "#![feature(no_core, lang_items)]\n",
+                    "#![allow(internal_features)]\n",
+                    "#![no_core]\n",
+                    "#[lang = \"pointee_sized\"] pub trait PointeeSized {}\n",
+                    "#[lang = \"meta_sized\"] pub trait MetaSized: PointeeSized {}\n",
+                    "#[lang = \"sized\"] pub trait Sized: MetaSized {}\n",
+                    "pub fn tripped_pair(_a: (), _b: ()) {}\n",
+                    "pub fn clean_single(_a: ()) {}\n",
+                )
+                .to_owned(),
+            },
+            output_dir: None,
+            output_file: None,
+            ice_file: None,
+            file_loader: None,
+            lint_caps: Default::default(),
+            psess_created: None,
+            track_state: None,
+            register_lints: None,
+            override_queries: None,
+            extra_symbols: Vec::new(),
+            make_codegen_backend: None,
+            using_internal_features: &USING_INTERNAL_FEATURES,
+        };
+        rustc_interface::run_compiler(config, |compiler| {
+            let krate = rustc_interface::passes::parse(&compiler.sess);
+            rustc_interface::passes::create_and_enter_global_ctxt(compiler, krate, |tcx| {
+                let empty_env = BTreeMap::new();
+                let features = Vec::new();
+                let facts = tripwires::CrateFacts {
+                    crate_name: "demo",
+                    crate_type: ir::CrateType::Lib,
+                    panic: ir::PanicStrategy::Unwind,
+                    overflow_checks: false,
+                    observed_unstable_features: &features,
+                    declared_env: &empty_env,
+                };
+                let multi_env = BTreeMap::from([(
+                    tripwires::SYNTHETIC_DEMO_ENV_KEY.to_owned(),
+                    tripwires::SYNTHETIC_DEMO_ENV_VALUE.to_owned(),
+                )]);
+                let multi_facts = tripwires::CrateFacts {
+                    crate_name: "demo",
+                    crate_type: ir::CrateType::Lib,
+                    panic: ir::PanicStrategy::Unwind,
+                    overflow_checks: false,
+                    observed_unstable_features: &features,
+                    declared_env: &multi_env,
+                };
+                let rule = tripwires::Phase0Tripwire {
+                    bug_id: "ITREE-BODY_TEST-0123456789ab",
+                    issue: "https://github.com/google/zerocopy/issues/4415",
+                    owner: "anneal-maintainers",
+                    added_date: "2026-11-28",
+                    scope: "Refuse matching body signature",
+                    rationale: "Exercise TripwirePredicate::Body dispatch against MIR",
+                    regression_test: "anneal/tests/rustc-capture/tests/phase0_tripwires.rs::synthetic_demo_tripwire_refuses_only_when_explicitly_enabled",
+                    activation: tripwires::TripwireActivation::Always,
+                    predicate: tripwires::TripwirePredicate::Body(has_two_or_more_args),
+                };
+
+                let mut seen = BTreeSet::new();
+                for def in tcx.hir_body_owners() {
+                    let path = tcx.def_path_str(def);
+                    if !matches!(path.as_str(), "tripped_pair" | "clean_single") {
+                        continue;
+                    }
+                    seen.insert(path.clone());
+                    let body = tcx.mir_drops_elaborated_and_const_checked(def).borrow();
+                    let res = tripwires::evaluate_body_tripwires(
+                        &facts,
+                        &path,
+                        &body,
+                        std::slice::from_ref(&rule),
+                    );
+                    if path == "tripped_pair" {
+                        let err = res.expect_err("tripped_pair must match Body predicate");
+                        assert!(err.contains("[PHASE0_TRIPWIRE:ITREE-BODY_TEST-0123456789ab]"));
+                        let multi_err = tripwires::evaluate_body_tripwires(
+                            &multi_facts,
+                            &path,
+                            &body,
+                            &[rule, tripwires::SYNTHETIC_DEMO_TRIPWIRE],
+                        )
+                        .expect_err("overlapping Body and AnyBody rules must both refuse");
+                        assert!(
+                            multi_err.contains("[PHASE0_TRIPWIRE:ITREE-BODY_TEST-0123456789ab]")
+                        );
+                        assert!(
+                            multi_err.contains("[PHASE0_TRIPWIRE:ITREE-DEMO-000000000001]"),
+                            "{multi_err}"
+                        );
+                    } else {
+                        assert!(res.is_ok(), "clean_single must pass: {res:?}");
+                    }
+                }
+                assert_eq!(seen.len(), 2, "expected both functions in MIR census: {seen:?}");
+            });
+        });
     }
 }
