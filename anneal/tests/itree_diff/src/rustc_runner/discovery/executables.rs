@@ -98,3 +98,73 @@ pub(in crate::rustc_runner) fn resolve_rustc_executable_path_with_suffix(
         .ok_or_else(|| format!("not an executable file: {}", path.display()))?;
     canonicalize_preserving_rustup_proxy_with_suffix(&found, None, "rustc", exe_suffix)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn executable_suffix_backslash_relative_and_empty_path_guards() {
+        let td = tempfile::tempdir().unwrap();
+        let dir = td.path().join("bin");
+        fs::create_dir_all(&dir).unwrap();
+        let rustc_exe = dir.join("rustc.exe");
+        let rustc_sh_exe = dir.join("rustc.sh.exe");
+        let tool = dir.join("my-rustc");
+        fs::write(&rustc_exe, b"").unwrap();
+        fs::write(&rustc_sh_exe, b"").unwrap();
+        fs::write(&tool, b"").unwrap();
+
+        assert_eq!(resolve_candidate_exe_with_suffix(&dir.join("rustc"), ".exe"), Some(rustc_exe));
+        assert_eq!(resolve_candidate_exe_with_suffix(&dir.join("rustc.sh"), ".exe"), None);
+
+        let mut leading_empty = OsString::from(":");
+        leading_empty.push(dir.as_os_str());
+        assert_eq!(
+            resolve_explicit_or_path_exe_with_suffix(
+                OsStr::new("Cargo.toml"),
+                Some(&leading_empty),
+                "",
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_explicit_or_path_exe_with_suffix(
+                OsStr::new("./my-rustc"),
+                Some(&leading_empty),
+                ""
+            ),
+            None
+        );
+        if fs::write(dir.join(r"sub\my-rustc"), b"").is_ok() {
+            assert_eq!(
+                resolve_explicit_or_path_exe_with_suffix(
+                    OsStr::new(r"sub\my-rustc"),
+                    Some(&leading_empty),
+                    "",
+                ),
+                None
+            );
+        }
+
+        let canon_tool = fs::canonicalize(&tool).unwrap();
+        assert_eq!(
+            resolve_rustc_override_with_path_and_suffix(
+                OsStr::new("my-rustc"),
+                Some(&leading_empty),
+                "",
+            ),
+            Ok(canon_tool)
+        );
+        assert!(
+            resolve_rustc_override_with_path_and_suffix(
+                OsStr::new("missing-rustc"),
+                Some(&leading_empty),
+                "",
+            )
+            .is_err()
+        );
+    }
+}
