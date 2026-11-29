@@ -1513,8 +1513,9 @@ impl Checker {
     pub fn effective_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
         if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
             self.lean_memory_mb.map_or(8192, |mb| mb.max(8192))
-        } else if matches!(mode, Some("resolve-imports" | "compile-inspector"))
-            && self.allow_unpinned_lean
+        } else if mode == Some("audit")
+            || (matches!(mode, Some("resolve-imports" | "compile-inspector"))
+                && self.allow_unpinned_lean)
         {
             self.lean_memory_mb.map_or(4096, |mb| mb.max(4096))
         } else if let Some(mb) = self.lean_memory_mb {
@@ -1529,15 +1530,17 @@ impl Checker {
     ///
     /// - Correspondence modes (`correspondence-preflight`,
     ///   `correspondence-audit`) default to 8192 MiB.
-    /// - Unpinned `resolve-imports` runs before the library closure is known
-    ///   and defaults to 4096 MiB so `Init`+`Std` import graphs do not OOM.
+    /// - Full-repository Pass 1 `audit` (which replays all `Trusted.*` and
+    ///   `Anneal.*` modules in one `TrustedBoundary` process) and unpinned
+    ///   `resolve-imports` default to 4096 MiB.
     /// - Compilation (`None`) and `target-audit` default to 4096 MiB whenever
     ///   the admitted library closure contains any `Std` module, and 2048 MiB
     ///   for `Init`-only runs.
     pub fn default_lean_memory_limit_mb(&self, mode: Option<&str>) -> u32 {
         if matches!(mode, Some("correspondence-preflight" | "correspondence-audit")) {
             8192
-        } else if (mode == Some("resolve-imports") && self.allow_unpinned_lean)
+        } else if mode == Some("audit")
+            || (mode == Some("resolve-imports") && self.allow_unpinned_lean)
             || self.admitted.as_ref().is_some_and(|adm| {
                 adm.library_modules.iter().any(|m| m == "Std" || m.starts_with("Std."))
             })
@@ -5459,6 +5462,7 @@ mod process_tests {
         assert!(!checker.allow_unpinned_lean());
         assert_eq!(checker.default_lean_memory_limit_mb(None), 2048);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("target-audit")), 2048);
+        assert_eq!(checker.default_lean_memory_limit_mb(Some("audit")), 4096);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.default_lean_memory_limit_mb(Some("correspondence-audit")), 8192);
 
@@ -5599,17 +5603,25 @@ mod process_tests {
     fn effective_memory_limits_respect_floors_and_explicit_overrides() {
         let checkout = tempfile::tempdir().unwrap();
         let mut checker = shell_checker(checkout.path());
-        checker.set_allow_unpinned_lean(true);
         checker.set_lean_memory_limit_mb(Some(1024));
+        // In pinned mode, `audit` enforces the 4096 MiB floor while
+        // `resolve-imports` honors the explicit override.
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 4096);
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 1024);
+
+        checker.set_allow_unpinned_lean(true);
         assert_eq!(checker.effective_lean_memory_limit_mb(None), 1024);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("target-audit")), 1024);
-        // Floors hold for resolve-imports (4096) and correspondence (8192).
+        // Floors hold for audit (4096), resolve-imports (4096), and
+        // correspondence (8192).
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 4096);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 4096);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-preflight")), 8192);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-audit")), 8192);
 
         checker.set_lean_memory_limit_mb(Some(12288));
         assert_eq!(checker.effective_lean_memory_limit_mb(None), 12288);
+        assert_eq!(checker.effective_lean_memory_limit_mb(Some("audit")), 12288);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("resolve-imports")), 12288);
         assert_eq!(checker.effective_lean_memory_limit_mb(Some("correspondence-audit")), 12288);
     }
