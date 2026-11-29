@@ -13,11 +13,12 @@ use super::*;
 
 /// Verifies Pass 2 compile-environment syntactic preflight
 /// (`"correspondence-preflight"`): syntax registered by `Lean`/`Std` (via
-/// `Miri.*` importing `Lean`), such as `throwError "x"`
-/// (`Lean.termThrowError__`) and `m! "x"` (`Lean.termM!_`), slips past
-/// foundation-only `"preflight"` as a plain application, but is rejected with
-/// policy exit code `1` by `"correspondence-preflight"` in both
-/// `correspondence/` and `trusted/correspondence/` modules before compilation.
+/// `Miri.*` importing `Lean`), such as `'!'`-free `throwError "x"`
+/// (`Lean.termThrowError__`, which slips past foundation-only `"preflight"` as
+/// a plain application) and `m! "x"` (`Lean.termM!_`), is rejected at the
+/// syntax-kind level with policy exit code `1` by `"correspondence-preflight"`
+/// in both `correspondence/` and `trusted/correspondence/` modules before
+/// compilation.
 #[test]
 fn rejects_pass2_lean_syntax_extensions_in_correspondence_preflight() {
     let fix = TempFixture::new(None);

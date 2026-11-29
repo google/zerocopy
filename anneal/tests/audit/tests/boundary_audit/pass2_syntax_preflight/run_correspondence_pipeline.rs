@@ -14,14 +14,15 @@ use super::*;
 /// End-to-end negative test of the production Pass 2 pipeline in
 /// [`Checker::run_correspondence_with_closure`] (invoked by [`Checker::run`]):
 /// verifies that the production `"correspondence-preflight"` call site rejects
-/// compilable Pass 2 proof files using unscoped `Lean` syntax (`m! "x"`) or
-/// opening a synthetic vendor scoped-syntax namespace
+/// compilable Pass 2 proof files using `'!'`-free unscoped `Lean` syntax
+/// (`throwError "x"`) or opening a synthetic vendor scoped-syntax namespace
 /// (`open Miri.ScopedSyntax`) with `code == 1`,
 /// `phase == "correspondence-preflight"` BEFORE compiling any Pass 2 module
 /// (`Trusted/Correspondence.olean` and `Anneal/MirCorrespondenceProof.olean`
 /// are never produced). It also verifies that the Pass 2 foundation
-/// `"preflight"` call site rejects the Pass 1 `theory/` `local semireducible`
-/// exception with `phase == "preflight"`.
+/// `"preflight"` call site rejects `'!'`-identifiers (`m! "x"`), `Lean.*`
+/// namespace opens, and the Pass 1 `theory/` `local semireducible` exception
+/// with `phase == "preflight"`.
 #[test]
 fn rejects_pass2_syntax_and_scoped_extensions_in_run_correspondence_pipeline() {
     let fix = TempFixture::new(None);
@@ -55,6 +56,7 @@ fn rejects_pass2_syntax_and_scoped_extensions_in_run_correspondence_pipeline() {
                     end Miri.ScopedSyntax\n\
                     namespace Miri.ImportLean\n\
                     abbrev Msg := Lean.MessageData\n\
+                    abbrev ErrM := Lean.CoreM Nat\n\
                     def ok : Nat := 0\n\
                     end Miri.ImportLean\n";
     fs::write(&miri_src_path, miri_src).unwrap();
@@ -106,17 +108,31 @@ fn rejects_pass2_syntax_and_scoped_extensions_in_run_correspondence_pipeline() {
 
     let e2e_cases: &[(&str, &str, &str)] = &[
         (
-            // Valid compilable `Miri.ImportLean.Msg` (`Lean.MessageData`) term
-            // using `m!`: passes foundation preflight as an identifier/app, so
-            // dropping `"correspondence-preflight"` would compile both Pass 2
-            // modules.
+            // Valid compilable `Miri.ImportLean.ErrM` (`Lean.CoreM Nat`) term
+            // using `'!'`-free `throwError`: passes foundation preflight as an
+            // identifier/app, so dropping `"correspondence-preflight"` would
+            // compile both Pass 2 modules.
+            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
+             import Trusted.Correspondence\n\
+             namespace Anneal.MirCorrespondenceProof\n\
+             def f : Miri.ImportLean.ErrM := throwError \"x\"\n\
+             end Anneal.MirCorrespondenceProof\n",
+            "correspondence-preflight",
+            "unsupported syntax kind Lean.termThrowError__",
+        ),
+        (
+            // `m! "x"` parses as an ordinary application of `'!'`-identifier
+            // `m!` under foundation `"preflight"`, where `hasBangComponent`
+            // rejects it before Pass 2 compilation begins; direct
+            // `"correspondence-preflight"` `Lean.termM!_` rejection is covered
+            // in `syntax_extensions.rs`.
             "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
              import Trusted.Correspondence\n\
              namespace Anneal.MirCorrespondenceProof\n\
              def f : Miri.ImportLean.Msg := m! \"x\"\n\
              end Anneal.MirCorrespondenceProof\n",
-            "correspondence-preflight",
-            "unsupported syntax kind Lean.termM!_",
+            "preflight",
+            "disallowed reference m!",
         ),
         (
             // Valid compilable use of synthetic vendor scoped macro: passes

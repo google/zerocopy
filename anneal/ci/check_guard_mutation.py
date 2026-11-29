@@ -7188,6 +7188,7 @@ VALID_TARGET_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "target_foundation_propext_hijack",
         "target_transitive_std_async",
         "target_reserved_captured_in_spec",
+        "target_reserved_proof_in_spec",
         "target_reserved_tb_in_spec",
         "target_spec_alias_opaque",
         "target_spec_alias_extern",
@@ -7230,6 +7231,11 @@ VALID_AUDIT_BOUNDARY_FIXTURE_IDS: frozenset[str] = frozenset(
         "audit_export_opaque_target",
         "audit_export_unsafe_target",
         "audit_root_trusted_const",
+        "audit_target_decl_root",
+        "audit_panic_const",
+        "audit_panic_preresolved_auto_syntax",
+        "audit_export_panic_alias",
+        "audit_ptr_const",
     }
 )
 
@@ -7570,17 +7576,35 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
         fixture_id="target_reserved_captured_in_spec",
     ),
     AuditBoundaryGuard(
+        guard_id="target_audit_reject_reserved_proof_in_spec",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="target-audit",
+        description=(
+            "isReservedTargetRootForbidden rejects `Proof.*` outside authored "
+            "proof role"
+        ),
+        anchor=(
+            "    else if userRoot == `Proof then\n"
+            "      targetRole != .proof || isAnnealModuleName modName"
+        ),
+        replacement="    else if userRoot == `Proof then\n      false",
+        fixture_id="target_reserved_proof_in_spec",
+    ),
+    AuditBoundaryGuard(
         guard_id="target_audit_reject_reserved_tb_in_spec",
         target_file="trusted/audit/TrustedBoundary.lean",
         mode="target-audit",
         description="reservedKernelRoots blocks `SpecPreflight` and `TrustedBoundary` in compiled target oleans",
         anchor=(
             "   `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,\n"
-            "   `Expected, `Captured, `SpecPreflight, `TrustedBoundary]"
+            "   `Expected, `Captured, `Proof, `IncorrectnessCheck, "
+            "`IncorrectnessExpected,\n"
+            "   `SpecPreflight, `TrustedBoundary]"
         ),
         replacement=(
             "   `Nonempty, `Ordering, `Rat, `Except, `EStateM, `StateM,\n"
-            "   `Expected, `Captured]"
+            "   `Expected, `Captured, `Proof, `IncorrectnessCheck, "
+            "`IncorrectnessExpected]"
         ),
         fixture_id="target_reserved_tb_in_spec",
     ),
@@ -7878,7 +7902,8 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
         description="validateRepoAliases rejects reserved-kernel-root aliases",
         anchor=(
             "      if kernelAcceleratedNames.contains aliasUser ||\n"
-            "          reservedKernelRoots.contains aliasRoot then\n"
+            "          reservedKernelRoots.contains aliasRoot ||\n"
+            "          reservedRepoTargetDeclRoots.contains aliasRoot then\n"
             '        fail (s!"repository module {m} cannot export alias {aliasName} " ++\n'
             '          s!"in reserved kernel namespace {aliasRoot}")'
         ),
@@ -7892,12 +7917,94 @@ AUDIT_BOUNDARY_GUARDS: tuple[AuditBoundaryGuard, ...] = (
         description="validateRepoAliases rejects forbidden pure identifier/namespace aliases",
         anchor=(
             "      if forbiddenPureIdentifiers.contains aliasUser ||\n"
+            "          isForbiddenRepoPanicRef aliasUser ||\n"
             "          aliasUser == `autoParam || aliasUser == `optParam ||\n"
             "          isForbiddenPureNamespace aliasUser (banLeanRoot := true) then\n"
             '        fail s!"disallowed export alias {aliasName} in {m}"'
         ),
         replacement="      if false then\n        pure ()",
         fixture_id="audit_export_forbidden_alias",
+    ),
+    AuditBoundaryGuard(
+        guard_id="audit_repo_reject_target_decl_root",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="audit",
+        description=(
+            "validateRepoConstant rejects target specification/refutation "
+            "root declarations in repository modules"
+        ),
+        anchor=(
+            "  if kernelAcceleratedNames.contains userName ||\n"
+            "      reservedRepoTargetDeclRoots.contains userRoot ||"
+        ),
+        replacement=(
+            "  if kernelAcceleratedNames.contains userName ||\n"
+            "      false ||"
+        ),
+        fixture_id="audit_target_decl_root",
+    ),
+    AuditBoundaryGuard(
+        guard_id="audit_repo_reject_panic_const",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="audit",
+        description=(
+            "isForbiddenRepoMetaConst rejects runtime panic references in "
+            "compiled repository declarations"
+        ),
+        anchor=(
+            "      forbiddenPureIdentifiers.contains u || "
+            "isForbiddenRepoPanicRef u ||"
+        ),
+        replacement="      forbiddenPureIdentifiers.contains u || false ||",
+        fixture_id="audit_panic_const",
+    ),
+    AuditBoundaryGuard(
+        guard_id="audit_repo_reject_panic_preresolved_auto",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="audit",
+        description=(
+            "inspectDecodedAutoPreresolved rejects runtime panic and bang "
+            "preresolutions in `_auto_<N>` tactics"
+        ),
+        anchor=(
+            "            forbiddenPureIdentifiers.contains u ||\n"
+            "            isForbiddenRepoPanicRef u ||"
+        ),
+        replacement=(
+            "            forbiddenPureIdentifiers.contains u ||\n"
+            "            false ||"
+        ),
+        fixture_id="audit_panic_preresolved_auto_syntax",
+    ),
+    AuditBoundaryGuard(
+        guard_id="audit_repo_reject_panic_alias",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="audit",
+        description=(
+            "validateRepoAliases rejects runtime panic and bang export aliases "
+            "in repository modules"
+        ),
+        anchor=(
+            "      if forbiddenPureIdentifiers.contains aliasUser ||\n"
+            "          isForbiddenRepoPanicRef aliasUser ||"
+        ),
+        replacement=(
+            "      if forbiddenPureIdentifiers.contains aliasUser ||\n"
+            "          false ||"
+        ),
+        fixture_id="audit_export_panic_alias",
+    ),
+    AuditBoundaryGuard(
+        guard_id="audit_repo_reject_ptr_const",
+        target_file="trusted/audit/TrustedBoundary.lean",
+        mode="audit",
+        description=(
+            "forbiddenPureIdentifiers blocks Init.Util pointer-identity "
+            "primitives in compiled repository declarations"
+        ),
+        anchor="  `withPtrAddr, `withPtrEq, `withPtrEqDecEq,",
+        replacement="  `withPtrAddr, `withPtrEqDecEq,",
+        fixture_id="audit_ptr_const",
     ),
     AuditBoundaryGuard(
         guard_id="audit_repo_reject_alias_role_edge",
@@ -10377,6 +10484,26 @@ def _build_boundary_fixtures(
         proof_o=proof_ok_olean,
     )
 
+    # Case: target_reserved_proof_in_spec (`Spec` declares `Proof.badDecl`).
+    spec_proof_o, _ = compile_target_mod(
+        "Spec",
+        "prelude\nimport Model\n"
+        "def Proof.badDecl : Nat := 0\n"
+        "def Spec.specs (p : Nat) : Prop := p = 7\n",
+        "reserved_proof_in_spec",
+        deps_olean_dirs=[base_odir],
+    )
+    target_reqs["target_reserved_proof_in_spec"] = make_ta_case(
+        "reserved_proof_in_spec",
+        mod_oleans={
+            "Model": model_olean,
+            "Captured": cap_olean,
+            "Spec": spec_proof_o,
+            "Expected": exp_olean,
+        },
+        proof_o=proof_ok_olean,
+    )
+
     # Case: target_reserved_tb_in_spec (`Spec` declares
     # `TrustedBoundary.badDecl`).
     spec_tb_o, _ = compile_target_mod(
@@ -10717,13 +10844,14 @@ def _build_boundary_fixtures(
         theory_o: Path,
         *,
         trusted_o: Path | None = None,
+        extra_edges: list[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         arts_a = dict(foundation_arts)
         arts_a["Trusted"] = [[str(trusted_o or trusted_audit_o)], []]
         arts_a[theory_mod] = [[str(theory_o)], []]
         g_a = dict(found_graph)
         g_a["Trusted"] = core_edge
-        g_a[theory_mod] = core_edge + trusted_edge
+        g_a[theory_mod] = (extra_edges or core_edge) + trusted_edge
         return {
             "mode": "audit",
             "sysroot": sysroot,
@@ -10956,6 +11084,61 @@ def _build_boundary_fixtures(
         proof_o=proof_nested_reserved_o,
     )
 
+    bad_target_decl_root_o, _ = compile_target_mod(
+        "Anneal.BadTargetDeclRoot",
+        "prelude\nimport Init.Core\nimport Trusted\n"
+        "def Spec.spoof : Prop := True\n",
+        "audit_bad_target_decl_root",
+        deps_olean_dirs=[trusted_audit_odir],
+    )
+    bad_panic_const_o, _ = compile_target_mod(
+        "Anneal.BadPanicConst",
+        "prelude\nimport Init.Core\nimport Trusted\n"
+        'def Anneal.BadPanicConst.x : Nat := panicCore "bad"\n',
+        "audit_bad_panic_const",
+        deps_olean_dirs=[trusted_audit_odir],
+    )
+    bad_panic_pre_auto_o, _ = compile_target_mod(
+        "Anneal.BadPanicPreAuto",
+        "prelude\nimport Init.Core\nimport Trusted\n"
+        "def Anneal.BadPanicPreAuto.f._auto_1 : Lean.Syntax :=\n"
+        '  Lean.Syntax.ident Lean.SourceInfo.none (String.toRawSubstring "x")\n'
+        '    (Lean.Name.mkStr1 "x")\n'
+        '    (List.cons (Lean.Syntax.Preresolved.decl (Lean.Name.mkStr1 "panicCore") List.nil) List.nil)\n'
+        "def Anneal.BadPanicPreAuto.f (_h : autoParam (0 = 0) Anneal.BadPanicPreAuto.f._auto_1) : Nat := 0\n",
+        "audit_bad_panic_pre_auto",
+        deps_olean_dirs=[trusted_audit_odir],
+    )
+    theory_panic_alias_o = fixtures_root / "AnnealPanicAlias.olean"
+    shutil.copy2(theory_good_o, theory_panic_alias_o)
+    run_lean_forge(
+        "audit_export_panic_alias",
+        "import Lean\n"
+        "open Lean in\n"
+        "def main : IO Unit := do\n"
+        f"  let p := System.FilePath.mk {json.dumps(str(theory_panic_alias_o))}\n"
+        "  let (data, _) ← readModuleData p\n"
+        "  let e : Array EnvExtensionEntry := unsafe unsafeCast\n"
+        "    (#[(`panicCore, `Anneal.Good.ok)] : Array (Name × Name))\n"
+        "  let ents := data.entries.push (Lean.aliasExtension.name, e)\n"
+        "  saveModuleData p `Anneal.Good { data with entries := ents }\n",
+    )
+    bad_ptr_const_o, _ = compile_target_mod(
+        "Anneal.BadPtrConst",
+        "prelude\nimport Init.Util\nimport Trusted\n"
+        "def Anneal.BadPtrConst.x (a : Unit) : Bool :=\n"
+        "  withPtrEq a a (fun _ => true) (fun _ => rfl)\n",
+        "audit_bad_ptr_const",
+        deps_olean_dirs=[trusted_audit_odir],
+    )
+    util_edge = [
+        {
+            "module": "Init.Util",
+            "isExported": True,
+            "importAll": False,
+            "isMeta": False,
+        }
+    ]
     audit_reqs: dict[str, dict[str, object]] = {
         "audit_sanity": make_audit_case("Anneal.Good", theory_good_o),
         "audit_non_auto_syntax": make_audit_case("Anneal.BadNonAuto", bad_non_auto_o),
@@ -10975,6 +11158,21 @@ def _build_boundary_fixtures(
         "audit_export_opaque_target": make_audit_case("Anneal.BadExportOpaque", bad_export_opaque_o),
         "audit_export_unsafe_target": make_audit_case("Anneal.Good", theory_good_o, trusted_o=trusted_unsafe_alias_o),
         "audit_root_trusted_const": make_audit_case("Anneal.Good", theory_root_trusted_o),
+        "audit_target_decl_root": make_audit_case(
+            "Anneal.BadTargetDeclRoot", bad_target_decl_root_o
+        ),
+        "audit_panic_const": make_audit_case(
+            "Anneal.BadPanicConst", bad_panic_const_o
+        ),
+        "audit_panic_preresolved_auto_syntax": make_audit_case(
+            "Anneal.BadPanicPreAuto", bad_panic_pre_auto_o
+        ),
+        "audit_export_panic_alias": make_audit_case(
+            "Anneal.Good", theory_panic_alias_o
+        ),
+        "audit_ptr_const": make_audit_case(
+            "Anneal.BadPtrConst", bad_ptr_const_o, extra_edges=util_edge
+        ),
     }
 
     built_spec_ids = set(spec_reqs.keys()) - {"spec_sanity"}

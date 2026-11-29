@@ -205,7 +205,8 @@ const RESERVED_KERNEL_ROOTS: &[&str] = &[
     "Lean", "Init", "Std", "Lake", "LeanExport", "LeanIR", "System", "IO", "Task", "Thunk",
     "Unit", "PUnit", "Empty", "PEmpty", "True", "False", "And", "Or", "Not", "Iff", "Exists",
     "Sigma", "PSigma", "Decidable", "Nonempty", "Ordering", "Rat", "Except", "EStateM", "StateM",
-    "Expected", "Captured", "SpecPreflight", "TrustedBoundary",
+    "Expected", "Captured", "Proof", "IncorrectnessCheck", "IncorrectnessExpected",
+    "SpecPreflight", "TrustedBoundary",
 ];
 
 /// Kernel-accelerated constant names in Lean's C++ reducer (`reduce_nat` and
@@ -927,6 +928,17 @@ impl CanonicalArena {
                     | "lean_dbg_trace_if_shared"
                     | "lean_dbg_stack_trace"
                     | "lean_dbg_sleep"
+                    | "withPtrAddr"
+                    | "withPtrEq"
+                    | "withPtrEqDecEq"
+                    | "ptrAddrUnsafe"
+                    | "withPtrAddrUnsafe"
+                    | "withPtrEqUnsafe"
+                    | "ptrEq"
+                    | "ptrEqList"
+                    | "isExclusiveUnsafe"
+                    | "lean_ptr_addr"
+                    | "lean_is_exclusive_obj"
                     | "loadDynlib"
                     | "loadPlugin"
                     | "lean_load_dynlib"
@@ -3253,6 +3265,16 @@ pub fn verify_ndjson_structure(
                         ),
                     ));
                 }
+            } else if root == "Proof" {
+                if origin.is_some() || label != "proof_full" {
+                    return Err(Failure::policy(
+                        phase,
+                        format!(
+                            "{label} declares constant `{}` under reserved root `Proof` outside proof modules",
+                            arena.name_str(cid)
+                        ),
+                    ));
+                }
             } else if RESERVED_KERNEL_ROOTS.contains(&root)
                 && !arena.is_generated_eq_helper(cid, ci, &is_sysroot_parts)
             {
@@ -5197,6 +5219,73 @@ mod tests {
             );
         }
 
+        // 6b. Reserved `IncorrectnessCheck`, `IncorrectnessExpected`,
+        // `SpecPreflight`, and `TrustedBoundary` roots in target exports fail
+        // closed under `RESERVED_KERNEL_ROOTS`.
+        for reserved_root in
+            ["IncorrectnessCheck", "IncorrectnessExpected", "SpecPreflight", "TrustedBoundary"]
+        {
+            let bad_exp = format!(
+                "{expected_s}{{\"in\":43,\"str\":{{\"pre\":0,\"str\":\"{reserved_root}\"}}}}\n\
+                 {{\"in\":44,\"str\":{{\"pre\":43,\"str\":\"x\"}}}}\n\
+                 {{\"def\":{{\"all\":[44],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":44,\"safety\":\"safe\",\"type\":10,\"value\":10}}}}\n"
+            );
+            let mut bad_origins = default_origins();
+            bad_origins.insert(
+                format!("{reserved_root}.x"),
+                origin("Spec", TargetOriginRole::Specification),
+            );
+            let bad_req = default_req(false, &sysroot, &bad_origins);
+            let err = run_compare_with(&init_s, &bad_exp, &proof_s, &bad_req).unwrap_err();
+            assert_eq!(err.code, 1, "{reserved_root}: {err}");
+            assert!(
+                err.message
+                    .contains(&format!("under reserved kernel/sysroot root `{reserved_root}`")),
+                "{reserved_root}: {err}"
+            );
+        }
+
+        // 6c. `Proof.*` constants declared by any non-`Proof` target role (or
+        // appearing in `expected_cone`) fail closed under the role-scoped
+        // `Proof` guard in `RESERVED_KERNEL_ROOTS`.
+        for (mod_name, role) in [
+            ("Model", TargetOriginRole::Model),
+            ("Captured", TargetOriginRole::Capture),
+            ("Spec", TargetOriginRole::Specification),
+            ("Expected", TargetOriginRole::Expected),
+        ] {
+            let extra = r#"{"in":45,"str":{"pre":0,"str":"Proof"}}
+{"in":46,"str":{"pre":45,"str":"spoof"}}
+{"def":{"all":[46],"hints":"abbrev","levelParams":[],"name":46,"safety":"safe","type":10,"value":10}}
+"#;
+            let bad_exp = format!("{expected_s}{extra}");
+            let bad_proof = format!(
+                "{proof_s}{}",
+                r#"{"in":345,"str":{"pre":110,"str":"spoof"}}
+{"def":{"all":[345],"hints":"abbrev","levelParams":[],"name":345,"safety":"safe","type":100,"value":100}}
+"#
+            );
+            let mut bad_origins = default_origins();
+            bad_origins.insert("Proof.spoof".to_owned(), origin(mod_name, role));
+            let bad_req = default_req(false, &sysroot, &bad_origins);
+            let err = run_compare_with(&init_s, &bad_exp, &bad_proof, &bad_req).unwrap_err();
+            assert_eq!(err.code, 1, "{mod_name}: {err}");
+            assert!(
+                err.message.contains("expected cone contains forbidden proof-origin constant"),
+                "{mod_name}: {err}"
+            );
+            let mut cleared_req = default_req(false, &sysroot, &bad_origins);
+            cleared_req.forbidden_expected_roots.clear();
+            cleared_req.forbidden_expected_modules.clear();
+            let err_reserved =
+                run_compare_with(&init_s, &bad_exp, &bad_proof, &cleared_req).unwrap_err();
+            assert_eq!(err_reserved.code, 1, "{mod_name} reserved: {err_reserved}");
+            assert!(
+                err_reserved.message.contains("under reserved root `Proof` outside proof modules"),
+                "{mod_name} reserved: {err_reserved}"
+            );
+        }
+
         // 7. The target theorem must be proof-origin: a target-module or
         // sysroot origin fails closed.
         let mut theorem_origins = default_origins();
@@ -5295,6 +5384,58 @@ mod tests {
             err.message.contains("Contract.instFoo") && err.message.contains("cannot reference"),
             "{err}"
         );
+
+        // 3b. `Init.Util` pointer-inspection primitives (`withPtrAddr`,
+        // `withPtrEq`, `withPtrEqDecEq`, `lean_ptr_addr`) fail closed in the
+        // transitive specification cone, whereas `panicWithPosWithDecl` inside
+        // a pinned `Init` library helper (modeling `deriving Repr`) remains
+        // permitted transitively.
+        for ptr_prim in ["withPtrAddr", "withPtrEq", "withPtrEqDecEq", "lean_ptr_addr"] {
+            let mut sysroot_ptr = sysroot.clone();
+            sysroot_ptr.insert(ptr_prim.to_owned(), "Init.Util".to_owned());
+            sysroot_ptr.insert("String.ptrHelper".to_owned(), "Init.Data.String".to_owned());
+            let ptr_expected = format!(
+                "{expected_s}\
+                 {{\"in\":53,\"str\":{{\"pre\":0,\"str\":\"{ptr_prim}\"}}}}\n\
+                 {{\"ie\":53,\"const\":{{\"name\":53,\"us\":[]}}}}\n\
+                 {{\"def\":{{\"all\":[53],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":53,\"safety\":\"safe\",\"type\":10,\"value\":10}}}}\n\
+                 {{\"in\":54,\"str\":{{\"pre\":0,\"str\":\"String\"}}}}\n\
+                 {{\"in\":55,\"str\":{{\"pre\":54,\"str\":\"ptrHelper\"}}}}\n\
+                 {{\"ie\":55,\"const\":{{\"name\":55,\"us\":[]}}}}\n\
+                 {{\"def\":{{\"all\":[55],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":55,\"safety\":\"safe\",\"type\":10,\"value\":53}}}}\n\
+                 {{\"in\":56,\"str\":{{\"pre\":0,\"str\":\"Contract\"}}}}\n\
+                 {{\"in\":57,\"str\":{{\"pre\":56,\"str\":\"usesPtr\"}}}}\n\
+                 {{\"def\":{{\"all\":[57],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":57,\"safety\":\"safe\",\"type\":10,\"value\":55}}}}\n"
+            );
+            let ptr_proof = format!(
+                "{proof_s}\
+                 {{\"in\":353,\"str\":{{\"pre\":0,\"str\":\"{ptr_prim}\"}}}}\n\
+                 {{\"ie\":353,\"const\":{{\"name\":353,\"us\":[]}}}}\n\
+                 {{\"def\":{{\"all\":[353],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":353,\"safety\":\"safe\",\"type\":100,\"value\":100}}}}\n\
+                 {{\"in\":354,\"str\":{{\"pre\":0,\"str\":\"String\"}}}}\n\
+                 {{\"in\":355,\"str\":{{\"pre\":354,\"str\":\"ptrHelper\"}}}}\n\
+                 {{\"ie\":355,\"const\":{{\"name\":355,\"us\":[]}}}}\n\
+                 {{\"def\":{{\"all\":[355],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":355,\"safety\":\"safe\",\"type\":100,\"value\":353}}}}\n\
+                 {{\"in\":356,\"str\":{{\"pre\":0,\"str\":\"Contract\"}}}}\n\
+                 {{\"in\":357,\"str\":{{\"pre\":356,\"str\":\"usesPtr\"}}}}\n\
+                 {{\"def\":{{\"all\":[357],\"hints\":\"abbrev\",\"levelParams\":[],\"name\":357,\"safety\":\"safe\",\"type\":100,\"value\":355}}}}\n"
+            );
+            let mut ptr_origins = default_origins();
+            ptr_origins.insert(
+                "Contract.usesPtr".to_owned(),
+                origin("Spec", TargetOriginRole::Specification),
+            );
+            let req_ptr = default_req(false, &sysroot_ptr, &ptr_origins);
+            let err =
+                run_compare_pinned(&init_s, &ptr_expected, &ptr_expected, &ptr_proof, &req_ptr)
+                    .unwrap_err();
+            assert_eq!(err.code, 1, "{ptr_prim}: {err}");
+            assert!(
+                err.message.contains(ptr_prim)
+                    && err.message.contains("specification closure references forbidden constant"),
+                "{ptr_prim}: {err}"
+            );
+        }
 
         // 4. Direct `autoParam` references in specification constants fail
         // closed (parity with `TrustedBoundary.lean` Phase 1).
