@@ -43,3 +43,21 @@ fn case_directory_reaps_timed_out_grandchild_via_subreaper() {
     assert_eq!(alive, -1, "grandchild {gpid} survived case timeout");
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
 }
+
+#[test]
+fn export_evidence_copies_case_tree_while_excluding_installation_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("case-root");
+    let dst = tmp.path().join("exported");
+    fs::create_dir_all(src.join("workspace")).unwrap();
+    fs::create_dir_all(src.join("installation/bin")).unwrap();
+    fs::write(src.join("workspace/out.txt"), b"evidence-log").unwrap();
+    fs::write(src.join("summary.json"), b"{\"ok\":true}\n").unwrap();
+    fs::write(src.join("installation/bin/tool"), b"large-toolchain-binary").unwrap();
+
+    export_evidence(&src, &dst).unwrap();
+
+    assert_eq!(fs::read(dst.join("workspace/out.txt")).unwrap(), b"evidence-log");
+    assert_eq!(fs::read(dst.join("summary.json")).unwrap(), b"{\"ok\":true}\n");
+    assert!(!dst.join("installation").exists(), "export_evidence must exclude `installation/`");
+}
