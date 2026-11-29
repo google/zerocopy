@@ -153,3 +153,70 @@ pub(in super::super) fn tokenize_rust(src: &str) -> Vec<RustTok<'_>> {
     }
     out
 }
+
+#[test]
+fn tokenize_skips_line_and_nested_block_comments() {
+    let src = "pre // std::fs\n/* outer /* std::fs */ still comment */ _real_id1";
+    assert_eq!(tokenize_rust(src), vec![RustTok::Ident("pre"), RustTok::Ident("_real_id1")]);
+    assert_eq!(tokenize_rust("keep /* /* unclosed std::fs"), vec![RustTok::Ident("keep")]);
+}
+
+#[test]
+fn tokenize_handles_raw_strings_and_r_br_identifiers() {
+    let src =
+        r###"r"std::fs" r##"inner "std::fs" "# still"## br#"std::fs"# let raw_val = br_val;"###;
+    assert_eq!(
+        tokenize_rust(src),
+        vec![
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Ident("let"),
+            RustTok::Ident("raw_val"),
+            RustTok::Other,
+            RustTok::Ident("br_val"),
+            RustTok::Semi,
+        ]
+    );
+}
+
+#[test]
+fn tokenize_handles_escaped_strings_chars_and_lifetimes() {
+    let src = r#""escaped \" std::fs \" end" '"' '\\' 'a' &'a x"#;
+    assert_eq!(
+        tokenize_rust(src),
+        vec![
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Other,
+            RustTok::Ident("a"),
+            RustTok::Ident("x"),
+        ]
+    );
+}
+
+#[test]
+fn tokenize_distinguishes_punctuation_and_ident_chars() {
+    let src = "std::fs : { _a1 , b_2 } ; 9x!";
+    assert_eq!(
+        tokenize_rust(src),
+        vec![
+            RustTok::Ident("std"),
+            RustTok::ColonColon,
+            RustTok::Ident("fs"),
+            RustTok::Other,
+            RustTok::LBrace,
+            RustTok::Ident("_a1"),
+            RustTok::Comma,
+            RustTok::Ident("b_2"),
+            RustTok::RBrace,
+            RustTok::Semi,
+            RustTok::Other,
+            RustTok::Ident("x"),
+            RustTok::Other,
+        ]
+    );
+}
