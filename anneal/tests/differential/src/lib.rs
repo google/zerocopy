@@ -40,8 +40,11 @@ pub mod lean_runner;
 pub mod mir_eval_runner;
 pub mod miri_runner;
 pub mod mutants;
+mod paths_and_cache;
 pub mod rustc_runner;
 pub mod shrink;
+#[cfg(test)]
+mod tests_fd_pin_and_report;
 pub mod verdict;
 
 use std::{
@@ -55,6 +58,8 @@ use std::{
 };
 
 use anneal_testkit::{ToolchainEnv, ToolchainMode};
+use paths_and_cache::format_report_manifest_path;
+pub use paths_and_cache::{default_manifest_path, find_anneal_root, resolve_cache_root};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -136,81 +141,6 @@ impl DifferentialReport {
         }
         true
     }
-}
-
-/// Locate the `anneal/` workspace root from either the manifest path or crate
-/// location.
-pub fn find_anneal_root(manifest_path: &Path) -> Result<PathBuf, String> {
-    if let Ok(canon) = std::fs::canonicalize(manifest_path) {
-        let mut cur = canon.parent();
-        while let Some(dir) = cur {
-            if dir.join("Cargo.toml").is_file() && dir.join("trusted/lean/lean-toolchain").is_file()
-            {
-                return Ok(dir.to_path_buf());
-            }
-            cur = dir.parent();
-        }
-    }
-    ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))
-}
-
-/// Resolve the default Stage-1 Profile v1 corpus manifest path.
-pub fn default_manifest_path() -> Result<PathBuf, String> {
-    let root = ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))?;
-    Ok(root.join(DEFAULT_CORPUS_MANIFEST_REL))
-}
-
-/// Resolve the differential cache root, honoring explicit `--cache-root`,
-/// `ANNEAL_DIFF_CACHE_DIR`, `CARGO_TARGET_DIR`, or a writable in-checkout
-/// `target/anneal-diff-cache`, and falling back to a private temporary
-/// directory when the checkout is read-only.
-pub fn resolve_cache_root(
-    anneal_root: &Path,
-    explicit: Option<&Path>,
-) -> Result<(PathBuf, Option<tempfile::TempDir>), String> {
-    let caller_cwd =
-        env::current_dir().map_err(|e| format!("resolve current working directory: {e}"))?;
-    let validated_tmpdir = crate::mir_eval_runner::validate_optional_existing_dir_env(
-        env::var_os("TMPDIR").as_deref(),
-        &caller_cwd,
-        "TMPDIR",
-    )?;
-    let in_repo_target = anneal_root.join("target");
-    let in_repo_target_clean_dir = fs::symlink_metadata(&in_repo_target)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
-    let (raw_cache, label) = if let Some(p) = explicit {
-        (p.to_path_buf(), "--cache-root")
-    } else if let Some(cd) = env::var_os("ANNEAL_DIFF_CACHE_DIR").filter(|v| !v.is_empty()) {
-        (PathBuf::from(cd), "ANNEAL_DIFF_CACHE_DIR")
-    } else if let Some(td) = env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
-        (PathBuf::from(td).join("anneal-diff-cache"), "CARGO_TARGET_DIR")
-    } else if in_repo_target_clean_dir && tempfile::tempfile_in(&in_repo_target).is_ok() {
-        (in_repo_target.join("anneal-diff-cache"), "anneal target cache")
-    } else {
-        let private_tmp = crate::mir_eval_runner::build_temp_dir(
-            "anneal-diff-cache-",
-            validated_tmpdir.as_deref(),
-        )?;
-        let path =
-            crate::mir_eval_runner::validate_dir_path_no_symlinks(private_tmp.path(), &caller_cwd)?;
-        return Ok((path, Some(private_tmp)));
-    };
-    let abs_cache = crate::mir_eval_runner::validate_dir_or_uncreated_path_no_symlinks(
-        &raw_cache,
-        &caller_cwd,
-        label,
-    )?;
-    Ok((abs_cache, None))
-}
-
-fn format_report_manifest_path(anneal_root: &Path, manifest_path: &Path) -> String {
-    if let Ok(rel) = manifest_path.strip_prefix(anneal_root) {
-        return rel.to_string_lossy().into_owned();
-    }
-    manifest_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "manifest.toml".to_owned())
 }
 
 /// Resolved suite toolchain with an immutable staged copy of
@@ -665,7 +595,6 @@ mod tests {
     use anneal_testkit::toolchain::{default_lean_path, default_rust_sysroot};
 
     use super::*;
-    use crate::verdict::{IntKind, MirValue};
 
     #[test]
     fn explicit_capture_bin_overrides_ambient_env_and_rejects_symlinks() {
@@ -1044,110 +973,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn resolve_toolchain_keeps_fd_pinned_anneal_capture_without_pathname_restage() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let lean_bin = default_lean_path().expect("resolve pinned lean");
-        let sysroot = default_rust_sysroot().expect("resolve rust sysroot");
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let fake_store = root.join("nix-store");
-        fs::create_dir_all(&fake_store).unwrap();
-
-        let stage_tmp = tempfile::Builder::new().prefix("fd-cap-").tempdir_in(&root).unwrap();
-        let stage_disk = fs::canonicalize(stage_tmp.path()).unwrap();
-        let rel_bin = Path::new(".anneal-isolated-bins/anneal-rustc-capture-0123456789abcdef");
-        let (_, pre_staging) = crate::rustc_runner::ImmutableStagingDir::build_and_pin(
-            stage_tmp,
-            "fd-pinned capture",
-            |_, pinned_root| {
-                let iso_dir = pinned_root.join(".anneal-isolated-bins");
-                fs::create_dir_all(&iso_dir).unwrap();
-                let bin = pinned_root.join(rel_bin);
-                fs::write(&bin, b"genuine-fd-pinned-capture").unwrap();
-                fs::set_permissions(&bin, fs::Permissions::from_mode(0o555)).unwrap();
-                Ok(())
-            },
-        )
-        .unwrap();
-        let pinned_cap = pre_staging.pin_path(rel_bin);
-        assert!(pinned_cap.starts_with("/proc/self/fd/"), "{}", pinned_cap.display());
-        let expected_sha = sha256_file_hex(&pinned_cap).unwrap();
-
-        // Move the backing directory aside so unpinned `/tmp` resolution points
-        // at a stale/deleted path; pre_staging must remain authoritative.
-        let moved_disk = root.join("moved-fd-cap");
-        fs::rename(&stage_disk, &moved_disk).unwrap();
-
-        let prepared = resolve_toolchain_for_suite_with_store(None, &fake_store, |key| match key {
-            "ANNEAL_CAPTURE" => Some(pinned_cap.as_os_str().to_os_string()),
-            "ANNEAL_LEAN" => Some(lean_bin.as_os_str().to_os_string()),
-            "ANNEAL_SYSROOT" => Some(sysroot.as_os_str().to_os_string()),
-            _ => None,
-        })
-        .expect("fd-pinned ANNEAL_CAPTURE must resolve cleanly via pre_staged");
-        assert_eq!(prepared.capture_bin_source, "env_anneal_capture");
-        assert_eq!(prepared.capture_bin_sha256, expected_sha);
-        let resolved_cap = prepared.tools.capture.as_deref().unwrap();
-        assert!(resolved_cap.starts_with("/proc/self/fd/"), "{}", resolved_cap.display());
-        assert_eq!(fs::read(resolved_cap).unwrap(), b"genuine-fd-pinned-capture");
-
-        drop(prepared);
-        drop(pre_staging);
-        crate::rustc_runner::restore_dir_write_perms_top_down(&moved_disk);
-        fs::remove_dir_all(&moved_disk).unwrap();
+        tests_fd_pin_and_report::resolve_toolchain_keeps_fd_pinned_anneal_capture_without_pathname_restage();
     }
 
     #[test]
     fn differential_report_has_no_duplicate_kind_keys_and_round_trips() {
-        let u32_val = MirValue::Int { int_kind: IntKind::U32, bits: 4 };
-        let report = DifferentialReport {
-            schema: "anneal-differential-run/v1".to_owned(),
-            alpha_notice: ALPHA_NOTICE.to_owned(),
-            mir_dialect: "profile_v1".to_owned(),
-            manifest_path: DEFAULT_CORPUS_MANIFEST_REL.to_owned(),
-            capture_bin_source: "explicit".to_owned(),
-            capture_bin_sha256: "a".repeat(64),
-            prebuilt_overlay: "none".to_owned(),
-            legs: vec![
-                "miri".to_owned(),
-                "lean_step_core_captured".to_owned(),
-                "lean_wp_kernel_single_block".to_owned(),
-            ],
-            metrics: SuiteMetrics {
-                compared_count: 1,
-                pass_agreed_count: 1,
-                ub_agreed_count: 0,
-                conservative_unsupported_count: 0,
-                kernel_checked_pass_count: 1,
-                kernel_checked_ub_count: 0,
-                unsound_missed_fault_count: 0,
-                value_mismatch_count: 0,
-                unexpected_conservative_count: 0,
-                leg_divergence_count: 0,
-            },
-            red_flags_passed: 0,
-            red_flag_error: Some("partial synthetic".to_owned()),
-            cases: vec![CaseReport {
-                id: "arith_u32_wrapping_add".to_owned(),
-                source: "src/arith_pass.rs".to_owned(),
-                function: "u32_wrapping_add".to_owned(),
-                category: "arith".to_owned(),
-                expected: Expectation::Pass,
-                allow_conservative_unsupported: false,
-                kernel_checked: true,
-                miri: ObservedOutcome::Returned { value: u32_val.clone() },
-                lean: ObservedOutcome::Returned { value: u32_val.clone() },
-                mir_eval: Some(ObservedOutcome::Returned { value: u32_val.clone() }),
-                verdict: Verdict::AgreeValue { value: u32_val },
-            }],
-            mutant_check: None,
-        };
-
-        let serialized =
-            serde_json::to_string_pretty(&report).expect("serialize DifferentialReport");
-        assert!(serialized.contains("\"value\": {"), "{serialized}");
-        let round_trip: DifferentialReport =
-            serde_json::from_str(&serialized).expect("round-trip DifferentialReport JSON");
-        assert_eq!(round_trip, report);
+        tests_fd_pin_and_report::differential_report_has_no_duplicate_kind_keys_and_round_trips();
     }
 }
