@@ -12,267 +12,12 @@ import Init.Data.Nat.Lemmas
 import Init.Data.List.Lemmas
 import Spec
 import Expected
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
 
 namespace Proof
 
-open Trusted.MirAst Trusted.MirSemantics
-
-private inductive ChainStepV2 (p : Program) :
-    State → StepResult State TerminalOut → Prop where
-  | base {s : State} {r : StepResult State TerminalOut}
-      (h : evalStepV2 p s = r) : ChainStepV2 p s r
-  | step {s s' : State} {r : StepResult State TerminalOut}
-      (h : evalStepV2 p s = .step s')
-      (rest : ChainStepV2 p s' r) : ChainStepV2 p s r
-
-private def isStepResult : StepResult State TerminalOut → Bool
-  | .step _ => true
-  | _ => false
-
-private theorem reachesV2_chainStepV2 {p : Program} {s₀ s : State}
-    {r : StepResult State TerminalOut}
-    (hNonStep : isStepResult r = false)
-    (hChain : ChainStepV2 p s₀ r) (hReach : ReachesV2 p s₀ s) :
-    ChainStepV2 p s r := by
-  induction hReach with
-  | refl => exact hChain
-  | tail _ hStep ih =>
-    cases ih with
-    | base hEnd =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hEnd] at hEval'
-      rw [hEval'] at hNonStep
-      cases hNonStep
-    | step hNext rest =>
-      let ⟨_, _, hEval⟩ := hStep
-      have hEval' : evalStepV2 p _ = .step _ := hEval
-      rw [hNext] at hEval'
-      injection hEval' with hEq
-      subst hEq
-      exact rest
-
-private theorem chainStepV2_reaches {p : Program} {s : State}
-    {r : StepResult State TerminalOut} (hChain : ChainStepV2 p s r) :
-    ∃ s', ReachesV2 p s s' ∧ StepV2 p s' r := by
-  induction hChain with
-  | base h => exact ⟨_, ReachesV2.refl _, ⟨0, rfl, h⟩⟩
-  | step h _ ih =>
-    let ⟨s', hR, hEnd⟩ := ih
-    have hTrans : ∀ {a b c : State},
-        ReachesV2 p a b → ReachesV2 p b c → ReachesV2 p a c := by
-      intro a b c hab hbc
-      induction hbc with
-      | refl => exact hab
-      | tail _ hSt ih2 => exact ReachesV2.tail ih2 hSt
-    exact ⟨s', hTrans (ReachesV2.tail (ReachesV2.refl _) ⟨0, rfl, h⟩) hR, hEnd⟩
-
-private theorem wellFormed_and_behavior_of_chain {p : Program} {q : Query}
-    {s₀ : State} {out : TerminalOut}
-    (hInit : initStateV2 p q = .ok s₀)
-    (hChain : ChainStepV2 p s₀ (.done out)) :
-    WellFormedV2 p q ∧ BehaviorV2 p q out := by
-  have hBeh : BehaviorV2 p q out := by
-    unfold BehaviorV2 ReachesResultV2
-    rw [hInit]
-    exact chainStepV2_reaches hChain
-  have hWf : WellFormedV2 p q := by
-    refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
-    unfold ReachesResultV2 at hFault
-    rw [hInit] at hFault
-    let ⟨s, hReach, _, _, hEval⟩ := hFault
-    cases reachesV2_chainStepV2 rfl hChain hReach with
-    | base hDone =>
-      have hEval' : evalStepV2 p s = .fault k := hEval
-      rw [hDone] at hEval'
-      cases hEval'
-    | step hNext _ =>
-      have hEval' : evalStepV2 p s = .fault k := hEval
-      rw [hNext] at hEval'
-      cases hEval'
-  exact ⟨hWf, hBeh⟩
-
-private theorem natNotElem_forall_ne {x : AllocId} :
-    ∀ {l : List AllocId}, natNotElem x l = true → ∀ s ∈ l, x ≠ s
-  | [], _, _, hs => by cases hs
-  | l0 :: ls, hn, s, hs => by
-    dsimp only [natNotElem] at hn
-    cases hEq : Nat.beq x l0 with
-    | true => rw [hEq] at hn; cases hn
-    | false =>
-      rw [hEq] at hn
-      cases hs with
-      | head _ => exact fun h => by rw [h, Nat.beq_refl] at hEq; cases hEq
-      | tail _ hIn => exact natNotElem_forall_ne hn s hIn
-
-private theorem findAllocation_in_valid_prefix {ext : List Allocation} :
-    ∀ (seen : List AllocId) (pref : List Allocation),
-      (∀ s ∈ seen, ∀ a ∈ pref, s ≠ a.allocId) →
-      allocIdsValid seen pref = true →
-      ∀ a ∈ pref, findAllocation a.allocId (pref ++ ext) = some a := by
-  intro seen pref hSeen hVal a ha
-  induction pref generalizing seen with
-  | nil => cases ha
-  | cons x xs ih =>
-    dsimp only [allocIdsValid] at hVal
-    cases h0 : Nat.beq x.allocId 0 with
-    | true => rw [h0] at hVal; cases hVal
-    | false =>
-      rw [h0] at hVal
-      cases hN : natNotElem x.allocId seen with
-      | false => rw [hN] at hVal; cases hVal
-      | true =>
-        rw [hN] at hVal
-        cases hB : Nat.blt x.bytes.length isizeMaxBytes with
-        | false => rw [hB] at hVal; cases hVal
-        | true =>
-          rw [hB] at hVal
-          cases hA : Nat.ble x.alignLog2 29 with
-          | false => rw [hA] at hVal; cases hVal
-          | true =>
-            rw [hA] at hVal
-            have hValidNotTail : ∀ y ∈ xs, x.allocId ≠ y.allocId := by
-              have hAux : ∀ (sL : List AllocId) (ys : List Allocation),
-                  x.allocId ∈ sL → allocIdsValid sL ys = true →
-                  ∀ y ∈ ys, x.allocId ≠ y.allocId := by
-                intro sL ys hInSL hV y hy hXY
-                induction ys generalizing sL with
-                | nil => cases hy
-                | cons z zs ihZ =>
-                  dsimp only [allocIdsValid] at hV
-                  cases hz0 : Nat.beq z.allocId 0 with
-                  | true => rw [hz0] at hV; cases hV
-                  | false =>
-                    rw [hz0] at hV
-                    cases hzn : natNotElem z.allocId sL with
-                    | false => rw [hzn] at hV; cases hV
-                    | true =>
-                      rw [hzn] at hV
-                      cases hy with
-                      | head _ =>
-                        exact natNotElem_forall_ne hzn x.allocId hInSL hXY.symm
-                      | tail _ hInZs =>
-                        cases hzb : Nat.blt z.bytes.length isizeMaxBytes with
-                        | false => rw [hzb] at hV; cases hV
-                        | true =>
-                          rw [hzb] at hV
-                          cases hza : Nat.ble z.alignLog2 29 with
-                          | false => rw [hza] at hV; cases hV
-                          | true =>
-                            rw [hza] at hV
-                            exact ihZ (z.allocId :: sL)
-                              (.tail z.allocId hInSL) hV hInZs
-              exact hAux (x.allocId :: seen) xs (.head _) hVal
-            cases ha with
-            | head _ =>
-              change (if Nat.beq a.allocId a.allocId then some a
-                else findAllocation a.allocId (xs ++ ext)) = some a
-              rw [Nat.beq_refl]; rfl
-            | tail _ hInXs =>
-              have hXNeA : Nat.beq x.allocId a.allocId = false := by
-                cases hEq : Nat.beq x.allocId a.allocId with
-                | false => rfl
-                | true =>
-                  exact absurd (Nat.eq_of_beq_eq_true hEq) (hValidNotTail a hInXs)
-              change (if Nat.beq x.allocId a.allocId then some x
-                else findAllocation a.allocId (xs ++ ext)) = some a
-              rw [hXNeA]
-              exact ih (x.allocId :: seen)
-                (fun s hs y hy => by
-                  cases hs with
-                  | head _ => exact hValidNotTail y hy
-                  | tail _ hInS => exact hSeen s hInS y (.tail x hy))
-                hVal hInXs
-
-private theorem natNotElem_false_of_mem {x : AllocId} :
-    ∀ {l : List AllocId}, x ∈ l → natNotElem x l = false
-  | [], h => by cases h
-  | l0 :: ls, h => by
-    dsimp only [natNotElem]
-    cases hEq : Nat.beq x l0 with
-    | true => rfl
-    | false =>
-      cases h with
-      | head _ => rw [Nat.beq_refl] at hEq; cases hEq
-      | tail _ hIn => exact natNotElem_false_of_mem hIn
-
-private theorem allocId_mem_allocIdsOf {a : Allocation} :
-    ∀ {l : List Allocation}, a ∈ l → a.allocId ∈ allocIdsOf l
-  | [], h => by cases h
-  | b :: rest, h => by
-    cases h with
-    | head _ => exact .head _
-    | tail _ hIn => exact .tail _ (allocId_mem_allocIdsOf hIn)
-
-private theorem calleeLive_caller (fIds : List AllocId)
-    (cm : List Allocation) :
-    ∀ l : List Allocation, (∀ a ∈ l, a ∈ cm) →
-      calleeLiveAllocations (allocIdsOf cm) fIds l = []
-  | [], _ => rfl
-  | a :: rest, h => by
-    change (if (a.live && Mutability.beq a.mutability .mut &&
-        natNotElem a.allocId (allocIdsOf cm) &&
-        natNotElem a.allocId fIds) = true then
-        a :: calleeLiveAllocations (allocIdsOf cm) fIds rest
-      else calleeLiveAllocations (allocIdsOf cm) fIds rest) = []
-    rw [natNotElem_false_of_mem (allocId_mem_allocIdsOf (h a (.head rest)))]
-    rw [Bool.and_false, Bool.false_and]
-    exact calleeLive_caller fIds cm rest (fun b hb => h b (.tail a hb))
-
-private theorem extractReturnMemoryV2_entry {cm : CallerMemory}
-    {locals : List LocalSlot} (hCM : validCallerMemory cm = true) :
-    extractReturnMemoryV2 cm (entryMemoryWithCaller cm) locals = cm := by
-  cases cm with
-  | mk allocs =>
-    have hFind := findAllocation_in_valid_prefix (ext := []) [] allocs
-      (fun _ hs => by cases hs) hCM
-    have hLoop : ∀ xs : List Allocation,
-        (∀ a ∈ xs, findAllocation a.allocId allocs = some a) →
-        extractCallerAllocations (entryMemoryWithCaller ⟨allocs⟩) xs = xs := by
-      intro xs hF
-      induction xs with
-      | nil => rfl
-      | cons y ys ih =>
-        dsimp only [extractCallerAllocations, entryMemoryWithCaller]
-        rw [hF y (.head ys)]
-        exact congrArg (y :: ·) (ih (fun a ha => hF a (.tail y ha)))
-    have hFind' : ∀ a ∈ allocs, findAllocation a.allocId allocs = some a := by
-      intro a ha
-      have h := hFind a ha
-      rw [List.append_nil] at h
-      exact h
-    unfold extractReturnMemoryV2 extractCallerMemory
-    rw [hLoop allocs hFind']
-    change CallerMemory.mk (allocs ++ calleeLiveAllocations (allocIdsOf allocs)
-      (frameLocalAllocIds locals) allocs) = CallerMemory.mk allocs
-    rw [calleeLive_caller _ allocs allocs (fun _ h => h), List.append_nil]
-
-private theorem checkArgs_len2 {args : List Val} {t1 t2 : MirTy}
-    (h : checkArgsMatchV2 args [t1, t2] = true) :
-    ∃ v1 v2 : Val, args = [v1, v2] ∧
-      checkValV2 v1 t1 = true ∧ checkValV2 v2 t2 = true := by
-  cases args with
-  | nil => cases h
-  | cons v1 rest1 =>
-    cases rest1 with
-    | nil =>
-      dsimp only [checkArgsMatchV2] at h
-      cases h1 : checkValV2 v1 t1 <;> rw [h1] at h <;> cases h
-    | cons v2 rest2 =>
-      cases rest2 with
-      | cons _ _ =>
-        dsimp only [checkArgsMatchV2] at h
-        cases h1 : checkValV2 v1 t1 <;> rw [h1] at h <;> try cases h
-        cases h2 : checkValV2 v2 t2 <;> rw [h2] at h <;> cases h
-      | nil =>
-        dsimp only [checkArgsMatchV2] at h
-        cases h1 : checkValV2 v1 t1 with
-        | false => rw [h1] at h; cases h
-        | true =>
-          rw [h1] at h
-          cases h2 : checkValV2 v2 t2 with
-          | false => rw [h2] at h; cases h
-          | true => exact ⟨v1, v2, rfl, h1, h2⟩
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 private theorem refsValid2_elim {m : MemoryState} {v1 v2 : Val} {t1 t2 : MirTy}
     (h : refsValidInMemList m [t1, t2] [v1, v2] = true) :
@@ -429,22 +174,9 @@ private theorem checkValV2_u64_of_fields {sv : ScalarVal}
     | none => false) = true
   rw [hT, beq_self_eq_true]; rfl
 
-private theorem truncateBits_i64_idem (x : BitVec 128) :
-    truncateBits .i64 (truncateBits .i64 x) = truncateBits .i64 x := by
-  unfold truncateBits IntWidth.bitWidth
-  dsimp only
-  apply BitVec.eq_of_toNat_eq
-  change (BitVec.ofNat 128 ((BitVec.ofNat 128 (x.toNat % 2 ^ 64)).toNat % 2 ^ 64)).toNat =
-    (BitVec.ofNat 128 (x.toNat % 2 ^ 64)).toNat
-  have hLt : x.toNat % 2 ^ 64 < 2 ^ 64 := Nat.mod_lt _ (by decide)
-  have hLt128 : x.toNat % 2 ^ 64 < 2 ^ 128 :=
-    Nat.lt_trans hLt (by decide)
-  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hLt128,
-    Nat.mod_eq_of_lt hLt, Nat.mod_eq_of_lt hLt128]
-
 private theorem checkValV2_trunc_u64 (x : BitVec 128) :
     checkValV2 (.scalar ⟨.i64, false, truncateBits .i64 x⟩) (.int .i64 false) = true :=
-  checkValV2_u64_of_fields rfl rfl (truncateBits_i64_idem x)
+  checkValV2_u64_of_fields rfl rfl (truncateBits_idem .i64 x)
 
 private theorem read_deref_u64_ok {bodyLocals : List MirTy}
     {locals : List LocalSlot} {m : MemoryState} {lid : LocalId}
@@ -492,7 +224,7 @@ private theorem body0_ok (q : Query)
       | _, _ => False
     | _ => False := by
   have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
-  let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgs_len2 hArgs
+  let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgsMatchV2_pair_inv hArgs
   let ⟨p1, hV1, _⟩ := val_ptr_of_check_ref_u64 hArg1
   let ⟨p2, hV2, _⟩ := val_ptr_of_check_ref_u64 hArg2
   subst hV1; subst hV2
@@ -745,134 +477,127 @@ private theorem body0_ok (q : Query)
         (StepResult.step : State → StepResult State TerminalOut)
           ⟨[⟨0, 3, 3, ls2, none, none, none⟩], q.callerMem, m2⟩) = _
     unfold writePlaceDestV2; rw [hTup]; rfl
-  have hChain : ChainStepV2 p
-      ⟨[⟨0, 0, 0,
+  have hRuns : RunsV2 p
+      (fun o => o = .returned ⟨.tuple [addV, subV, mulV], q.callerMem⟩)
+      (stateV2 (frameV2 0 0 0
         [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-         .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead],
-        none, none, none⟩], q.callerMem, m0⟩
-      (.done (.returned ⟨.tuple [addV, subV, mulV], q.callerMem⟩)) := by
-    refine ChainStepV2.step (s' := ⟨[⟨0, 0, 1,
+         .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead])
+        q.callerMem m0) := by
+    refine runsV2_step (s' := stateV2 (frameV2 0 0 1
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .immediate none, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 0, 2,
+       .immediate none, .dead, .dead, .dead, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 0 2
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .immediate none, .immediate none, .dead, .dead, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 0 2 1 4 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 0, 4,
+       .immediate none, .immediate none, .dead, .dead, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 0 2 1 4 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 0 4
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate none, .immediate (some (.scalar sv1)), .immediate none,
-       .dead, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 0 4 2 5 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
-    refine ChainStepV2.step hTermAdd ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 1, 1,
+       .dead, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 0 4 2 5 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
+    refine runsV2_step hTermAdd ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 1 1
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .immediate none, .dead,
-       .dead, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 1, 2,
+       .dead, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 1 2
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
-       .dead, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 1, 3,
+       .dead, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 1 3
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
-       .immediate none, .dead, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 1, 4,
+       .immediate none, .dead, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 1 4
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
-       .immediate none, .immediate none, .dead, .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 1 4 1 7 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 1, 6,
+       .immediate none, .immediate none, .dead, .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 1 4 1 7 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 1 6
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate none, .immediate (some (.scalar sv1)), .immediate none,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 1 6 2 8 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
-    refine ChainStepV2.step hTermSub ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 2, 1,
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 1 6 2 8 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
+    refine runsV2_step hTermSub ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 2 1
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .immediate none, .dead,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 2, 2,
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 2 2
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 2, 3,
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 2 3
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .immediate none, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 2, 4,
+       .immediate none, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 2 4
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .immediate none, .immediate none, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 2 4 1 10 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 2, 6,
+       .immediate none, .immediate none, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 2 4 1 10 _ p1 id1 sv1 _ rfl rfl rfl rfl rfl rfl hId1 hLoad1 hChk1 rfl) ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 2 6
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .immediate none, .immediate (some (.scalar sv1)), .immediate none],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (hLoadStep _ 2 6 2 11 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
-    refine ChainStepV2.step hTermMul ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 3, 1,
+       .immediate none, .immediate (some (.scalar sv1)), .immediate none])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (hLoadStep _ 2 6 2 11 _ p2 id2 sv2 _ rfl rfl rfl rfl rfl rfl hId2 hLoad2 hChk2 rfl) ?_
+    refine runsV2_step hTermMul ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 3 1
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .immediate (some mulV), .immediate none, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 3, 2,
+       .immediate (some mulV), .immediate none, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 3 2
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate (some addV), .dead, .dead,
        .immediate (some subV), .dead, .dead,
-       .immediate (some mulV), .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step hTupStep ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 3, 4,
+       .immediate (some mulV), .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step hTupStep ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 3 4
       [.immediate (some (.tuple [addV, subV, mulV])),
        .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate none, .dead, .dead,
        .immediate none, .dead, .dead,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 3, 5,
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 3 5
       [.immediate (some (.tuple [addV, subV, mulV])),
        .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .immediate none, .dead, .dead,
        .dead, .dead, .dead,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨0, 3, 6,
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    refine runsV2_step (s' := stateV2 (frameV2 0 3 6
       [.immediate (some (.tuple [addV, subV, mulV])),
        .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
        .dead, .dead, .dead,
        .dead, .dead, .dead,
-       .dead, .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    apply ChainStepV2.base
-    unfold evalStepV2 evalTerminatorV2
-    dsimp only [p, entryProgForBody, Captured.program, Captured.body_0,
-      Trusted.MirSemantics.getElem?, List.length, Nat.beq,
-      hasEscapingRodataPtr, ptrOrRefAllocIds, ptrOrRefAllocIdsList,
-      anyRodataAllocId, refsStayInCallerMem, refAllocIds, refAllocIdsList,
-      refsValidInMem, refsValidInMemList, refAccessSpans, refAccessSpansList,
-      spansPairwiseDisjoint]
-    rw [extractReturnMemoryV2_entry hCM]; rfl
-  have ⟨hWf, hBeh⟩ := wellFormed_and_behavior_of_chain hInit hChain
+       .dead, .dead, .dead])
+      q.callerMem m0) rfl ?_
+    exact runsV2_done
+      (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+  have ⟨hWf, hBeh⟩ := wellFormed_and_behaviorV2_of_runsV2 hInit hRuns
   refine ⟨hWf, ?_⟩
   rw [hQ]; dsimp only
   rw [hId1, hId2]; dsimp only
@@ -928,7 +653,7 @@ private theorem body1_ok (q : Query)
       | _, _ => False
     | _ => False := by
   have ⟨hCM, hArgs, hRefs, hDisj⟩ := hValid
-  let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgs_len2 hArgs
+  let ⟨v1, v2, hQ, hArg1, hArg2⟩ := checkArgsMatchV2_pair_inv hArgs
   let ⟨p1, hV1, _⟩ := val_ptr_of_check_ref_u64 hArg1
   let ⟨p2, hV2, _⟩ := val_ptr_of_check_ref_u64 hArg2
   subst hV1; subst hV2
@@ -1087,40 +812,29 @@ private theorem body1_ok (q : Query)
     rw [hUncheckedCall]; dsimp only
     unfold writePlaceV2 writePlaceDestV2; dsimp only [resolvePlaceDestV2]
     rw [hChkSum]; rfl
-  have hChain : ChainStepV2 p
-      ⟨[⟨1, 0, 0,
+  have hRuns : RunsV2 p
+      (fun o => o = .returned ⟨sumV, q.callerMem⟩)
+      (stateV2 (frameV2 1 0 0
         [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-         .dead, .dead],
-        none, none, none⟩], q.callerMem, m0⟩
-      (.done (.returned ⟨sumV, q.callerMem⟩)) := by
-    refine ChainStepV2.step (s' := ⟨[⟨1, 0, 1,
+         .dead, .dead]) q.callerMem m0) :=
+    runsV2_step (s' := stateV2 (frameV2 1 0 1
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .immediate none, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step hStep1 ?_
-    refine ChainStepV2.step (s' := ⟨[⟨1, 0, 3,
+       .immediate none, .dead]) q.callerMem m0) rfl <|
+    runsV2_step hStep1 <|
+    runsV2_step (s' := stateV2 (frameV2 1 0 3
       [.immediate none, .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .immediate (some (.scalar sv1)), .immediate none],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step hStep3 ?_
-    refine ChainStepV2.step hTermUnchecked ?_
-    refine ChainStepV2.step (s' := ⟨[⟨1, 1, 1,
+       .immediate (some (.scalar sv1)), .immediate none]) q.callerMem m0) rfl <|
+    runsV2_step hStep3 <|
+    runsV2_step hTermUnchecked <|
+    runsV2_step (s' := stateV2 (frameV2 1 1 1
       [.immediate (some sumV), .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .immediate none, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    refine ChainStepV2.step (s' := ⟨[⟨1, 1, 2,
+       .immediate none, .dead]) q.callerMem m0) rfl <|
+    runsV2_step (s' := stateV2 (frameV2 1 1 2
       [.immediate (some sumV), .immediate (some (.ptr p1)), .immediate (some (.ptr p2)),
-       .dead, .dead],
-      none, none, none⟩], q.callerMem, m0⟩) rfl ?_
-    apply ChainStepV2.base
-    unfold evalStepV2 evalTerminatorV2
-    dsimp only [p, entryProgForBody, Captured.program, Captured.body_1,
-      Trusted.MirSemantics.getElem?, List.length, Nat.beq,
-      hasEscapingRodataPtr, ptrOrRefAllocIds, anyRodataAllocId,
-      refsStayInCallerMem, refAllocIds, refsValidInMem,
-      refAccessSpans, spansPairwiseDisjoint]
-    rw [extractReturnMemoryV2_entry hCM]; rfl
-  have ⟨hWf, hBeh⟩ := wellFormed_and_behavior_of_chain hInit hChain
+       .dead, .dead]) q.callerMem m0) rfl <|
+    runsV2_done
+      (evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl) rfl
+  have ⟨hWf, hBeh⟩ := wellFormed_and_behaviorV2_of_runsV2 hInit hRuns
   refine ⟨hWf, ?_⟩
   rw [hQ]; dsimp only
   rw [hId1, hId2]; dsimp only

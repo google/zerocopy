@@ -62,6 +62,11 @@ abbrev frameV2 (defId : DefId) (blockIdx : BasicBlockId)
     (stmtIdx : Nat) (locals : List LocalSlot) : FrameState :=
   { defId := defId, blockIdx := blockIdx, stmtIdx := stmtIdx, locals := locals }
 
+/-- The state whose frame stack is `frames`. -/
+abbrev stackStateV2 (frames : List FrameState) (callerMem : CallerMemory)
+    (mem : MemoryState) : State :=
+  { frames := frames, callerMem := callerMem, mem := mem }
+
 /-- The state whose only frame is `frame`. -/
 abbrev stateV2 (frame : FrameState) (callerMem : CallerMemory)
     (mem : MemoryState) : State :=
@@ -397,6 +402,225 @@ theorem evalStepV2_return_ok {p : Program} {body : Body} {bb : BasicBlock}
     (evalTerminatorV2_return_ok hTerm hCleanup hRetTy hRetSlot hStay hValid
       hDisj hNoRaw)
 
+/-- A single-frame `return` from `entryMemoryWithCaller cm` returns `cm`
+unchanged for any valid caller memory. -/
+theorem evalStepV2_return_entry_ok {p : Program} {body : Body} {bb : BasicBlock}
+    {defId : DefId} {b i : Nat} {l : List LocalSlot}
+    {cm : CallerMemory} {retTy : MirTy} {retVal : Val}
+    (hCM : validCallerMemory cm = true)
+    (hBody : Trusted.MirSemantics.getElem? p.bodies defId = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks b = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements i = none)
+    (hEnd : Nat.beq i bb.statements.length = true)
+    (hTerm : bb.terminator = .return_)
+    (hCleanup : bb.cleanup = false)
+    (hRetTy : Trusted.MirSemantics.getElem? body.locals 0 = some retTy)
+    (hRetSlot : Trusted.MirSemantics.getElem? l 0 =
+      some (.immediate (some retVal)))
+    (hStay : refsStayInCallerMem cm retTy retVal = true)
+    (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
+    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
+    evalStepV2 p
+        (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
+      .done (.returned ⟨retVal, cm⟩) := by
+  rw [evalStepV2_return_ok hBody hBB hStmt hEnd hTerm hCleanup hRetTy hRetSlot
+    hStay hValid hDisj hNoRaw,
+    extractReturnMemoryV2_entryMemory, extractCallerMemory_entry cm hCM]
+
+/-- Evaluate `TerminatorKind.return_` with an explicit return-memory equality
+`hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm'`. -/
+theorem evalTerminatorV2_return_ok_of_retMem {body : Body} {bb : BasicBlock}
+    {frame : FrameState} {mem : MemoryState} {callerMem cm' : CallerMemory}
+    {retTy : MirTy} {retVal : Val} {ps : PanicStrategy} {hLocal oc : Bool}
+    (hTerm : bb.terminator = .return_)
+    (hCleanup : bb.cleanup = false)
+    (hRetTy : Trusted.MirSemantics.getElem? body.locals 0 = some retTy)
+    (hRetSlot : Trusted.MirSemantics.getElem? frame.locals 0 =
+      some (.immediate (some retVal)))
+    (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
+    (hStay : refsStayInCallerMem callerMem retTy retVal = true)
+    (hValid : refsValidInMem mem retTy retVal = true)
+    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm') :
+    evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
+      .done (.returned ⟨retVal, cm'⟩) := by
+  rw [evalTerminatorV2_return_ok_of_noRodata hTerm hCleanup hRetTy hRetSlot
+    hNoRodata hStay hValid hDisj, hRet]
+
+/-! ## Multi-Frame Steps, Calls, and Returns -/
+
+/-- A statement in the active frame steps above arbitrary caller frames. -/
+theorem evalStepV2_stmt_callers {p : Program} {f f' : FrameState}
+    {callers : List FrameState} {cm cm' : CallerMemory} {m m' : MemoryState}
+    {body : Body} {bb : BasicBlock} {stmt : StatementKind}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = some stmt)
+    (hEval : evalStatementV2 body f m cm stmt = .step (stateV2 f' cm' m')) :
+    evalStepV2 p (stackStateV2 (f :: callers) cm m) =
+      .step (stackStateV2 (f' :: callers) cm' m') := by
+  unfold evalStepV2
+  dsimp only
+  rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
+  rw [hEval]
+  cases callers with
+  | nil => rfl
+  | cons _ _ => rfl
+
+/-- A `.goto` or `.switchInt` terminator in the active frame steps above
+arbitrary caller frames. -/
+theorem evalStepV2_term_callers {p : Program} {f f' : FrameState}
+    {callers : List FrameState} {cm cm' : CallerMemory} {m m' : MemoryState}
+    {body : Body} {bb : BasicBlock}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
+    (hLen : Nat.beq f.stmtIdx bb.statements.length = true)
+    (hT : (∃ t, bb.terminator = .goto t) ∨
+      (∃ o ts, bb.terminator = .switchInt o ts))
+    (hEval : evalTerminatorV2 body bb f m cm p.panicStrategy
+      p.hasLocalPanicHandler p.overflowChecks = .step (stateV2 f' cm' m')) :
+    evalStepV2 p (stackStateV2 (f :: callers) cm m) =
+      .step (stackStateV2 (f' :: callers) cm' m') := by
+  unfold evalStepV2
+  dsimp only
+  rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
+  rw [ite_bool_true hLen]
+  cases hT with
+  | inl hG =>
+    let ⟨_, hEq⟩ := hG
+    rw [hEq]; dsimp only; rw [hEval]
+    cases callers with
+    | nil => rfl
+    | cons _ _ => rfl
+  | inr hS =>
+    let ⟨_, _, hEq⟩ := hS
+    rw [hEq]; dsimp only; rw [hEval]
+    cases callers with
+    | nil => rfl
+    | cons _ _ => rfl
+
+/-- A `.return_` terminator in the outermost frame delegates to
+`evalTerminatorV2`. -/
+theorem evalStepV2_return_top {p : Program} {f : FrameState}
+    {cm : CallerMemory} {m : MemoryState} {body : Body} {bb : BasicBlock}
+    {out : TerminalOut}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
+    (hLen : Nat.beq f.stmtIdx bb.statements.length = true)
+    (hT : bb.terminator = .return_)
+    (hEval : evalTerminatorV2 body bb f m cm p.panicStrategy
+      p.hasLocalPanicHandler p.overflowChecks = .done out) :
+    evalStepV2 p (stateV2 f cm m) = .done out := by
+  unfold evalStepV2
+  dsimp only
+  rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
+  rw [ite_bool_true hLen, hT]
+  exact hEval
+
+/-- A `.return_` terminator with a caller frame delegates to
+`evalReturnToCallerV2`. -/
+theorem evalStepV2_return_caller {p : Program} {f c : FrameState}
+    {rest : List FrameState} {cm : CallerMemory} {m : MemoryState}
+    {body : Body} {bb : BasicBlock} {res : StepResult State TerminalOut}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
+    (hLen : Nat.beq f.stmtIdx bb.statements.length = true)
+    (hT : bb.terminator = .return_)
+    (hEval : evalReturnToCallerV2 p body bb f c rest m cm = res) :
+    evalStepV2 p (stackStateV2 (f :: c :: rest) cm m) = res := by
+  unfold evalStepV2
+  dsimp only
+  rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
+  rw [ite_bool_true hLen, hT]
+  exact hEval
+
+/-- A `.call` or `.callNe` terminator in the active frame delegates to
+`evalCallV2`. -/
+theorem evalStepV2_call_callers {p : Program} {f : FrameState}
+    {callers : List FrameState} {cm : CallerMemory} {m : MemoryState}
+    {body : Body} {bb : BasicBlock} {callee : DefId} {args : List Operand}
+    {dst : Place} {t : Option BasicBlockId} {u : UnwindAction}
+    {res : StepResult State TerminalOut}
+    (hBody : activeFrameBody p f = some body)
+    (hBB : Trusted.MirSemantics.getElem? body.basicBlocks f.blockIdx = some bb)
+    (hStmt : Trusted.MirSemantics.getElem? bb.statements f.stmtIdx = none)
+    (hLen : Nat.beq f.stmtIdx bb.statements.length = true)
+    (hT : bb.terminator = .call callee args dst t u ∨
+      bb.terminator = .callNe callee args dst t u)
+    (hEval : evalCallV2 p body f callers m cm callee args dst t u = res) :
+    evalStepV2 p (stackStateV2 (f :: callers) cm m) = res := by
+  unfold evalStepV2
+  dsimp only
+  rw [hBody]; dsimp only; rw [hBB]; dsimp only; rw [hStmt]; dsimp only
+  rw [ite_bool_true hLen]
+  cases hT with
+  | inl hC => rw [hC]; exact hEval
+  | inr hCn => rw [hCn]; exact hEval
+
+/-- Successful `evalCallV2` into an immediate destination local, pushing the
+callee entry frame above the updated caller frame. -/
+theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
+    {frame : FrameState} {callers : List FrameState} {mem mem1 : MemoryState}
+    {cm : CallerMemory} {callee : DefId} {args : List Operand} {dst : Place}
+    {t : BasicBlockId} {dstTy retTy : MirTy}
+    {typedArgs : List (MirTy × Val)} {vals : List Val}
+    {locals1 calleeLocals : List LocalSlot}
+    (hDst : Trusted.MirSemantics.getElem? body.locals dst.localId = some dstTy)
+    (hCallee : Trusted.MirSemantics.getElem? p.bodies callee = some calleeBody)
+    (hAdm : bodyCallAdmittedV2 calleeBody = true)
+    (hRet : Trusted.MirSemantics.getElem? calleeBody.locals 0 = some retTy)
+    (hBeq : MirTy.beq retTy dstTy = true)
+    (hEval : evalArgOperandsV2 body.locals frame.locals mem args =
+      .ok (typedArgs, locals1, mem1))
+    (hVals : argValues typedArgs = vals)
+    (hTyped : typedArgsMatchV2 typedArgs
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = true)
+    (hChk : checkArgsMatchV2 vals
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = true)
+    (hRefs : refsValidInMemList mem1
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals = true)
+    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+      ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals) = true)
+    (hLocs : initLocalsLoop calleeBody vals 0 calleeBody.locals = calleeLocals)
+    {u : UnwindAction} {v : Option Val}
+    (hU : (match u with
+      | .cleanup _ => false
+      | .continue_ | .unreachable | .terminate => true) = true)
+    (hMv : moveDefinitelyDisjoint args dst = true)
+    (hInPlace : callInPlaceArgsV2 frame.locals args = false)
+    (hDstMem : localIsIndirectV2 frame.locals dst.localId = false)
+    (hLive : Trusted.MirSemantics.getElem? locals1 dst.localId =
+      some (.immediate v)) :
+    evalCallV2 p body frame callers mem cm callee args dst (some t) u =
+      .step {
+        frames := { defId := callee, blockIdx := 0, stmtIdx := 0,
+                    locals := calleeLocals,
+                    retDst? := some dst, retTarget? := some t } ::
+          { frame with locals := locals1 } :: callers
+        callerMem := cm
+        mem := mem1 } := by
+  unfold evalCallV2
+  cases u with
+  | cleanup _ => cases hU
+  | continue_ | unreachable | terminate =>
+    dsimp only
+    rw [ite_bool_false (by rw [hMv]; rfl), ite_bool_false hInPlace,
+      ite_bool_false hDstMem]
+    rw [hDst, hCallee]
+    dsimp only
+    rw [ite_bool_false (by rw [hAdm]; rfl), hRet]
+    dsimp only
+    rw [ite_bool_false (by rw [hBeq]; rfl), hEval]
+    dsimp only
+    rw [hLive]
+    dsimp only
+    rw [hVals, ite_bool_false (by rw [hTyped, hChk]; rfl),
+      ite_bool_false (by rw [hRefs, hDisj]; rfl), hLocs]
+
 /-! ## Runs -/
 
 /-- `post` holds on the outcome reached from `s` after finitely many steps,
@@ -423,6 +647,16 @@ theorem execProgV2_of_runsV2 {p : Program} {q : Query} {s₀ : State}
     (hRuns : RunsV2 p post s₀) : ∃ fuel, execProgV2 p fuel q post :=
   let ⟨fuel, h⟩ := hRuns
   ⟨fuel, by unfold execProgV2; rw [hInit]; exact h⟩
+
+/-- Derive both `WellFormedV2` and exact `BehaviorV2` directly from an entry
+state and a `RunsV2` derivation. -/
+theorem wellFormed_and_behaviorV2_of_runsV2 {p : Program} {q : Query}
+    {s₀ : State} {out : TerminalOut} (hInit : initStateV2 p q = .ok s₀)
+    (hRuns : RunsV2 p (fun o => o = out) s₀) :
+    WellFormedV2 p q ∧ BehaviorV2 p q out := by
+  let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit hRuns
+  let ⟨hWf, hBeh, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
+  exact ⟨hWf, hBeh⟩
 
 end Anneal.MirWp
 

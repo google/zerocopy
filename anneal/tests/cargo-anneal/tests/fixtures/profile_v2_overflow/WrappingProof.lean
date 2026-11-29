@@ -25,7 +25,7 @@ noncomputable abbrev P : Program := entryProgForBody Captured.program 0
 
 theorem wrapping_run (cm : CallerMemory) (m : MemoryState) (bits : BitVec 128)
     (hT : truncateBits .i8 bits = bits) :
-    Runs P (fun o => o = .returned ⟨u8 (BitVec.ofNat 128
+    RunsV2 P (fun o => o = .returned ⟨u8 (BitVec.ofNat 128
       ((bits.toNat + 1) % 256)), extractReturnMemoryV2 cm m []⟩)
       (st 0 0 [N, im (u8 bits), D] cm m) := by
   have hC := checkVal_u8 hT
@@ -35,21 +35,22 @@ theorem wrapping_run (cm : CallerMemory) (m : MemoryState) (bits : BitVec 128)
   let x := im (u8 bits)
   let r := BitVec.ofNat 128 ((bits.toNat + 1) % 256)
   have hCr : checkValV2 (u8 r) (.int .i8 false) = true :=
-    checkVal_u8 (truncate_u8_ofNat (Nat.mod_lt _ (by decide)))
+    checkVal_u8 (truncateBits_ofNat_of_lt .i8 (Nat.mod_lt _ (by decide)))
   have hAdd : evalStepV2 P (st 0 2 [N, x, x] cm m) =
       .step (st 0 3 [im (u8 r), x, N] cm m) := by
-    refine step_assign rfl rfl rfl rfl ?_
-      (writePlaceDestV2_local (locals := [N, x, N]) hCr rfl rfl)
+    refine evalStepV2_assign_local rfl rfl rfl rfl ?_
+      (writePlaceDestV2_immediate_ok (locals := [N, x, N]) hCr rfl rfl)
     change (match evalBinOp .add (u8 bits) (u8 1#128) with
       | .error k => Except.error k
       | .ok res => Except.ok (res, [N, x, N], m)) = _
     rw [add_u8 hT hLt]
-  exact runs_step (s' := st 0 1 [N, x, N] cm m) rfl <|
-    runs_step
-      (step_assign rfl rfl rfl rfl rfl (writePlaceDestV2_local hC rfl rfl)) <|
-    runs_step hAdd <|
-    runs_step (s' := st 0 4 [im (u8 r), x, D] cm m) rfl <|
-    runs_done rfl rfl
+  exact runsV2_step (s' := st 0 1 [N, x, N] cm m) rfl <|
+    runsV2_step
+      (evalStepV2_assign_local rfl rfl rfl rfl rfl
+        (writePlaceDestV2_immediate_ok hC rfl rfl)) <|
+    runsV2_step hAdd <|
+    runsV2_step (s' := st 0 4 [im (u8 r), x, D] cm m) rfl <|
+    runsV2_done rfl rfl
 
 theorem wrapping_correct (q : Query)
     (hValid : ValidEntryArgsV2 Captured.body_0 q) :
@@ -67,7 +68,7 @@ theorem wrapping_correct (q : Query)
     have hInit : initStateV2 P ⟨[u8 bits], cm⟩ =
         .ok (st 0 0 [N, im (u8 bits), D] cm (entryMemoryWithCaller cm)) :=
       initStateV2_ok rfl rfl rfl rfl rfl rfl rfl rfl rfl hValid
-    let ⟨_, hExec⟩ := execProgV2_of_runs hInit (wrapping_run cm _ bits hT)
+    let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit (wrapping_run cm _ bits hT)
     let ⟨hWf, hBeh, hNDiv, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
     exact ⟨hWf, hNDiv, _, hBeh, rfl⟩
 
@@ -85,16 +86,14 @@ theorem zero_pair_wellFormed (q : Query)
     subst hArgs
     let P1 := entryProgForBody Captured.program 1
     let s₀ : State :=
-      ⟨[⟨1, 0, 0, [N], none, none, none⟩], cm, entryMemoryWithCaller cm⟩
+      stateV2 (frameV2 1 0 0 [N]) cm (entryMemoryWithCaller cm)
     have hInit : initStateV2 P1 ⟨[], cm⟩ = .ok s₀ :=
       initStateV2_ok rfl rfl rfl rfl rfl rfl rfl rfl rfl hValid
-    have hRuns : Runs P1 (fun o => o = .returned ⟨.tuple [u8 0#128, u8 0#128],
+    have hRuns : RunsV2 P1 (fun o => o = .returned ⟨.tuple [u8 0#128, u8 0#128],
         extractReturnMemoryV2 cm (entryMemoryWithCaller cm) []⟩) s₀ :=
-      runs_step (s' := ⟨[⟨1, 0, 1, [im (.tuple [u8 0#128, u8 0#128])],
-          none, none, none⟩], cm,
-        entryMemoryWithCaller cm⟩) rfl (runs_done rfl rfl)
-    let ⟨_, hExec⟩ := execProgV2_of_runs hInit hRuns
-    exact (spec_and_behaviorV2_of_exec_eq hExec).1
+      runsV2_step (s' := stateV2 (frameV2 1 0 1 [im (.tuple [u8 0#128, u8 0#128])]) cm
+        (entryMemoryWithCaller cm)) rfl (runsV2_done rfl rfl)
+    exact (wellFormed_and_behaviorV2_of_runsV2 hInit hRuns).1
 
 theorem verify : Expected.claim := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
