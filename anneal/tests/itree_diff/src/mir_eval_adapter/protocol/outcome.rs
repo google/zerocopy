@@ -17,6 +17,8 @@ use crate::{
     trace_observer::ObservableSpine,
 };
 
+mod fault;
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::mir_eval_adapter) fn parse_mir_eval_output_with_fuel_and_shape(
     exit_code: Option<i32>,
@@ -168,62 +170,16 @@ pub(in crate::mir_eval_adapter) fn parse_mir_eval_output_with_fuel_and_shape(
             };
             TerminalOutcome::Aborted { mem_digest }
         }
-        RawEvalOutcome::Fault(f) => match f.kind.as_str() {
-            "undefined" => {
-                if exit_code != Some(2) {
-                    return AuthorityRunResult::tool_error(
-                        "anneal-mir-eval",
-                        format!(
-                            "protocol mismatch: undefined JSON with exit code {exit_code:?} (expected 2)"
-                        ),
-                    );
-                }
-                if let Some(slots) = &explicit_slots {
-                    if let Err(detail) = validate_boundary_slots_for_outcome(
-                        "anneal-mir-eval",
-                        "fault_undefined",
-                        None,
-                        expected_entry_slots,
-                        slots,
-                    ) {
-                        return AuthorityRunResult::tool_error("anneal-mir-eval", detail);
-                    }
-                    if expected_entry_slots.is_some() || !slots.is_empty() {
-                        entry_mem_digest = Some(compute_boundary_mem_digest(slots));
-                    }
-                } else {
-                    post_only_mem_digest = true;
-                }
-                TerminalOutcome::FaultUb { detail: f.reason }
-            }
-            "unsupported" => {
-                if exit_code != Some(3) {
-                    return AuthorityRunResult::tool_error(
-                        "anneal-mir-eval",
-                        format!(
-                            "protocol mismatch: unsupported JSON with exit code {exit_code:?} (expected 3)"
-                        ),
-                    );
-                }
-                if let Some(slots) = &explicit_slots
-                    && let Err(detail) = validate_boundary_slots_for_outcome(
-                        "anneal-mir-eval",
-                        "fault_unsupported",
-                        None,
-                        expected_entry_slots,
-                        slots,
-                    )
-                {
-                    return AuthorityRunResult::tool_error("anneal-mir-eval", detail);
-                }
-                TerminalOutcome::CaptureRefused { reason: f.reason }
-            }
-            other => {
-                return AuthorityRunResult::tool_error(
-                    "anneal-mir-eval",
-                    format!("unknown fault kind {other:?}"),
-                );
-            }
+        RawEvalOutcome::Fault(f) => match fault::parse_fault_outcome(
+            f,
+            exit_code,
+            explicit_slots.as_deref(),
+            expected_entry_slots,
+            &mut entry_mem_digest,
+            &mut post_only_mem_digest,
+        ) {
+            Ok(out) => out,
+            Err(detail) => return AuthorityRunResult::tool_error("anneal-mir-eval", detail),
         },
         RawEvalOutcome::OutOfFuel => {
             if exit_code != Some(3) {
