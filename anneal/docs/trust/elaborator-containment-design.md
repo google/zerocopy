@@ -14,15 +14,15 @@ those terms. -->
 > and Receipt Schema v3. Keep this document synchronized with the
 > implementation in `trusted/cargo-anneal/` and `trusted/audit/`.
 
-[`META_PRINCIPLES.md`](../META_PRINCIPLES.md),
-[`PRINCIPLES.md`](../PRINCIPLES.md), and [`THREAT_MODEL.md`](../THREAT_MODEL.md)
-define Anneal's correctness promise: in an uncompromised execution environment,
-if the code in the Trusted Computing Base (TCB) audit log is correct, its
-assumptions hold, and Anneal emits no errors, then the verified crate is sound
-and satisfies its stated specifications—even if the crate's Rust bodies and Lean
-proofs are adversarial.
+[`META_PRINCIPLES.md`](../../META_PRINCIPLES.md),
+[`PRINCIPLES.md`](../../PRINCIPLES.md), and
+[`THREAT_MODEL.md`](../../THREAT_MODEL.md) define Anneal's correctness promise:
+in an uncompromised execution environment, if the code in the Trusted Computing
+Base (TCB) audit log is correct, its assumptions hold, and Anneal emits no
+errors, then the verified crate is sound and satisfies its stated
+specifications—even if the crate's Rust bodies and Lean proofs are adversarial.
 
-[`docs/trust-model.md`](trust-model.md) describes how `anneal-audit` enforces
+[`docs/trust-model.md`](../trust-model.md) describes how `anneal-audit` enforces
 that boundary in **Anneal's own repository CI** over `theory/`,
 `correspondence/`, and `vendor/lean-miri/`. When `cargo-anneal` verifies an
 **external target crate** with authored `Specification` and `Proof` Lean files,
@@ -101,9 +101,9 @@ flowchart LR
 
 | Primitive | TCB location | Property owned | Failure / relaxation mode |
 | :--- | :--- | :--- | :--- |
-| **`ExecSeal`** | [`trusted/cargo-anneal/src/sandbox.rs`](../trusted/cargo-anneal) (shared with [`trusted/audit/`](../trusted/audit)) | Confines target-verification and repository Pass 2 Lean compiler and inspector children (repository Pass 1 relies on syntactic preflight), isolates staging directories, validates single-file promotion (Door 1), and verifies pre-audit integrity (`ArtifactLedger`). | Fail closed (`tool_failed`, exit `2`). Bypassed only via `--allow-unsandboxed-elaboration` (taints receipt). |
-| **`ClaimAudit`** | [`trusted/audit/TrustedBoundary.lean`](../trusted/audit) (21 toolchain imports) | Validates headers on all target modules, enforces pure declarative syntax on `Specification` modules only, and performs standalone 2-phase kernel replay (`loadExts := false`). | Fail closed (`proof_failed`, exit `1` for policy; `tool_failed`, exit `2` for kernel/operational error). Optional `--allow-sorry-in-proof` (Proof-only outside Phase 1; always taints). |
-| **`TaintMonoid`** | [`trusted/cargo-anneal/src/verify.rs`](../trusted/cargo-anneal) | Projects active `--allow-*` relaxation flags and sandbox mode onto Receipt Schema v3 (`status`, `taint_reasons`, `elaboration_sandbox`, `sorry_declarations`, `deferred`). | Uniform Flag-Driven Taint Law: active `--allow-*` flag ⟺ present in `taint_reasons`. |
+| **`ExecSeal`** | [`trusted/cargo-anneal/src/sandbox.rs`](../../trusted/cargo-anneal) (shared with [`trusted/audit/`](../../trusted/audit)) | Confines target-verification and repository Pass 2 Lean compiler and inspector children (repository Pass 1 relies on syntactic preflight), isolates staging directories, validates single-file promotion (Door 1), and verifies pre-audit integrity (`ArtifactLedger`). | Fail closed (`tool_failed`, exit `2`). Bypassed only via `--allow-unsandboxed-elaboration` (taints receipt). |
+| **`ClaimAudit`** | [`trusted/audit/TrustedBoundary.lean`](../../trusted/audit) (21 toolchain imports) | Validates headers on all target modules, enforces pure declarative syntax on `Specification` modules only, and performs standalone 2-phase kernel replay (`loadExts := false`). | Fail closed (`proof_failed`, exit `1` for policy; `tool_failed`, exit `2` for kernel/operational error). Optional `--allow-sorry-in-proof` (Proof-only outside Phase 1; always taints). |
+| **`TaintMonoid`** | [`trusted/cargo-anneal/src/verify.rs`](../../trusted/cargo-anneal) | Projects active `--allow-*` relaxation flags and sandbox mode onto Receipt Schema v3 (`status`, `taint_reasons`, `elaboration_sandbox`, `sorry_declarations`, `deferred`). | Uniform Flag-Driven Taint Law: active `--allow-*` flag ⟺ present in `taint_reasons`. |
 
 ## 3. `ExecSeal`: OS containment, staging, Door 1, and `ArtifactLedger`
 

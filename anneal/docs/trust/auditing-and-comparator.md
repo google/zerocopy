@@ -21,7 +21,7 @@ those terms. -->
 > pinned `v4.34.1` release always uses `loadExts := false`
 > `TrustedBoundary.lean` replay. See
 > [elaborator containment](elaborator-containment-design.md) and
-> [trust model](trust-model.md).
+> [trust model](../trust-model.md).
 
 > **Remaining design items:** Phase 3 closed-allowlist `SpecPreflight`
 > grammar tightening (`TrapFreeHumanSpecAST`) and offline Pass 2 splitting
@@ -34,7 +34,7 @@ Traditional formal verification assumes a good-faith proof author making honest
 mistakes against a trusted checker. Autonomous AI coding and proving agents
 invert that assumption: an agent optimizing to make verification exit `0` may
 probe every seam in the elaborator, artifact format, specification boundary, or
-verifier codebase. As defined in [`THREAT_MODEL.md`](../THREAT_MODEL.md),
+verifier codebase. As defined in [`THREAT_MODEL.md`](../../THREAT_MODEL.md),
 `Proof/*.lean` is treated as completely untrusted adversarial input and must
 never require human review.
 
@@ -54,7 +54,8 @@ layers of defense:
    `MutationRefute`):** Helps honest authors and reviewers catch accidental
    specification vacuity or missing bindings—while explicitly leaving
    anti-adversarial specification integrity to human review over golden
-   spec closures ([Specification Core v2](spec-core-and-golden-closure.md)).
+   spec closures ([Specification Core
+   v2](../architecture/spec-core-and-golden-closure.md)).
 
 ## 1. Universal NDJSON Comparator (`5a` / `5b` / `5c`)
 
@@ -231,7 +232,7 @@ For mega-crates whose exported proof cones exceed single-process budgets, an
 optional action **`5d` (`AnnealLinkShardNdjson`)** runs `5a`/`5b`/`5c` per
 depth-$D=1$ zero-axiom shard and verifies the parameterized implication
 composition in pure Rust (see
-[build-systems-and-receipts.md](build-systems-and-receipts.md)).
+[build-systems-and-receipts.md](../extending/build-systems-and-receipts.md)).
 
 ### Optional paranoid multi-kernel CI mode
 
@@ -351,10 +352,11 @@ dedicated negative refutation fixtures outside `anneal/trusted/`):
 > properties unconstrained.
 >
 > Defense against adversarial specification weakening remains **bounded human
-> review** of the stated specifications ([`THREAT_MODEL.md`](../THREAT_MODEL.md)
-> Section 1 and Section 2.2), enforced mechanically by out-of-band lock roots
-> and always-rendered golden spec closures gated by `CODEOWNERS` / `OWNERS`
-> ([`spec-core-and-golden-closure.md`](spec-core-and-golden-closure.md)).
+> review** of the stated specifications
+> ([`THREAT_MODEL.md`](../../THREAT_MODEL.md) Section 1 and Section 2.2),
+> enforced mechanically by out-of-band lock roots and always-rendered golden
+> spec closures gated by `CODEOWNERS` / `OWNERS`
+> ([`spec-core-and-golden-closure.md`](../architecture/spec-core-and-golden-closure.md)).
 
 Within that honest boundary, three structured sanity and adequacy checks are
 defined. `ci/audit_spec.py` implements `PreInhabited` and Dual-Polar
@@ -382,7 +384,7 @@ entry arguments; the behavioral precondition is not constrained.
 *(Note: By contrast, `AssumedContractRealizable` on `#[anneal::trusted]` and
 `extern` contracts is a mandatory **soundness obligation** preventing callers
 from deriving `False`, not merely a sanity check; see
-[spec-core-and-golden-closure.md](spec-core-and-golden-closure.md).)*
+[spec-core-and-golden-closure.md](../architecture/spec-core-and-golden-closure.md).)*
 
 ### 2. Linear $(m+1)$-witness clause independence
 

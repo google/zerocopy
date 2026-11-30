@@ -12,7 +12,7 @@ those terms. -->
 >
 > **Shipped today (Stage 0 alpha, [`#4095`](https://github.com/google/zerocopy/issues/4095)):**
 > Core `anneal/` has zero dependency on Aeneas or Mathlib and verifies small
-> scalar Rust crates on Lean `v4.34.1` (see [alpha guide](alpha.md)).
+> scalar Rust crates on Lean `v4.34.1` (see [alpha guide](../alpha.md)).
 >
 > **Planned architecture described here:** `anneal/interop/aeneas-bridge/` is
 > an opt-in, zero-TCB interoperability package sequenced after Lean toolchain
@@ -209,8 +209,8 @@ four upstream prerequisites:
    and semantics must admit `&[T]`/`&mut [T]` fat pointers, place projections,
    pointer casts, `copy_nonoverlapping`, and `CallerMemory` allocations.
 3. **`TerminalOut.aborted`:** Needed in `Trusted.MirModel` (introduced in
-   [Specification Core v2](spec-core-and-golden-closure.md)) to model
-   `-C panic=abort` leaves accurately.
+   [Specification Core v2](../architecture/spec-core-and-golden-closure.md)) to
+   model `-C panic=abort` leaves accurately.
 4. **Shared Lean 4 toolchain alignment (`#4016`):** Lean `.olean` files are
    minor-version-locked, so `anneal-trusted` and `aeneas` must compile under
    one shared Lean 4 toolchain (`v4.35.0+` / `v4.36.0` matching upstream

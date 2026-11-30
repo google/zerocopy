@@ -41,7 +41,7 @@ pub enum TraceVerdict {
     /// Explicitly flagged as NEVER licensing UB refutation, and
     /// `undeclared_ub_fault` fails CI gates when Lean reports
     /// `.fault .undefined` on an accepting Miri run without a matching
-    /// [`DisclosedGapSpec`] (`docs/testing-architecture.md` §4.2).
+    /// [`DisclosedGapSpec`] (`docs/contributing/testing-architecture.md` §4.2).
     ConservativeOverApprox {
         reason: String,
         ub_refutation_disallowed: bool,

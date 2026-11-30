@@ -3111,7 +3111,8 @@ class CheckMirDifferentialTests(unittest.TestCase):
                 self.assertEqual(env3["lean_version"], f"{xdg_lean} 1.0.0")
 
         docs_text = (
-            Path(__file__).resolve().parent.parent / "docs" / "perf-tracking.md"
+            Path(__file__).resolve().parent.parent / "docs" / "contributing" /
+            "perf-tracking.md"
         ).read_text(encoding="utf-8")
         self.assertIn(
             'One of `"ms"`, `"KiB"`, `"B"`, `"count"`, `"%"`.', docs_text

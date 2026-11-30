@@ -15,10 +15,10 @@ those terms. -->
 > record (active on `main` for Profile v1) described below continue evolving
 > alongside Profile v2 coverage and downstream verification integration.
 
-[`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md) defines
-how Anneal validates its Rust Mid-level Intermediate Representation (MIR)
-operational semantics ($M_{\text{anneal}}$): we prove in the Lean 4 kernel that
-$M_{\text{anneal}}$ refines an independently developed reference model
+[`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md)
+defines how Anneal validates its Rust Mid-level Intermediate Representation
+(MIR) operational semantics ($M_{\text{anneal}}$): we prove in the Lean 4 kernel
+that $M_{\text{anneal}}$ refines an independently developed reference model
 ($M_{\text{ref}}$) and matches its fault classification unconditionally across
 every program and input query.
 
@@ -170,17 +170,17 @@ packages `theory/` into `share/anneal/theory` (requiring
 `trusted/correspondence/`, and `correspondence/` from packaged user archives.
 To preserve bounded human-review auditability without shipping
 `vendor/lean-miri/` or `correspondence/` at runtime
-([`docs/architecture.md`](architecture.md),
-[`docs/trust-model.md`](trust-model.md)), packaged user archives instead carry
-a compact, CI-checked, digest-bound **correspondence provenance record**;
-[`docs/trust-model.md`](trust-model.md) (control 5) is authoritative for its
+([`docs/architecture.md`](../architecture.md),
+[`docs/trust-model.md`](../trust-model.md)), packaged user archives instead
+carry a compact, CI-checked, digest-bound **correspondence provenance record**;
+[`docs/trust-model.md`](../trust-model.md) (control 5) is authoritative for its
 fields and enforcement. Active today: CI binds the record to the canonical
 `trusted/` sources and `omnibus-archive` renders it from those same sources;
 `cargo-anneal` neither embeds nor copies it, so receipts point auditors at
 `anneal-audit --require-correspondence` instead. Planned: archive construction
 will also hash the actual packaged `trusted/lean/` artifacts and fail closed
 unless those computed digests exactly match the record. Per
-[`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md), the
+[`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md), the
 Phase 1 correspondence domain covers concrete, monomorphic captured MIR carrying
 concrete instance/layout metadata (with polymorphic generic library verification
 phased separately), and the `Trusted/Correspondence.lean` wrapper maps any
@@ -218,12 +218,12 @@ kernel-certified against $M_{\text{ref}}$ (`vendor/lean-miri/` together with
 its `Trusted/Correspondence.lean` wrapper) in Pass 2 by `CorrespondenceClaim`
 and `FaultEquivalenceClaim` (`correspondence/`), keeping evolving
 $M_{\text{anneal}}$ execution rules out of the human-audited semantic TCB in
-accordance with [`docs/architecture.md`](architecture.md) and
-[`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md). While
-`evalStep` cross-checks against `vendor/lean-miri/`'s interpreter primitives,
-entry validation in `initRefState` (matching `initState`) and the Day-1
-`ExecutionMachine.Config` hooks in `Trusted/Correspondence/` (Section 2.2) are
-authored in the correspondence wrapper and human-audited alongside
+accordance with [`docs/architecture.md`](../architecture.md) and
+[`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md).
+While `evalStep` cross-checks against `vendor/lean-miri/`'s interpreter
+primitives, entry validation in `initRefState` (matching `initState`) and the
+Day-1 `ExecutionMachine.Config` hooks in `Trusted/Correspondence/` (Section 2.2)
+are authored in the correspondence wrapper and human-audited alongside
 `vendor/lean-miri/` as part of the correspondence TCB (Section 1.3), while Miri
 natively enforces uninitialized reads and shallow validity via
 `ExecutionMachine.step` and `ValidityVisitor.validatePlace`.
@@ -293,10 +293,10 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      their pinned `patched_sha256` digests in `UPSTREAM_PIN.json`. Any future
      upstream pin update must expose and receive human semantic review of the
      resolved old-to-new reference-model diff (in addition to compile-time
-     metaprograms and local patches), per [`docs/trust-model.md`](trust-model.md).
-     Before any vendor module is compiled or replayed, `anneal-audit` also
-     authenticates the pinned Lean toolchain's `Init`/`Std`/`Lean`
-     `.olean`/`.ir` companions against
+     metaprograms and local patches), per
+     [`docs/trust-model.md`](../trust-model.md). Before any vendor module is
+     compiled or replayed, `anneal-audit` also authenticates the pinned Lean
+     toolchain's `Init`/`Std`/`Lean` `.olean`/`.ir` companions against
      `LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`.
    - **160-module `ExecutionMachine` slice build, `.olean` cache, and
      standalone vendor kernel replay:** Every closure source file is staged and
@@ -312,14 +312,14 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `prepare_nosymlink_cache_path` / `write_cache_file`), and rejects any
      cache directory located inside (or resolving via symlinks inside) the
      repository checkout. In CI, the cache is the `miri-v1` slot in
-     repository-root [`ci/checks.toml`](../../ci/checks.toml), keyed on the
+     repository-root [`ci/checks.toml`](../../../ci/checks.toml), keyed on the
      `anneal-tc` image manifest digest, `flake.nix`, `flake.lock`,
      `trusted/lean/lean-toolchain`, `trusted/lean/foundation-lock.json`, and
      `vendor/lean-miri/UPSTREAM_PIN.json`
      (so any pin or toolchain change misses and compiles cold); only
      checkout-free `merge_group` and `main`-branch `push` `publish` runs write
      and keyless-sign entries. Per
-     [`docs/trust-model.md`](trust-model.md), cold compilation and any
+     [`docs/trust-model.md`](../trust-model.md), cold compilation and any
      metaprogram-executing Pass 2 step over unmerged candidate
      `vendor/lean-miri/` code must be confined to an OS-level isolated sandbox
      without credentials or writable access to the worktree, home directory, or
@@ -420,7 +420,7 @@ Placing `Trusted.Correspondence*`, `Anneal.MirCorrespondence.*`, and
      `Anneal.MirCorrespondence.*`, and `Anneal.MirCorrespondenceProof`)
      directly onto that replayed vendor kernel environment, matching the
      end-to-end Pass 1 + Pass 2 isolated staging and kernel-replay architecture
-     in [`docs/architecture.md`](architecture.md). Finally,
+     in [`docs/architecture.md`](../architecture.md). Finally,
      `verifyCorrConesAndClaims` restores the Pass 2 search path and traverses
      the constant-level dependency graph (`declarationEdges`) across both the
      36-root `Miri.Interpreter.ExecutionMachine` cone and the full
@@ -487,10 +487,10 @@ Landing the new Pass 2 Lean directories (`trusted/correspondence/`,
 `vendor/lean-miri/`, and `correspondence/`)—and later treating Pass 2
 correspondence certification as a substitute for human semantic audit of
 `initState` and `evalStep` inside `trusted/lean/`—also requires lockstep
-updates to [`AGENTS.md`](../AGENTS.md),
-[`.gemini/styleguide.md`](../.gemini/styleguide.md),
-[`docs/trust-model.md`](trust-model.md), and
-[`skills/trust-review/SKILL.md`](../skills/trust-review/SKILL.md) so the
+updates to [`AGENTS.md`](../../AGENTS.md),
+[`.gemini/styleguide.md`](../../.gemini/styleguide.md),
+[`docs/trust-model.md`](../trust-model.md), and
+[`skills/trust-review/SKILL.md`](../../skills/trust-review/SKILL.md) so the
 repository code-review rules, trust model, and human review checklist cover
 Pass 2's directory roles, `UPSTREAM_PIN.json` and sysroot manifest pinning,
 `trusted/correspondence/` TCB admission, and the exact boundary between
@@ -506,7 +506,7 @@ allowlists:
   carries `-- anneal-trust-tier: candidate:mir_ast`; `Trusted/MirSemantics.lean`
   and `Trusted/Correspondence.lean` carry `-- anneal-trust-tier:
   candidate:mir_semantics`; and `Trusted.lean` carries `-- anneal-trust-tier:
-  vetted`. Per [`AGENTS.md`](../AGENTS.md), `vetted` modules—including the
+  vetted`. Per [`AGENTS.md`](../../AGENTS.md), `vetted` modules—including the
   `Trusted.lean` umbrella—must never import or reference `candidate:*` modules
   or constants: `theory/` and downstream `candidate:*` modules import
   `candidate:*` submodules (`Trusted.MirAst`, `Trusted.MirSemantics`) directly,
@@ -919,7 +919,7 @@ place so that any subsequent read before reinitialization is Undefined Behavior
 is therefore a deliberate conservative choice—stricter than current Miri,
 codegen, and MiniRust, and permitted by `rustc`'s MIR contract. Rather than
 deferring reads of moved places via a gated `.unsupported`/`.blocked` pair
-under [`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md)
+under [`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md)
 Section 4.1, Anneal enables the matching rule in $M_{\text{ref}}$ via
 `deinitMovedPlace = true` so both models classify moved-place reads identically
 as `.undefined` / `.ub`, which is why canaries `D6`, `D7b`, and `D7c` record
@@ -1251,7 +1251,7 @@ and `identity`, unchanged.
 
 Once implemented, `anneal-rustc-capture` records the target layout,
 compiler/MIR profile, and capture scope in the `CaptureManifest`
-([`docs/architecture.md`](architecture.md)). `Program` and `RefProg`
+([`docs/architecture.md`](../architecture.md)). `Program` and `RefProg`
 deliberately omit Lean field defaults for `pointerWidthBits`,
 `mirProfileVersion`, and `scope` so that any capture serializer omitting these
 fields fails at Lean elaboration/compile time rather than silently defaulting
@@ -1583,7 +1583,7 @@ State` (rather than `∀ n, ∃ s, ReachesN p n s₀ s`) ensures that even when
 allocator address choices), an infinitely branching tree of finite-only paths is
 not misclassified as divergent. Termination versus divergence is observable
 behavior under
-[`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md), and
+[`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md), and
 Section 5.2 relates `Diverges` to its reference counterpart in both
 directions. `SatisfiesPost` is a partial-correctness contract: it constrains
 every terminal behavior but does not by itself require termination, so a
@@ -1823,8 +1823,8 @@ These definitions pin five properties directly in the trusted theorem surface:
    - For `.unit` captures (`UnitTheorem`), out-of-scope crate items are omitted
      from `c.program.bodies` by design and MUST be surfaced in the TCB audit
      log so a proof-unit result can never be mistaken for whole-crate
-     verification (see [THREAT_MODEL.md](../THREAT_MODEL.md) and
-     [architecture.md](./architecture.md)).
+     verification (see [THREAT_MODEL.md](../../THREAT_MODEL.md) and
+     [architecture.md](../architecture.md)).
    - For both scopes, `Body.isUnsafe` and `Body.identity` must be captured
      faithfully, and generated `specs.safety` maps must return `True` for any
      identity without a stated safety precondition (so an unannotated `unsafe`
@@ -2213,10 +2213,10 @@ divergence predicates, or existential fault sets across unrelated branches—or
 gating forward totality on `WellFormed p q`—would allow one machine to permute
 outcomes across $c_1$ and $c_2$ or collapse a mixed-faulting input into
 all-faulting branches while leaving a gated claim vacuous. Consistent with
-[`docs/mir-correspondence-strategy.md`](mir-correspondence-strategy.md) Section
-4.6, unconditionally across every `(p, q)` (without gating on `WellFormed p q`),
-the combined locked contract requires a faithful choice-coupled execution
-relation with (a) unconditional forward totality
+[`docs/mir-correspondence-strategy.md`](../mir-correspondence-strategy.md)
+Section 4.6, unconditionally across every `(p, q)` (without gating on
+`WellFormed p q`), the combined locked contract requires a faithful
+choice-coupled execution relation with (a) unconditional forward totality
 ($M_{\text{ref}} \to M_{\text{anneal}}$) across **all** valid executions
 (faulting and non-faulting), (b) unconditional reverse totality on faulting
 executions ($M_{\text{anneal}} \to M_{\text{ref}}$), and (c) optional reverse
@@ -2724,8 +2724,8 @@ check (`verifyCorrespondenceClaims`) nor its evaluator-independence check
 CI-replayed research/regression evidence rather than universally certified
 correspondence, and per-crate Profile v2 verification receipts still mark
 `correspondence_provenance` inapplicable (consistent with
-[`docs/architecture.md`](architecture.md) and
-[`docs/trust-model.md`](trust-model.md)):
+[`docs/architecture.md`](../architecture.md) and
+[`docs/trust-model.md`](../trust-model.md)):
 
 - **`ProfileV2RefMachine`:** Instantiates
   `Miri.Interpreter.ExecutionMachine.step` for Profile v2 (importing only

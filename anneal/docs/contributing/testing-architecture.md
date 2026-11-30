@@ -766,10 +766,10 @@ semantic seams:
    - **Paranoid 4-Kernel Quorum (`--paranoid-quorum`):** Adds `con-leche` and
      `lean4lean --import` over `proof_full.ndjson` inside `ExecSeal` (`< 3.0 s`
      total on `scalar`).
-   - **Refinement of `auditing-and-comparator.md` (`lake comparator` Exclusion &
-     `leanchecker --from-export` Quarantine):** Empirical Lean `v4.35.0`
-     verification refines the earlier paranoid-CI sketch in
-     [`auditing-and-comparator.md`][paranoid-ci] ("Optional paranoid
+   - **Refinement of `trust/auditing-and-comparator.md` (`lake comparator`
+     Exclusion & `leanchecker --from-export` Quarantine):** Empirical Lean
+     `v4.35.0` verification refines the earlier paranoid-CI sketch in
+     [`trust/auditing-and-comparator.md`][paranoid-ci] ("Optional paranoid
      multi-kernel CI mode") in three ways: (1) the `lake comparator` CLI wrapper
      is excluded from the authoritative verdict path because it hardcodes
      `"unpermitted_axiom_hard_error": false` when configuring `nanoda_bin`; (2)
@@ -1034,7 +1034,7 @@ are capped the same way. `ci-core` checks cannot read Git history, so
 `PR hygiene` check, which the `main` ruleset requires alongside
 `ci-core / gate`. Its findings can be waived only by a `Skip-pr-hygiene:`
 trailer on the PR's `HEAD` commit, as
-[`docs/scaffolding.md`](scaffolding.md) describes.
+[`docs/contributing/scaffolding.md`](scaffolding.md) describes.
 
 #### 6.2 Phased Rollout Roadmap (Landed Baseline vs. Remaining Stages)
 
@@ -1071,7 +1071,7 @@ dominance:
 | **Monolith Decomposition** | **A4. Split monoliths into `20–30` separate top-level `tests/*.rs` Cargo test targets.** | **Comparatively Dominated by Single-Binary Domain Submodules (`tests/suite/main.rs`) + `cargo-nextest`:** Cargo links a separate executable per top-level `tests/*.rs` file; linking `anneal-audit` and `rustc_private` drivers `25` times inflates compile/link latency and adds multi-GiB `target/` disk pressure on standard 14–32 GB CI runners. Submodules under `tests/suite/main.rs` achieve `<800`L file modularity with **one** link per crate, while `cargo-nextest` isolates every `#[test]` in its own OS process. |
 | **Hermetic Split-Store Testing** | **A5. Test split-output Nix `symlinkJoin` Lean trees (`0002-lean-joined -> 0001-lean-unwrapped`) and `0o555` stores directly in raw `/tmp` `TempDir`s.** | **Empirically Falsified (on Linux):** (1) `sandbox.rs:588-600` (`symlink_stays_within_dedicated_root`) rejects cross-package symlinks inside `lib/lean` unless both canonical paths start with `/nix/store`; (2) `identity.rs:381-387` rejects `PT_INTERP`/`DT_RUNPATH` dirs if `cwd` shares their ancestor root; (3) `TempDir::drop` fails with `EACCES` on `0o555` directories. `ReadOnlyTreeGuard` + sibling `store/`/`work/` + `bwrap --ro-bind <store> /nix/store` resolves all three deterministically without host Nix. |
 | **Declarative Directives** | **A6. Adopt `dtolnay/trybuild` whole-`.stderr` byte snapshots or expand `integration.rs`'s `1,388`L `/// anneal:*` Rust doc-comment synthesizer.** | **Comparatively Dominated:** `trybuild` `.stderr` snapshots break on harmless nightly `rustc` diagnostic formatting shifts and lack `Capture`/`Preflight`/`Proof`/`Audit` stage typing; conversely, growing a bespoke `1,388`L Rust parser inside `integration.rs` tests test-only code rather than Anneal's real specification/request pipeline. Stage-typed `//@ fail(<stage>)` directives over native requests + real specs preserve polarity-locked precision with zero shadow compiler. |
-| **Multi-Kernel Proof Replay** | **A7. Wrap `lake comparator --paranoid` or `leanchecker --from-export` as the Lean `v4.35.0+` verdict gate** (earlier target sketch in [auditing-and-comparator.md](auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode)). | **Empirically Falsified (on `leanprover/lean4` `v4.35.0`):** `Lean.Kernel.Environment.replay` (`src/lean/Lean/Replay.lean:77, 186`) iterates `NameSet` in `Name.quickCmp` hash order without recursing on implicit string-literal reduction constants (`String.ofList`), failing on every real Anneal `Captured.program` string literal; additionally, `lake comparator` hardcodes `"unpermitted_axiom_hard_error": false` in `nanoda_bin`. Running `nanoda_bin` (`"unpermitted_axiom_hard_error": true`), `con-ron --verified`, `con-leche`, and `lean4lean --import` directly under strict Rust config checks inside `ExecSeal` is faster (`<3.0 s`), stricter, and immune to `Replay.lean` ordering bugs while `leanchecker --from-export` remains deferred behind a non-gating probe. |
+| **Multi-Kernel Proof Replay** | **A7. Wrap `lake comparator --paranoid` or `leanchecker --from-export` as the Lean `v4.35.0+` verdict gate** (earlier target sketch in [auditing-and-comparator.md](../trust/auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode)). | **Empirically Falsified (on `leanprover/lean4` `v4.35.0`):** `Lean.Kernel.Environment.replay` (`src/lean/Lean/Replay.lean:77, 186`) iterates `NameSet` in `Name.quickCmp` hash order without recursing on implicit string-literal reduction constants (`String.ofList`), failing on every real Anneal `Captured.program` string literal; additionally, `lake comparator` hardcodes `"unpermitted_axiom_hard_error": false` in `nanoda_bin`. Running `nanoda_bin` (`"unpermitted_axiom_hard_error": true`), `con-ron --verified`, `con-leche`, and `lean4lean --import` directly under strict Rust config checks inside `ExecSeal` is faster (`<3.0 s`), stricter, and immune to `Replay.lean` ordering bugs while `leanchecker --from-export` remains deferred behind a non-gating probe. |
 
 ---
 
@@ -1367,4 +1367,4 @@ blast radii remain documented below for durable architectural rationale.
     restricts typed MIR residency verification to Linux
     (`identity.rs:1438-1443`).
 
-[paranoid-ci]: auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode
+[paranoid-ci]: ../trust/auditing-and-comparator.md#optional-paranoid-multi-kernel-ci-mode

@@ -11,17 +11,18 @@ those terms. -->
 This guide covers building the omnibus toolchain archive from a checkout,
 installing it into an isolated cache, running the workspace and installed smoke
 suites, selecting individual smoke cases, checking crate packaging, and
-reproducing retained failure evidence. See the [alpha guide](alpha.md) for
+reproducing retained failure evidence. See the [alpha guide](../alpha.md) for
 `cargo anneal verify` usage and proof development.
 
 The runtime workflow below runs in CI on `x86_64-linux` (`ubuntu-24.04` in
-[the current checks](../../ci/checks.toml), and
-`ubuntu-24.04` in [the release workflow](../../.github/workflows/release.yml)).
-[`flake.nix`](../flake.nix) declares package outputs for `x86_64-linux`,
+[the current checks](../../../ci/checks.toml), and
+`ubuntu-24.04` in [the release
+workflow](../../../.github/workflows/release.yml)).
+[`flake.nix`](../../flake.nix) declares package outputs for `x86_64-linux`,
 `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`, and
-`./ci/check_flake_eval.sh` instantiates all four. Flake evaluation and
-packaging metadata alone do not establish that the built tools install or pass
-tests on `aarch64-linux`, `x86_64-darwin`, or `aarch64-darwin`.
+`./ci/check_flake_eval.sh` instantiates all four. Flake evaluation and packaging
+metadata alone do not establish that the built tools install or pass tests on
+`aarch64-linux`, `x86_64-darwin`, or `aarch64-darwin`.
 
 ## Build and install the current archive
 
@@ -61,7 +62,7 @@ here. In CI, `cargo install --debug` also sets
 run at native speed.
 
 `--local-archive` is required when installing from a source checkout: on `main`,
-[`trusted/cargo-anneal/Cargo.toml`](../trusted/cargo-anneal/Cargo.toml) keeps
+[`trusted/cargo-anneal/Cargo.toml`](../../trusted/cargo-anneal/Cargo.toml) keeps
 version `0.0.0-dev` with an empty URL and an all-zero `sha256` in
 `[[package.metadata.exocrate]]`, so `setup` refuses remote downloads until a
 published `cargo-anneal` release stamps a pinned archive (`x86_64` Linux with
@@ -251,9 +252,9 @@ does not terminate grandchildren or bound arbitrary Rust helper code, so CI uses
 an outer deadline: `ci/run_anneal_check.sh` re-runs itself under `timeout`
 (90 minutes for `ws-test`, the mode that runs these tests). The
 `anneal-installed-smoke` check in
-[the current checks](../../ci/checks.toml) also checks `ci/probe_alpha.py` and
-`ci/verify_starnix_e2e.py` inside
-bubblewrap, and [the release workflow](../../.github/workflows/release.yml)
+[the current checks](../../../ci/checks.toml) also checks `ci/probe_alpha.py`
+and `ci/verify_starnix_e2e.py` inside
+bubblewrap, and [the release workflow](../../../.github/workflows/release.yml)
 runs `ci/probe_alpha.py` during release qualification.
 
 ## Inspect and replay a failure
@@ -329,7 +330,7 @@ otherwise report: commit-message layout and `Agent-authored-by:` trailers,
 license headers on new files, review-round IDs, unpinned upstream citations in
 `trusted/lean/` and `trusted/rustc-capture/`, the cumulative `AGENTS.md` byte
 budget, the `Code Review Rules` mirror, and malformed or `#PENDING`
-[`rustc` workaround anchors](rustc-workarounds.md#code-anchors). `ci-core`
+[`rustc` workaround anchors](../rustc-workarounds.md#code-anchors). `ci-core`
 checks cannot read Git history, so `.github/workflows/anneal-pr-hygiene.yml`
 runs it as the required `PR hygiene` check on every `opened`, `synchronize`,
 `reopened`, and `edited` pull-request event, against the PR's base and head and

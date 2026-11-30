@@ -39,9 +39,9 @@ for the same version key.
 
 The [MIR verifier alpha](alpha.md) includes an end-to-end scalar example.
 
-See the [scaffold build and testing guide](scaffolding.md) to run workspace
-tests with the pinned toolchain, execute or filter `installed_smoke` cases,
-check `cargo-anneal` packaging, and reproduce retained failure bundles.
+See the [scaffold build and testing guide](contributing/scaffolding.md) to run
+workspace tests with the pinned toolchain, execute or filter `installed_smoke`
+cases, check `cargo-anneal` packaging, and reproduce retained failure bundles.
 
 To audit the checkout, use the `lean/bin/lean` under the installation path
 printed by setup. The full MIR correspondence audit uses Linux bubblewrap
@@ -90,36 +90,15 @@ incrementally.
 | [Meta-principles](../META_PRINCIPLES.md) | Current (governing) | Invariant goals governing principles and threat model. |
 | [Agent instructions](../AGENTS.md) | Current | Contributor and AI-agent repository obligations. |
 
-### Current developer and architecture references
+### Audience directories
 
-| Document | Status | Scope |
+| Directory | Audience | Contents |
 | :--- | :--- | :--- |
-| [Design overview](design.md) | Target vision | High-level target verification workflow, library-centric model, specification modes, and incremental adoption. |
-| [Scaffolding and testing](scaffolding.md) | Current | Running workspace tests, `installed_smoke`, packaging checks, and failure bundles. |
-| [Multi-step MIR architecture](architecture.md) | Current + planned | Three-stage MIR pipeline, repository layout, and compiler integration. |
-| [Trust model and boundary enforcement](trust-model.md) | Current | The `trusted/` boundary, dependency pins, and repository CI audits. |
-| [Elaborator containment and Receipt v3](elaborator-containment-design.md) | Current | Linux `ExecSeal` sandboxing, specification preflight, target replay, and Receipt v3 taint law. |
-| [Performance tracking and dashboard](perf-tracking.md) | Current | Continuous benchmark collection, Tier A budgets, MAD regression checks, and the static `/bench/anneal/` dashboard pipeline. |
-| [MIR correspondence design](mir-correspondence-design.md) | Current | Pass 2 correspondence anchoring `Trusted.MirSemantics` against `vendor/lean-miri/`. |
-| [MIR correspondence strategy](mir-correspondence-strategy.md) | Current | Proof strategy and simulation obligations for MIR correspondence. |
-| [Lean-Miri provenance](lean-miri-provenance.md) | Current | Provenance and patching policy for `vendor/lean-miri/`. |
-| [Review policy design](review-policy-design.md) | Current | Contributor review rules and policy-placement structure. |
-| [Upstream `rustc` workarounds](rustc-workarounds.md) | Current | Tracking, upstream evaluation, and compiler-bump retirement of workarounds for upstream Rust toolchain (`rustc`, `rustdoc`, `cargo`, and standard-library) limitations. |
-| [Two-phase soundness bug management](two-phase-bug-management.md) | Current | Fail-closed Phase-0 `PHASE0_TRIPWIRE!` capture containment, issue lifecycle, and `Trusted.MirSemantics` fallback runbooks. |
-| [Gate 2 review guide](codex-review.md) | Current | Automated review gates and standalone diagnostic evaluator. |
-| [Linear arithmetic certifier](farkas-cert-gen.md) | Current | Synthesizes `Anneal.LinearArith` Farkas and Chvatal-Gomory certificates. |
-| [Anneal Lean 4 LSP helper](anneal-lsp.md) | Current | Warm Lean 4 LSP CLI and stdio MCP server with zero-`.lake` unit discovery. |
-| [Out-of-tree modules and `ExtGateKit`](extensibility-quickstart.md) | Current | Out-of-tree `--spec-file` / `--proof-file` module mappings (`verify rustc` and `--request`) and Pass-1 `Anneal.Hybrid.ExtGateKit` builders. |
-
-### Target architecture and interop docs
-
-| Document | Status | Scope |
-| :--- | :--- | :--- |
-| [Build systems and orthogonal Receipt v3](build-systems-and-receipts.md) | Target Architecture | Five-phase split-action contract (Cargo, Bazel, Soong, GN, Buck2), orthogonal Receipt v3, Tier 1/2 cross-crate MIR, `nominal`/`fixed-buckets=K` sharding, and Lean `module` / `v4.35.0`. |
-| [Auditing and Universal NDJSON Comparator](auditing-and-comparator.md) | Target Architecture | Universal NDJSON Comparator (`5a`/`5b`/`5c`, `nanoda_bin` + `con-ron`), `check_guard_mutation.py` CI, and honest non-adversarial `audit-spec` sanity checks. |
-| [Specification Core v2 and golden spec closure](spec-core-and-golden-closure.md) | Current + Target Architecture | Shipped `Trusted.MirSemantics.Contract` core (`EffectMask`, `FnContract`, `ContractSignature`, `ContractSpecs`); target realizability, mutual-recursion stratification, and golden spec closures under `CODEOWNERS`/`OWNERS`. |
-| [Testing and verification architecture](testing-architecture.md) | Target Architecture | Two-zone `trusted/` vs. `tests/` isolation, `anneal-testkit` scaffolding, declarative `adversarial`/`differential`/`real_crates` corpora, performance and axiom gates, and `D1-A`–`D4-A` policy decisions. |
-| [Anneal–Aeneas interop bridge](aeneas-interop-bridge.md) | Planned Interop | Opt-in zero-TCB `anneal/interop/aeneas-bridge/` architecture, strict vs. liberal `.fail` refinement, MIR prerequisites, and `read_u64` / `write_uint` / `split_at_mut` canaries. |
+| [`guide/`](guide/README.md) | Rust engineers adopting Anneal | Alpha usage ([`alpha.md`](alpha.md)), trust overview, and CLI skill workflows. |
+| [`trust/`](trust/README.md) | Security architects & TCB auditors | [`trust-model.md`](trust-model.md), [elaborator containment](trust/elaborator-containment-design.md), [MIR correspondence](trust/mir-correspondence-design.md), [strategy](mir-correspondence-strategy.md), [`lean-miri` provenance](trust/lean-miri-provenance.md), and [NDJSON comparator](trust/auditing-and-comparator.md) (Target Architecture). |
+| [`extending/`](extending/README.md) | Out-of-tree spec & build integrators | [`extensibility-quickstart.md`](extensibility-quickstart.md), [build systems & Receipt v3](extending/build-systems-and-receipts.md) (Target Architecture), and [Anneal–Aeneas bridge](extending/aeneas-interop-bridge.md) (Planned Interop). |
+| [`architecture/`](architecture/README.md) | Core verifier & semantics designers | [`design.md`](design.md) (Target vision), [`architecture.md`](architecture.md) (Current + planned), and [Specification Core v2](architecture/spec-core-and-golden-closure.md) (Current + Target Architecture). |
+| [`contributing/`](contributing/README.md) | In-tree contributors & review agents | [Scaffolding](contributing/scaffolding.md), [`codex-review.md`](codex-review.md), [`review-policy-design.md`](review-policy-design.md), [`rustc-workarounds.md`](rustc-workarounds.md), [two-phase bug management](two-phase-bug-management.md), [performance tracking](contributing/perf-tracking.md), [`anneal-lsp`](contributing/anneal-lsp.md), [`farkas-cert-gen`](contributing/farkas-cert-gen.md), and [testing architecture](contributing/testing-architecture.md) (Target Architecture). |
 
 ## Historical workspaces
 

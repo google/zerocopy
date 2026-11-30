@@ -38,11 +38,11 @@ except the per-workflow `permissions:` scopes listed under
   change as grounds to drop or weaken a base CI gate.
 - `PR hygiene` is soft-blocking: a `Skip-pr-hygiene:` trailer on the PR's
   `HEAD` commit may waive named checks, as
-  [`docs/scaffolding.md`](../../../docs/scaffolding.md) describes. Report
-  each waiver so the Gate 5 approver can accept it, and reject one that hides
-  a trust or soundness defect. The tree invariants `agents-budget` and
-  `code-review-rules-parity` run in `ci-core`'s `skills-check` and are never
-  waivable.
+  [`docs/contributing/scaffolding.md`](../../../docs/contributing/scaffolding.md)
+  describes. Report each waiver so the Gate 5 approver can accept it, and reject
+  one that hides a trust or soundness defect. The tree invariants
+  `agents-budget` and `code-review-rules-parity` run in `ci-core`'s
+  `skills-check` and are never waivable.
 - `anneal-pr-hygiene.yml` holds only `contents: read` and runs
   `check_pr_hygiene.py` on every `opened`, `synchronize`, `reopened`, and
   `edited` pull-request event; only `merge_group` runs skip checkout and exit

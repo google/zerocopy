@@ -24,8 +24,8 @@ Before decomposing a proof, verify the toolchain actually captures the target:
    unsupported Rust construct rather than refactoring blindly.
 2. Respect host memory budgets: prefer interactive Lean 4 LSP queries (your
    editor, host `lake serve`, or, in a `google/zerocopy` checkout,
-   `anneal/ci/anneal-lsp` described in `anneal/docs/anneal-lsp.md` for
-   zero-`lakefile` `request.json` units and in-memory `try` tactic checks
+   `anneal/ci/anneal-lsp` described in `anneal/docs/contributing/anneal-lsp.md`
+   for zero-`lakefile` `request.json` units and in-memory `try` tactic checks
    with no `.lean` edits; once clean, verify the final receipt with
    `cargo anneal verify`) over repeated cold `lake env lean` runs, and do not
    launch parallel unbounded `lean` builds. In a `google/zerocopy` checkout,
@@ -118,10 +118,10 @@ closed constants). Directly write a `NatCutGoal`/`IntCutGoal` + `List CutStep`
 proof checked by `checkNatCutGoal_sound`/`checkIntCutGoal_sound` with `rfl`.
 In a `google/zerocopy` checkout (not installed with standalone `cargo-anneal`),
 run `python3 anneal/ci/farkas_cert_gen.py` with `--domain <nat|int>`,
-`--hyp "..."`, and `--goal "..."` (see `anneal/docs/farkas-cert-gen.md`, or
-fetch the script from `https://github.com/google/zerocopy`) to emit a
-balanced certificate bounded within Lean's default `maxRecDepth=512` and
-`--max-nodes` search budget.
+`--hyp "..."`, and `--goal "..."` (see
+`anneal/docs/contributing/farkas-cert-gen.md`, or fetch the script from
+`https://github.com/google/zerocopy`) to emit a balanced certificate bounded
+within Lean's default `maxRecDepth=512` and `--max-nodes` search budget.
 
 **Kernel-recursion & `whnf` guardrails (avoid `#4292` / `#4295` traps):**
 - **Use `Anneal.AiPcc.MirPcc` (`AutoProve`) first for acyclic scalar/signed
