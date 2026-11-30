@@ -95,3 +95,100 @@ fn verifies_source_lock_schema_and_rejects_malformed_records() {
     unknown_fields_and_records::check_unknown_fields_and_records(&source_lock_bytes);
     predicate_cases::check_single_predicate_mutations(&source_lock_bytes);
 }
+
+// Verifies malformed JSON rejection, optional-field admission, and remaining
+// single-predicate invariants on `acquisition`, resolution files, package
+// records, and component pins in `verify_source_lock_bytes`.
+#[test]
+fn rejects_malformed_json_and_unprobed_source_lock_invariants() {
+    let checkout = repo_root();
+    let source_lock_bytes =
+        fs::read(checkout.join("vendor/lean-miri/upstream/source-lock.json")).unwrap();
+
+    let err_json = anneal_audit::verify_source_lock_bytes(b"{").unwrap_err();
+    assert_eq!(err_json.code, 1);
+    assert!(
+        err_json.message.contains("malformed upstream/source-lock.json"),
+        "unexpected error: {err_json}"
+    );
+
+    let mut null_pkg_ver: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
+    null_pkg_ver["external_dependencies"]["cargo_packages"][0]["version"] = serde_json::Value::Null;
+    anneal_audit::verify_source_lock_bytes(&serde_json::to_vec(&null_pkg_ver).unwrap()).unwrap();
+
+    const ACQ: &str = "invalid `acquisition` metadata";
+    const EXT: &str = "invalid `external_dependencies` metadata";
+    const RES: &str = "invalid `resolution_file` record";
+    const UP_RES: &str = "invalid `rustc_upstream_resolution_file` record";
+    type Mutation = fn(&mut serde_json::Value);
+    let cases: &[(&str, Mutation)] = &[
+        ("unsupported upstream/source-lock.json schema_version: 0", |v| {
+            v["schema_version"] = serde_json::json!(0);
+        }),
+        (ACQ, |v| {
+            v["acquisition"]["pin_markers"].as_object_mut().unwrap().remove("miri");
+        }),
+        (ACQ, |v| v["acquisition"]["procedure"] = serde_json::json!("../proc.md")),
+        (ACQ, |v| v["acquisition"]["procedure_sha256"] = serde_json::json!("bad")),
+        (ACQ, |v| {
+            v["acquisition"]["rustc_selected_archive_paths"]["path"] =
+                serde_json::json!("../sel.txt");
+        }),
+        (ACQ, |v| {
+            v["acquisition"]["rustc_selected_archive_paths"]["sha256"] = serde_json::json!("bad");
+        }),
+        (RES, |v| {
+            v["external_dependencies"]["resolution_file"]["path"] = serde_json::json!("../res")
+        }),
+        (UP_RES, |v| {
+            v["external_dependencies"]["rustc_upstream_resolution_file"]["path"] =
+                serde_json::json!("../up");
+        }),
+        (UP_RES, |v| {
+            v["external_dependencies"]["rustc_upstream_resolution_file"]["sha256"] =
+                serde_json::json!("bad");
+        }),
+        (EXT, |v| {
+            v["external_dependencies"]["cargo_packages"][0]["version"] = serde_json::json!("")
+        }),
+        (EXT, |v| {
+            v["external_dependencies"]["cargo_packages"][0]["requirement"] = serde_json::json!(" ");
+        }),
+        (EXT, |v| v["external_dependencies"]["cargo_packages"][0]["path"] = serde_json::json!("")),
+        (EXT, |v| {
+            v["external_dependencies"]["rustc_private_crates"][0]["version"] =
+                serde_json::json!("");
+        }),
+        (EXT, |v| {
+            v["external_dependencies"]["rustc_private_crates"][0]["checksum"] =
+                serde_json::json!("bad");
+        }),
+        (EXT, |v| {
+            v["external_dependencies"]["rustc_private_crates"][0]["git_commit"] =
+                serde_json::json!("bad");
+        }),
+        ("invalid `aes` pin record", |v| v["pins"]["aes"]["commit"] = serde_json::json!("short")),
+        ("invalid `miri` pin record", |v| v["pins"]["miri"]["commit"] = serde_json::json!("short")),
+        ("invalid `rustc_apfloat` pin record", |v| {
+            v["pins"]["rustc_apfloat"]["commit"] = serde_json::json!("short");
+        }),
+        ("invalid `rustc` pin record", |v| {
+            v["pins"]["rustc"]["archive_path"] = serde_json::json!("../arch.tar.gz");
+        }),
+        ("invalid `rustc` pin record", |v| {
+            v["pins"]["rustc"]["archive_sha256"] = serde_json::json!("bad");
+        }),
+        ("invalid `rustc` pin record", |v| v["pins"]["rustc"]["tree"] = serde_json::json!("bad")),
+        ("invalid `rustc` pin record", |v| {
+            v["pins"]["rustc"].as_object_mut().unwrap().remove("extracted_paths_manifest");
+        }),
+        ("invalid `rustc` pin record", |v| {
+            v["pins"]["rustc"]["extracted_paths_manifest_sha256"] = serde_json::json!("bad");
+        }),
+    ];
+    for (needle, mutate) in cases {
+        let mut lock: serde_json::Value = serde_json::from_slice(&source_lock_bytes).unwrap();
+        mutate(&mut lock);
+        expect_policy(&lock, needle);
+    }
+}
