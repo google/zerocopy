@@ -120,3 +120,102 @@ pub(super) fn differential_report_has_no_duplicate_kind_keys_and_round_trips() {
         serde_json::from_str(&serialized).expect("round-trip DifferentialReport JSON");
     assert_eq!(round_trip, report);
 }
+
+#[test]
+fn differential_report_is_passing_enforces_all_gates_and_mutant_json() {
+    let val = MirValue::Int { int_kind: IntKind::U32, bits: 4 };
+    let mut base = DifferentialReport {
+        schema: "anneal-differential-run/v1".into(),
+        alpha_notice: ALPHA_NOTICE.into(),
+        mir_dialect: "profile_v1".into(),
+        manifest_path: DEFAULT_CORPUS_MANIFEST_REL.into(),
+        capture_bin_source: "explicit".into(),
+        capture_bin_sha256: "b".repeat(64),
+        prebuilt_overlay: "none".into(),
+        legs: vec!["miri".into(), "lean_step_core_captured".into()],
+        metrics: SuiteMetrics::from_outcomes([]),
+        red_flags_passed: 1,
+        red_flag_error: None,
+        cases: vec![CaseReport {
+            id: "c1".into(),
+            source: "src/a.rs".into(),
+            function: "f".into(),
+            category: "arith".into(),
+            expected: Expectation::Pass,
+            allow_conservative_unsupported: false,
+            kernel_checked: true,
+            miri: ObservedOutcome::Returned { value: val.clone() },
+            lean: ObservedOutcome::Returned { value: val.clone() },
+            mir_eval: None,
+            verdict: Verdict::AgreeValue { value: val },
+        }],
+        mutant_check: None,
+    };
+    assert!(base.is_passing());
+    let no_mut_json = serde_json::to_string(&base).unwrap();
+    assert!(!no_mut_json.contains("mutant_check"));
+
+    let mut bad_rf = base.clone();
+    bad_rf.red_flag_error = Some("failed red flag".into());
+    assert!(!bad_rf.is_passing());
+
+    let mut bad_case = base.clone();
+    bad_case.cases[0].verdict = Verdict::ConservativeRejection { detail: "reject".into() };
+    assert!(!bad_case.is_passing());
+
+    let probe = crate::mutants::SyntheticProbeResult {
+        probe_id: "p1".into(),
+        description: "desc".into(),
+        passed: true,
+        expected_kill_verdict: "ok".into(),
+        actual_verdict: "ok".into(),
+    };
+    base.mutant_check = Some(MutantSuiteReport {
+        total_mutants: 2,
+        killed_mutants: 2,
+        killed_pct: 100.0,
+        results: vec![],
+        synthetic_lean_probes: vec![probe],
+    });
+    assert!(base.is_passing());
+    let with_mut_json = serde_json::to_string(&base).unwrap();
+    assert!(with_mut_json.contains("\"mutant_check\""));
+    let decoded: DifferentialReport = serde_json::from_str(&with_mut_json).unwrap();
+    assert_eq!(decoded, base);
+
+    let mut zero_tot = base.clone();
+    zero_tot.mutant_check.as_mut().unwrap().total_mutants = 0;
+    zero_tot.mutant_check.as_mut().unwrap().killed_mutants = 0;
+    assert!(!zero_tot.is_passing());
+
+    let mut partial_kill = base.clone();
+    partial_kill.mutant_check.as_mut().unwrap().killed_mutants = 1;
+    assert!(!partial_kill.is_passing());
+
+    let mut no_probes = base.clone();
+    no_probes.mutant_check.as_mut().unwrap().synthetic_lean_probes.clear();
+    assert!(!no_probes.is_passing());
+
+    let mut failed_probe = base;
+    failed_probe.mutant_check.as_mut().unwrap().synthetic_lean_probes[0].passed = false;
+    assert!(!failed_probe.is_passing());
+}
+
+#[test]
+fn sha256_file_hex_hashes_empty_payload_and_rejects_missing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty = tmp.path().join("empty.bin");
+    fs::write(&empty, b"").unwrap();
+    assert_eq!(
+        sha256_file_hex(&empty).unwrap(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    let abc = tmp.path().join("abc.bin");
+    fs::write(&abc, b"abc").unwrap();
+    assert_eq!(
+        sha256_file_hex(&abc).unwrap(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let err = sha256_file_hex(&tmp.path().join("missing.bin")).unwrap_err();
+    assert!(err.contains("open "), "{err}");
+}
