@@ -44,7 +44,6 @@ pub(super) fn anti_bypass_gate_never_promotes_model_only_or_unclassified_witness
         UbClass::ZeroOffsetDeadOrOobPtr,
         UbClass::ZstNullRawPtrDeref,
         UbClass::ZstProvenanceDeadOrOob,
-        UbClass::ZstMutRefImmutableAlloc,
         UbClass::RefPointeeUninitOrInvalid,
         UbClass::MoveDeinitLocalRead,
         UbClass::CheckPtrAssertOnly,

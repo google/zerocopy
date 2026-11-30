@@ -613,7 +613,8 @@ theorem sliceRefRawCheck_shared_of_mut {m : MemoryState}
       have ⟨_, h4⟩ := ite_err_eq_ok h3
       rw [ite_bool_false hG1,
         ite_bool_false
-          (rfl : (false && !Mutability.beq a.mutability .mut) = false)]
+          (rfl : (false && Nat.blt 0 (len.toNat * elemSize) &&
+            !Mutability.beq a.mutability .mut) = false)]
       exact h4
 
 /-- Weaken mutable `sliceFromRawPartsCheck` to shared mode. -/
@@ -641,7 +642,7 @@ theorem sliceFromRawPartsCheck_u8_inv {m : MemoryState} {isMut : Bool}
       ∃ a, findAllocation aid m.allocations = some a ∧
         a.live = true ∧
         ptr.offsetBytes.toNat + len.toNat ≤ a.bytes.length ∧
-        (isMut = true → a.mutability = .mut) ∧
+        (isMut = true → 0 < len.toNat → a.mutability = .mut) ∧
         isSliceAllInit
           ((a.bytes.drop ptr.offsetBytes.toNat).take len.toNat) = true) := by
   have hVal := sliceFromRawPartsCheck_ok_val h
@@ -699,9 +700,13 @@ theorem sliceFromRawPartsCheck_u8_inv {m : MemoryState} {isMut : Bool}
           | true => rfl
           | false => rw [hLive, hB] at hG1; cases hG1
         rw [Nat.mul_one] at hBnd
-        have hMut' : isMut = true → a.mutability = .mut := by
-          intro hm
+        have hMut' : isMut = true → 0 < len.toNat → a.mutability = .mut := by
+          intro hm hPos
           subst hm
+          have hPosBlt : Nat.blt 0 (len.toNat * 1) = true := by
+            rw [Nat.mul_one]
+            exact blt_true_of_lt hPos
+          rw [hPosBlt] at hG2
           cases hM : Mutability.beq a.mutability .mut with
           | true => exact Mutability.beq_iff.mp hM
           | false => rw [hM] at hG2; cases hG2
@@ -815,12 +820,21 @@ theorem sliceFromRawPartsCheck_u8_to_subslice {m : MemoryState}
           false := by
       rw [hNotLive, hInBnd, hAligned0]
       rfl
-    have hGuard2 : (outMut && !Mutability.beq a.mutability .mut) = false := by
+    have hGuard2 :
+        (outMut && Nat.blt 0 ((UInt64.ofNat subLen).toNat * 1) &&
+          !Mutability.beq a.mutability .mut) = false := by
       cases outMut with
       | false => rfl
       | true =>
-        rw [Mutability.beq_iff.mpr (hMutIn (hMut rfl))]
-        rfl
+        cases hSubZ : subLen with
+        | zero => rfl
+        | succ k =>
+          have hSubLe : k + 1 ≤ len.toNat := by
+            rw [← hSubZ]; exact hSubLeLen
+          have hLenPos : 0 < len.toNat :=
+            Nat.lt_of_lt_of_le (Nat.zero_lt_succ k) hSubLe
+          rw [Mutability.beq_iff.mpr (hMutIn (hMut rfl) hLenPos)]
+          cases Nat.blt 0 ((UInt64.ofNat (k + 1)).toNat * 1) <;> rfl
     have hInitSub : isSliceAllInit
         ((a.bytes.drop (UInt64.ofNat (ptr.offsetBytes.toNat + off)).toNat).take
           ((UInt64.ofNat subLen).toNat * 1)) = true := by
@@ -919,29 +933,6 @@ theorem sliceCheck_of_refValidInMem {m : MemoryState} {reqMut : Mutability}
   | ok v =>
     rw [sliceFromRawPartsCheck_ok_val hS]
 
-/-- Weaken mutable `zeroCapPtrValidInMem` to shared mode. -/
-theorem zeroCapPtrValidInMem_shared_of_mut {m : MemoryState} {alignLog2 : Nat}
-    {p : PtrVal} (h : zeroCapPtrValidInMem m true alignLog2 p = .ok ()) :
-    zeroCapPtrValidInMem m false alignLog2 p = .ok () := by
-  unfold zeroCapPtrValidInMem at h
-  unfold zeroCapPtrValidInMem
-  cases hAid : p.allocId with
-  | none => rw [hAid] at h; exact h
-  | some aid =>
-    rw [hAid] at h
-    dsimp only at h
-    dsimp only
-    cases hFind : findAllocation aid m.allocations with
-    | none => rw [hFind] at h; dsimp only at h; cases h
-    | some a =>
-      rw [hFind] at h
-      dsimp only at h
-      dsimp only
-      have ⟨hG, _⟩ := ite_err_eq_ok h
-      rw [ite_bool_false hG,
-        ite_bool_false
-          (rfl : (false && !Mutability.beq a.mutability .mut) = false)]
-
 /-- Weaken mutable `heapBufValidInMem` to shared mode. -/
 theorem heapBufValidInMem_shared_of_mut {m : MemoryState} {elem : MirTy}
     {p : PtrVal} {cap len : UInt64}
@@ -964,12 +955,7 @@ theorem heapBufValidInMem_shared_of_mut {m : MemoryState} {elem : MirTy}
     | true =>
       rw [hZ, ite_bool_true rfl] at h3
       rw [ite_bool_true rfl]
-      cases hZc : zeroCapPtrValidInMem m true lay.alignLog2 p with
-      | error k => rw [hZc] at h3; cases h3
-      | ok u =>
-        rw [hZc] at h3
-        rw [zeroCapPtrValidInMem_shared_of_mut hZc]
-        exact h3
+      exact h3
     | false =>
       rw [hZ, ite_bool_false rfl] at h3
       rw [ite_bool_false rfl]
@@ -977,7 +963,7 @@ theorem heapBufValidInMem_shared_of_mut {m : MemoryState} {elem : MirTy}
       | true =>
         rw [hC, ite_bool_true rfl] at h3
         rw [ite_bool_true rfl]
-        exact zeroCapPtrValidInMem_shared_of_mut h3
+        exact h3
       | false =>
         rw [hC, ite_bool_false rfl] at h3
         rw [ite_bool_false rfl]
@@ -1492,7 +1478,7 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
               let ⟨_, h4⟩ := ite_err_eq_ok h3
               rw [ite_bool_false hG,
                 ite_bool_false
-                  (rfl : (Mutability.beq .shared .mut &&
+                  (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
                     !Mutability.beq a.mutability .mut) = false)]
               cases hD : decodeValV2 profileV2TargetEndian _ _ with
               | error k => rw [hD] at h4; cases h4
@@ -1556,7 +1542,7 @@ private theorem refValid_shared_of_mut_ref {m : MemoryState}
               let ⟨_, h4⟩ := ite_err_eq_ok h3
               rw [ite_bool_false hG,
                 ite_bool_false
-                  (rfl : (Mutability.beq .shared .mut &&
+                  (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
                     !Mutability.beq a.mutability .mut) = false)]
               cases hD : decodeValV2 profileV2TargetEndian _ _ with
               | error k => rw [hD] at h4; cases h4
@@ -1714,7 +1700,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
                 let ⟨_, h4⟩ := ite_err_eq_ok h3
                 rw [ite_bool_false hG,
                   ite_bool_false
-                    (rfl : (Mutability.beq .shared .mut &&
+                    (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
                       !Mutability.beq a.mutability .mut) = false)]
                 cases hD : decodeValV2 profileV2TargetEndian _ _ with
                 | error k => rw [hD] at h4; cases h4
@@ -1778,7 +1764,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
                 let ⟨_, h4⟩ := ite_err_eq_ok h3
                 rw [ite_bool_false hG,
                   ite_bool_false
-                    (rfl : (Mutability.beq .shared .mut &&
+                    (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
                       !Mutability.beq a.mutability .mut) = false)]
                 cases hD : decodeValV2 profileV2TargetEndian _ _ with
                 | error k => rw [hD] at h4; cases h4
@@ -1836,7 +1822,7 @@ theorem refValid_shared_of_mut {m : MemoryState} {pointee : MirTy} {v : Val}
             let ⟨_, h4⟩ := ite_err_eq_ok h3
             rw [ite_bool_false hG,
               ite_bool_false
-                (rfl : (Mutability.beq .shared .mut &&
+                (rfl : (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
                   !Mutability.beq a.mutability .mut) = false)]
             cases hD : decodeValV2 profileV2TargetEndian _ _ with
             | error k => rw [hD] at h4; cases h4

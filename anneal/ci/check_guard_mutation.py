@@ -3282,7 +3282,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     # ------------------------------------------------------------------
-    # Profile v2 memory, step, type-admission, and boundary guards (130 guards)
+    # Profile v2 memory, step, type-admission, and boundary guards (131 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="mem_v2_ptr_add_null_nonzero",
@@ -3356,11 +3356,12 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_file="trusted/lean/Trusted/MirSemantics/Memory.lean",
         target_module="Trusted/MirSemantics/Memory",
         description=(
-            "sliceRefRawCheck and sliceFromRawPartsCheck reject mutable slice "
-            "over .shared allocation as UB"
+            "sliceRefRawCheck and sliceFromRawPartsCheck reject non-empty "
+            "mutable slice over .shared allocation as UB"
         ),
         anchor=(
-            "        else if isMut && !Mutability.beq a.mutability .mut then\n"
+            "        else if isMut && Nat.blt 0 totalBytes &&\n"
+            "            !Mutability.beq a.mutability .mut then\n"
             "          .error .undefined"
         ),
         replacement=(
@@ -3369,6 +3370,29 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="MemoryRefutations",
         theorem_name="refute_mem_v2_slice_readonly",
+        sanity_module="MemorySanity",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="mem_v2_slice_readonly_zero_len",
+        target_file="trusted/lean/Trusted/MirSemantics/Memory.lean",
+        target_module="Trusted/MirSemantics/Memory",
+        description=(
+            "sliceRefRawCheck and sliceFromRawPartsCheck accept zero-byte "
+            "mutable slice over .shared .rodata allocation"
+        ),
+        anchor=(
+            "        else if isMut && Nat.blt 0 totalBytes &&\n"
+            "            !Mutability.beq a.mutability .mut then\n"
+            "          .error .undefined"
+        ),
+        replacement=(
+            "        else if isMut && true &&\n"
+            "            !Mutability.beq a.mutability .mut then\n"
+            "          .error .undefined"
+        ),
+        fixture_module="MemoryRefutations",
+        theorem_name="refute_mem_v2_slice_readonly_zero_len",
         sanity_module="MemorySanity",
         needs_wf_helper=False,
     ),
@@ -5815,7 +5839,7 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
     ),
     # ------------------------------------------------------------------
     # Additional Profile v2 silent-saturation, aliasing, negative-offset,
-    # slice/thin-ref validity, and provenance-free deref guards (61 guards)
+    # slice/thin-ref validity, and provenance-free deref guards (63 guards)
     # ------------------------------------------------------------------
     MirSemanticsGuard(
         guard_id="mem_v2_slice_get_unchecked_inverted",
@@ -6043,9 +6067,12 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         guard_id="bytes_v2_ref_valid_readonly_mut",
         target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
         target_module="Trusted/MirSemantics/Bytes",
-        description="refValidInMem rejects thin &mut T into a .shared allocation as UB",
+        description=(
+            "refValidInMem rejects non-zero-sized thin &mut T into a .shared "
+            "allocation as UB"
+        ),
         anchor=(
-            "            else if Mutability.beq reqMut .mut &&\n"
+            "            else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&\n"
             "                !Mutability.beq a.mutability .mut then\n"
             "              .error .undefined"
         ),
@@ -6055,6 +6082,28 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="ProfileV2Refutations",
         theorem_name="refute_bytes_v2_ref_valid_readonly_mut",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="bytes_v2_ref_valid_readonly_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Bytes.lean",
+        target_module="Trusted/MirSemantics/Bytes",
+        description=(
+            "refValidInMem accepts zero-sized thin &mut T into a .shared "
+            ".rodata allocation"
+        ),
+        anchor=(
+            "            else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&\n"
+            "                !Mutability.beq a.mutability .mut then\n"
+            "              .error .undefined"
+        ),
+        replacement=(
+            "            else if Mutability.beq reqMut .mut && true &&\n"
+            "                !Mutability.beq a.mutability .mut then\n"
+            "              .error .undefined"
+        ),
+        fixture_module="ProfileV2Refutations",
+        theorem_name="refute_bytes_v2_ref_valid_readonly_zst",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
@@ -6585,6 +6634,28 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_core_contracts_option_unwrap_refs_valid",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="core_contracts_mem_replace_readonly_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/CoreContracts.lean",
+        target_module="Trusted/MirSemantics/CoreContracts",
+        description=(
+            "execMemReplace accepts a zero-sized pointee in a .shared .rodata "
+            "allocation (Nat.blt 0 lay.size)"
+        ),
+        anchor=(
+            "          if !a.live || (Nat.blt 0 lay.size &&\n"
+            "              !Mutability.beq a.mutability .mut) then\n"
+            "            .error .undefined"
+        ),
+        replacement=(
+            "          if !a.live || (true &&\n"
+            "              !Mutability.beq a.mutability .mut) then\n"
+            "            .error .undefined"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_core_contracts_mem_replace_readonly_zst",
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(

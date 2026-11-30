@@ -413,7 +413,6 @@ private theorem heapBufValidInMem_len_len {m : MemoryState} {elem : MirTy}
                           cases hM : Mutability.beq a.mutability .mut with
                           | false => rw [hM] at hVec; cases hVec
                           | true =>
-                            rw [hM] at hVec
                             have hInB0 :
                                 isInBounds a ptr.offsetBytes.toNat 0 =
                                   true := by

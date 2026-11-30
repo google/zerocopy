@@ -261,9 +261,13 @@ Notes on Profile v2 coverage and traps:
   required only of `unsafe` functions) with a whole-program `property`.
   `ValidEntryArgsV2` requires live, in-bounds, aligned, initialized reference
   arguments in caller allocations whose bytes decode to valid pointee values,
-  and disjoint mutable references. This applies to `unsafe` functions too, so a
-  receipt says nothing about callers that pass an `unsafe` function a reference
-  to uninitialized or invalid memory; receipts state this assumption.
+  mutable caller allocations for non-zero-sized mutable references (zero-byte
+  mutable references such as `&mut ()` or promoted `.rodata` `&mut []` may point
+  into shared allocations regardless of allocation size), and disjoint mutable
+  references. This applies
+  to `unsafe` functions too, so a receipt says nothing about callers that pass
+  an `unsafe` function a reference to uninitialized or invalid memory; receipts
+  state this assumption.
 - Raw pointer arguments are unconstrained, so an `unsafe` function's `safety`
   precondition must state their liveness, bounds, alignment, initialization, and
   mutability. Mutability here means the allocation's mutability: Profile v2

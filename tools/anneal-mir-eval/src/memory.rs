@@ -683,14 +683,9 @@ pub fn slice_from_raw_parts_check(
                     "slice reference is misaligned",
                 ));
             }
-            if is_mut && alloc.mutability != Mutability::Mut {
-                let class = if total_u64 == 0 {
-                    UbClass::ZstMutRefImmutableAlloc
-                } else {
-                    UbClass::InvalidReferenceProduced
-                };
+            if is_mut && total_u64 > 0 && alloc.mutability != Mutability::Mut {
                 return Err(FaultDetail::undefined_classified(
-                    class,
+                    UbClass::InvalidReferenceProduced,
                     "mutable slice reference points to immutable allocation",
                 ));
             }
@@ -1232,14 +1227,12 @@ pub fn ref_valid_in_mem(
                             "reference is misaligned",
                         ));
                     }
-                    if req_mut == Mutability::Mut && alloc.mutability != Mutability::Mut {
-                        let class = if lay.size == 0 {
-                            UbClass::ZstMutRefImmutableAlloc
-                        } else {
-                            UbClass::InvalidReferenceProduced
-                        };
+                    if req_mut == Mutability::Mut
+                        && lay.size > 0
+                        && alloc.mutability != Mutability::Mut
+                    {
                         return Err(FaultDetail::undefined_classified(
-                            class,
+                            UbClass::InvalidReferenceProduced,
                             "mutable reference points to immutable allocation",
                         ));
                     }

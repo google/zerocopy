@@ -159,7 +159,7 @@
     },
     {
       "path": "theory/Anneal/MirWp/V2Memory.lean",
-      "sha256": "cbbac3c471e8c0af31bbd3de0245a0d12ca99b28c8025bd7545a93f0f3b7d1f1"
+      "sha256": "fd93cda1f7050f386cf28b4da240652471dd267d436963ef0f5091b04cf6cd8c"
     },
     {
       "path": "theory/Anneal/MirWp/V2ReturnMem.lean",
@@ -231,7 +231,7 @@
     },
     {
       "path": "theory/Anneal/VecFrameV2.lean",
-      "sha256": "c8914bff0fbb75eb72bce542ec270b335bf10502a10e8c9534f4cee2ab9ffad2"
+      "sha256": "51da900c15fe2631065ab555708ece5461f7ac9df165f4c327050d565f3d1ff0"
     },
     {
       "path": "theory/Anneal/WlpStepV2.lean",

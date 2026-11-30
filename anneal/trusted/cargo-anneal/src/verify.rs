@@ -5324,7 +5324,8 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
          functions, is assumed to be non-null and aligned, to lie in bounds \
          of a live allocation whenever it carries provenance (even for \
          zero-sized and empty pointees), to point into a mutable allocation \
-         if it is a mutable reference with provenance, to point to \
+         if it is a non-zero-sized mutable reference with provenance, to \
+         point to \
          initialized bytes that decode to a valid value of the pointee type \
          (a Rust validity rule the Rust Reference calls debated), and to be \
          disjoint from every other mutable reference argument; every Vec or \

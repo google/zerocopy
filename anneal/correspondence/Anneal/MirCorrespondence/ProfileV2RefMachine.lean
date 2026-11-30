@@ -1240,7 +1240,13 @@ mutual
 end
 
 /-- Independent Miri-backed reference validity check for
-`(&T | &mut T | &[uN] | &mut [uN])` against a real `RefMiriMem`. -/
+`(&T | &mut T | &[uN] | &mut [uN])` against a real `RefMiriMem`.
+
+For `&mut` references, the mutability check is hand-rolled on a positive pointee
+byte span (`0 < totalBytes` / `0 < sz`), matching runtime Rust's zero-byte
+non-mutation rule rather than delegating to
+`Miri.Memory.Validity.ctfeRecursionDecision` (which models `rustc`'s CTFE-only
+check on the backing allocation's size, `size != Size::ZERO`). -/
 noncomputable def refValidateRefInMiriV2 (memory : RefMiriMem)
     (reqMut : Trusted.MirAst.Mutability) (pointee : MirTy) (v : Val) :
     Except FaultKind Unit :=
@@ -1270,6 +1276,7 @@ noncomputable def refValidateRefInMiriV2 (memory : RefMiriMem)
                 !Nat.ble elemPow2 alloc.align.pow2 ||
                 !Nat.beq (Nat.mod off (Nat.pow 2 elemPow2)) 0 ||
                 (Trusted.MirAst.Mutability.beq reqMut .mut &&
+                  Nat.blt 0 totalBytes &&
                   alloc.mutability != .Mut) then
               .error .undefined
             else if Nat.beq totalBytes 0 then
@@ -1306,6 +1313,7 @@ noncomputable def refValidateRefInMiriV2 (memory : RefMiriMem)
                 !Nat.ble pow2 alloc.align.pow2 ||
                 !Nat.beq (Nat.mod off (Nat.pow 2 pow2)) 0 ||
                 (Trusted.MirAst.Mutability.beq reqMut .mut &&
+                  Nat.blt 0 sz &&
                   alloc.mutability != .Mut) ||
                 ld.uninhabited then
               .error .undefined

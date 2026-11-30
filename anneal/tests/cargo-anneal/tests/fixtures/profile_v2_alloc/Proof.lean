@@ -1088,7 +1088,15 @@ private theorem sliceFromRawPartsCheck_u8_ok {m : MemoryState} {isMut : Bool}
     (!a.live || !isInBounds a off.toNat (len.toNat * 1) ||
       !isAligned a off.toNat 0)
     (by rw [hLive, hInB, hAlign]; rfl)]
-  rw [ite_bool_false (isMut && !Mutability.beq a.mutability .mut) hMut]
+  rw [ite_bool_false
+    (isMut && Nat.blt 0 (len.toNat * 1) && !Mutability.beq a.mutability .mut)
+    (by
+      cases isMut with
+      | false => rfl
+      | true =>
+        cases hAM : a.mutability with
+        | shared => rw [hAM] at hMut; cases hMut
+        | _ => cases Nat.blt 0 (len.toNat * 1) <;> rfl)]
   dsimp only
   rw [ite_bool_false
     (!isSliceAllInit ((a.bytes.drop off.toNat).take (len.toNat * 1)))
@@ -1118,7 +1126,9 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     (!a.live || !isInBounds a 0 24 || !isAligned a 0 3)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
-    (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
+    (Mutability.beq reqMut .mut && Nat.blt 0 24 &&
+      !Mutability.beq a.mutability .mut)
+    (by cases reqMut <;> exact hMut)]
   rw [hDec]; dsimp only
   rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
   exact hBuf
@@ -1357,7 +1367,9 @@ private theorem refValidInMem_box_slice_u8_ok {m : MemoryState}
     (!a.live || !isInBounds a 0 16 || !isAligned a 0 3)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
-    (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
+    (Mutability.beq reqMut .mut && Nat.blt 0 16 &&
+      !Mutability.beq a.mutability .mut)
+    (by cases reqMut <;> exact hMut)]
   rw [hDec]; dsimp only; rw [ownedValidInMem_boxSlice_int]
   exact hBuf
 
@@ -1403,7 +1415,9 @@ private theorem refValidInMem_u8_ok {m : MemoryState}
     (!a.live || !isInBounds a off.toNat 1 || !isAligned a off.toNat 0)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
-    (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
+    (Mutability.beq reqMut .mut && Nat.blt 0 1 &&
+      !Mutability.beq a.mutability .mut)
+    (by cases reqMut <;> exact hMut)]
   rw [hDec]; exact ownedValidInMem_int _
 
 private theorem refValidInMem_slice_u8_ok {m : MemoryState}
@@ -6351,7 +6365,7 @@ private theorem m1_tr_boxAsRef (cm : CallerMemory) :
       (!(mBox64 nid).live || !isInBounds (mBox64 nid) 0 8 ||
         !isAligned (mBox64 nid) 0 3) rfl]
     rw [ite_bool_false
-      (Mutability.beq .shared .mut &&
+      (Mutability.beq .shared .mut && Nat.blt 0 8 &&
         !Mutability.beq (mBox64 nid).mutability .mut) rfl]
     unfold mBox64; dsimp only [List.drop, List.take]
     rw [decodeValV2_u64_1234]; exact ownedValidInMem_int _
@@ -6950,7 +6964,7 @@ private theorem boxPointee_slice_u8_to_refValid {m : MemoryState}
                 (!a.live || !isInBounds a p.offsetBytes.toNat 0 ||
                   !isAligned a p.offsetBytes.toNat 0) hChk]
               rw [ite_bool_false
-                (Mutability.beq .shared .mut &&
+                (Mutability.beq .shared .mut && Nat.blt 0 0 &&
                   !Mutability.beq a.mutability .mut) rfl]
               dsimp only
               rw [ite_bool_false
@@ -6992,7 +7006,7 @@ private theorem boxPointee_slice_u8_to_refValid {m : MemoryState}
                     !isInBounds a p.offsetBytes.toNat (len.toNat * 1) ||
                     !isAligned a p.offsetBytes.toNat 0) hChk]
                 rw [ite_bool_false
-                  (Mutability.beq .shared .mut &&
+                  (Mutability.beq .shared .mut && Nat.blt 0 (len.toNat * 1) &&
                     !Mutability.beq a.mutability .mut) rfl]
                 dsimp only
                 rw [ite_bool_false
@@ -7071,7 +7085,7 @@ private theorem boxSliceRef_ok_elim {m : MemoryState} {bPtr : PtrVal}
               rw [hChk] at hRefB
               rw [ite_bool_false false rfl] at hRefB
               rw [ite_bool_false
-                (Mutability.beq .shared .mut &&
+                (Mutability.beq .shared .mut && Nat.blt 0 16 &&
                   !Mutability.beq a.mutability .mut)
                 rfl] at hRefB
               cases hDec : decodeValV2 profileV2TargetEndian
@@ -7771,7 +7785,7 @@ private theorem refValid_vec_u8_gen {m : MemoryState} {p : PtrVal}
       !isAligned h p.offsetBytes.toNat 3)
     (by rw [hLive, hInB, hAl]; rfl)]
   rw [ite_bool_false
-    (Mutability.beq .mut .mut && !Mutability.beq h.mutability .mut)
+    (Mutability.beq .mut .mut && Nat.blt 0 24 && !Mutability.beq h.mutability .mut)
     (by rw [hMut]; rfl)]
   rw [hDec]; dsimp only
   rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
@@ -8382,7 +8396,7 @@ private theorem readVec_of_refValid {m : MemoryState} {p : PtrVal}
         | shared => rw [hM] at hRef; cases hRef
         | _ =>
           rw [hM] at hRef
-          rw [ite_bool_false (Mutability.beq .mut .mut &&
+          rw [ite_bool_false (Mutability.beq .mut .mut && Nat.blt 0 24 &&
             !Mutability.beq .mut .mut) rfl] at hRef
           cases hD : decodeValV2 profileV2TargetEndian
               (.vec (.int .i8 false))

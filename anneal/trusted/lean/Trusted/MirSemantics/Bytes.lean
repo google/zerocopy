@@ -1031,7 +1031,7 @@ noncomputable def isIntMirTy : MirTy → Bool
 
 /-- Validate a dangling or zero-length aligned non-null pointer with zero
 allocated capacity. -/
-noncomputable def zeroCapPtrValidInMem (m : MemoryState) (isMut : Bool)
+noncomputable def zeroCapPtrValidInMem (m : MemoryState)
     (alignLog2 : Nat) (p : PtrVal) : Except FaultKind Unit :=
   match p.allocId with
   | none =>
@@ -1047,8 +1047,6 @@ noncomputable def zeroCapPtrValidInMem (m : MemoryState) (isMut : Bool)
     | some a =>
       if !a.live || !isInBounds a p.offsetBytes.toNat 0 ||
           !isAligned a p.offsetBytes.toNat alignLog2 then
-        .error .undefined
-      else if isMut && !Mutability.beq a.mutability .mut then
         .error .undefined
       else
         .ok ()
@@ -1076,7 +1074,7 @@ noncomputable def heapBufValidInMem (m : MemoryState) (isMut : Bool)
         if !Nat.blt capBytes isizeMaxBytes then
           .error .undefined
         else if Nat.beq lay.size 0 then
-          match zeroCapPtrValidInMem m isMut lay.alignLog2 p with
+          match zeroCapPtrValidInMem m lay.alignLog2 p with
           | .error k => .error k
           | .ok () =>
             if Nat.beq len.toNat 0 then
@@ -1087,7 +1085,7 @@ noncomputable def heapBufValidInMem (m : MemoryState) (isMut : Bool)
               | .ok none => .error .undefined
               | .error k => .error k
         else if Nat.beq cap.toNat 0 then
-          zeroCapPtrValidInMem m isMut lay.alignLog2 p
+          zeroCapPtrValidInMem m lay.alignLog2 p
         else
           match p.allocId with
           | none => .error .undefined
@@ -1562,12 +1560,23 @@ The following approximations are intentional and conservative (`.undefined`
 where Rust is defined):
 - A pointer with provenance into a dead or out-of-bounds allocation is
   rejected even for a zero-sized pointee.
-- `&mut` requires a `.mut` allocation even for size 0. rustc's analogous
-  validity check runs only in CTFE mode and skips `size == Size::ZERO`
-  (`compiler/rustc_const_eval/src/interpret/validity.rs:821-838`).
 - The debated "point to a valid value" requirement is enforced. Because
   `ValidEntryArgsV2` assumes it of entry arguments, it also narrows the
-  entry quantification (see `ValidEntryArgsV2`). -/
+  entry quantification (see `ValidEntryArgsV2`).
+Non-zero-sized `&mut` references require a `.mut` allocation, while zero-byte
+spans (`lay.size == 0` or `len * lay.size == 0`, such as `&mut ()` or promoted
+`.rodata` `&mut []`) accept `.shared` allocations regardless of backing
+allocation size because zero-byte spans access and mutate no bytes
+(`src/behavior-considered-undefined.md:50-57`, `rust-lang/reference`
+`ad35aca481751a06afeb23820a672b0f3b11a476`; `rustc` promotes `&mut []` at
+`compiler/rustc_mir_transform/src/promote_consts.rs:414-418`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). Note that `rustc`'s CTFE-only check
+(`compiler/rustc_const_eval/src/interpret/validity.rs:778-779,821-838` at the
+same SHA) tests the backing allocation's size (`size != Size::ZERO`) rather than
+the pointee span, so gating on the pointee span also accepts a zero-sized `&mut`
+pointing into a non-zero-sized `.shared` allocation; in `ValidEntryArgsV2`,
+accepting more zero-byte `.shared` callers strictly widens the quantified caller
+domain. -/
 noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
     (pointee : MirTy) (v : Val) : Except FaultKind Unit :=
   match pointee, v with
@@ -1673,7 +1682,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             if !a.live || !isInBounds a p.offsetBytes.toNat lay.size ||
                 !isAligned a p.offsetBytes.toNat lay.alignLog2 then
               .error .undefined
-            else if Mutability.beq reqMut .mut &&
+            else if Mutability.beq reqMut .mut && Nat.blt 0 lay.size &&
                 !Mutability.beq a.mutability .mut then
               .error .undefined
             else

@@ -774,7 +774,9 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
     (!a.live || !isInBounds a 0 24 || !isAligned a 0 3)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
-    (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
+    (Mutability.beq reqMut .mut && Nat.blt 0 24 &&
+      !Mutability.beq a.mutability .mut)
+    (by cases reqMut <;> exact hMut)]
   rw [hDec]; dsimp only
   rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
   exact hBuf

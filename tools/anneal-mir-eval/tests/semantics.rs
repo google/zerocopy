@@ -6040,3 +6040,232 @@ fn probe_generates_shared_str_parameters() {
     assert!(report.aborted_count > 0 && report.unsupported_count > 0, "{report:?}");
     assert_eq!(report.aborted_count + report.unsupported_count, report.cases_run, "{report:?}");
 }
+
+#[test]
+fn profile_v2_zero_sized_mut_refs_and_slices_accept_immutable_rodata_while_nonzero_faults() {
+    let cfg = EvalConfig::profile_v2(TargetEndian::Little);
+    let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+    let mut_slice_u8 = Ty::Ref {
+        mutability: Mutability::Mut,
+        pointee: Box::new(Ty::Slice { elem: Box::new(u8_ty.clone()) }),
+    };
+    let mut_unit = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(Ty::Unit) };
+    let mut_u8 = Ty::Ref { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) };
+
+    // 1. `pub fn take_empty_mut_v2(s: &mut [u8]) -> usize { s.len() }` on
+    //    promoted `.rodata` `&mut []` (`mutability: Shared`, `len: 0`) returns `0`,
+    //    whereas `len >= 1` on `.rodata` faults at entry with `Undefined`.
+    let slice_len_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Unwind,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "test::take_empty_mut_v2".into(),
+            local_tys: vec![USIZE_TY, mut_slice_u8],
+            blocks: vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 0,
+                    projection: Vec::new(),
+                    value: Rvalue::Unary {
+                        op: UnOp::PtrMetadata,
+                        operand: Operand::Copy { local: 1, projection: Vec::new() },
+                    },
+                }],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+
+    let ro_empty_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 2,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            bytes: Vec::new(),
+            live: true,
+        }],
+    };
+    let ro_nonempty_cm = CallerMemory {
+        allocations: vec![Allocation {
+            alloc_id: 2,
+            align_log2: 0,
+            mutability: Mutability::Shared,
+            bytes: vec![AllocByte::Init { byte: 42, prov: None }],
+            live: true,
+        }],
+    };
+    let ro_ptr = PtrVal { alloc_id: Some(2), offset_bytes: 0, width: IntWidth::Isize };
+
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &slice_len_prog,
+            0,
+            &[Val::SlicePtr { ptr: ro_ptr, len: 0 }],
+            ro_empty_cm.clone(),
+            16,
+            &cfg,
+        ),
+        Val::usize_val(0),
+    );
+    assert_returned(
+        &eval_body_with_caller_mem(
+            &slice_len_prog,
+            0,
+            &[Val::SlicePtr { ptr: ro_ptr, len: 0 }],
+            ro_nonempty_cm.clone(),
+            16,
+            &cfg,
+        ),
+        Val::usize_val(0),
+    );
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &slice_len_prog,
+            0,
+            &[Val::SlicePtr { ptr: ro_ptr, len: 1 }],
+            ro_nonempty_cm.clone(),
+            16,
+            &cfg,
+        ),
+        FaultKind::Undefined,
+    );
+
+    // 2. `pub fn mut_ref_unit(x: &mut ()) -> usize { *x = (); 0 }` on a
+    //    `.shared` `.rodata` `&mut ()` (`mutability: Shared`, `size: 0`) steps
+    //    through zero-sized deref store and reborrow to `Returned(0)`.
+    let unit_mut_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Unwind,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "test::mut_ref_unit".into(),
+            local_tys: vec![USIZE_TY, mut_unit.clone(), mut_unit],
+            blocks: vec![Block {
+                statements: vec![
+                    Statement::Assign {
+                        local: 1,
+                        projection: vec![ProjectionElem::Deref],
+                        value: Rvalue::Use {
+                            operand: Operand::Constant { ty: Ty::Unit, lit: ConstLit::ZeroSized },
+                            with_retag: false,
+                        },
+                    },
+                    Statement::Assign {
+                        local: 2,
+                        projection: Vec::new(),
+                        value: Rvalue::Ref {
+                            mutability: Mutability::Mut,
+                            place: Place { local: 1, projection: vec![ProjectionElem::Deref] },
+                        },
+                    },
+                    Statement::Assign {
+                        local: 0,
+                        projection: Vec::new(),
+                        value: Rvalue::Use {
+                            operand: Operand::Constant {
+                                ty: USIZE_TY,
+                                lit: ConstLit::Scalar { bits: 0 },
+                            },
+                            with_retag: false,
+                        },
+                    },
+                ],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+    assert_returned(
+        &eval_body_with_caller_mem(&unit_mut_prog, 0, &[Val::Ptr(ro_ptr)], ro_empty_cm, 16, &cfg),
+        Val::usize_val(0),
+    );
+
+    // 3. Non-zero-sized `&mut u8` on `.rodata` still faults at entry, and a
+    //    non-zero-sized raw-pointer write to `.rodata` still faults.
+    let mut_u8_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Unwind,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: false,
+            identity: "test::mut_ref_u8".into(),
+            local_tys: vec![Ty::Unit, mut_u8],
+            blocks: vec![Block {
+                statements: Vec::new(),
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &mut_u8_prog,
+            0,
+            &[Val::Ptr(ro_ptr)],
+            ro_nonempty_cm.clone(),
+            16,
+            &cfg,
+        ),
+        FaultKind::Undefined,
+    );
+
+    let raw_write_ro_prog = Program {
+        scope: Scope::Crate,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        mir_profile_version: 2,
+        overflow_checks: false,
+        panic: PanicStrategy::Unwind,
+        has_local_panic_handler: false,
+        bodies: vec![Body {
+            arg_count: 1,
+            is_unsafe: true,
+            identity: "test::raw_write_ro_u8".into(),
+            local_tys: vec![
+                Ty::Unit,
+                Ty::RawPtr { mutability: Mutability::Mut, pointee: Box::new(u8_ty.clone()) },
+            ],
+            blocks: vec![Block {
+                statements: vec![Statement::Assign {
+                    local: 1,
+                    projection: vec![ProjectionElem::Deref],
+                    value: Rvalue::Use {
+                        operand: Operand::Constant { ty: u8_ty, lit: ConstLit::Scalar { bits: 9 } },
+                        with_retag: false,
+                    },
+                }],
+                terminator: Terminator::Ret,
+                cleanup: false,
+            }],
+        }],
+    };
+    assert_fault(
+        &eval_body_with_caller_mem(
+            &raw_write_ro_prog,
+            0,
+            &[Val::Ptr(ro_ptr)],
+            ro_nonempty_cm,
+            16,
+            &cfg,
+        ),
+        FaultKind::Undefined,
+    );
+}

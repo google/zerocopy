@@ -1288,7 +1288,9 @@ private theorem sliceFromRawPartsCheck_u8_to_subslice
               | false => rw [hAlign] at hRawOrig; cases hRawOrig
               | true =>
                 rw [hAlign] at hRawOrig
-                cases hMutChk : (isMut && !Mutability.beq a.mutability .mut) with
+                cases hMutChk :
+                    (isMut && Nat.blt 0 len.toNat &&
+                      !Mutability.beq a.mutability .mut) with
                 | true => rw [hMutChk] at hRawOrig; cases hRawOrig
                 | false =>
                   rw [hMutChk] at hRawOrig
@@ -1363,13 +1365,26 @@ private theorem sliceFromRawPartsCheck_u8_to_subslice
                           hPow0, hMod1, Nat.beq_refl]
                         rfl
                       have hMutOk :
-                          (isMutOut && !Mutability.beq a.mutability .mut) = false := by
+                          (isMutOut && Nat.blt 0 subLen &&
+                            !Mutability.beq a.mutability .mut) = false := by
                         cases isMutOut with
                         | false => rfl
                         | true =>
                           cases hMut with
                           | inl hF => cases hF
-                          | inr hT => subst hT; exact hMutChk
+                          | inr hT =>
+                            subst hT
+                            cases hSubZ : subLen with
+                            | zero => rfl
+                            | succ k =>
+                              have hPosLen : Nat.blt 0 len.toNat = true :=
+                                blt_true_of_lt (Nat.lt_of_lt_of_le (Nat.succ_pos k)
+                                  (Nat.le_trans (Nat.le_add_left (k + 1) start) (hSubZ ▸ hSub)))
+                              have hPosSub : Nat.blt 0 (k + 1) = true :=
+                                blt_true_of_lt (Nat.succ_pos k)
+                              rw [hPosLen] at hMutChk
+                              rw [hPosSub]
+                              exact hMutChk
                       have hInitSub :
                           isSliceAllInit
                             ((a.bytes.drop (ptr.offsetBytes.toNat + start)).take subLen) =
@@ -2811,7 +2826,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
       | true => rw [hBad] at hValid; cases hValid
       | false =>
         rw [hBad] at hValid
-        cases hMut : (Mutability.beq .mut .mut &&
+        cases hMut : (Mutability.beq .mut .mut && Nat.blt 0 8 &&
             !Mutability.beq a.mutability .mut) with
         | true => rw [hMut] at hValid; cases hValid
         | false =>
@@ -3148,7 +3163,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
       | true => rw [hBad] at hValid; cases hValid
       | false =>
         rw [hBad] at hValid
-        cases hMut : (Mutability.beq .mut .mut &&
+        cases hMut : (Mutability.beq .mut .mut && Nat.blt 0 16 &&
             !Mutability.beq a.mutability .mut) with
         | true => rw [hMut] at hValid; cases hValid
         | false =>

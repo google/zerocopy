@@ -784,7 +784,7 @@ private theorem refValid_rec_inv {m : MemoryState} {id : Nat} {defn : MirTy}
       | true => rw [hChk] at hRef; cases hRef
       | false =>
         rw [hChk, ib_false false rfl] at hRef
-        rw [ib_false (Mutability.beq .shared .mut &&
+        rw [ib_false (Mutability.beq .shared .mut && Nat.blt 0 lay.size &&
           !Mutability.beq a.mutability .mut) rfl] at hRef
         try dsimp only at hRef
         cases hDec : decodeValV2 profileV2TargetEndian defn

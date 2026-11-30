@@ -532,7 +532,8 @@ noncomputable def sliceRefRawCheck (m : MemoryState) (isMut : Bool)
         if !a.live || !isInBounds a p.offsetBytes.toNat totalBytes ||
             !isAligned a p.offsetBytes.toNat elemAlignLog2 then
           .error .undefined
-        else if isMut && !Mutability.beq a.mutability .mut then
+        else if isMut && Nat.blt 0 totalBytes &&
+            !Mutability.beq a.mutability .mut then
           .error .undefined
         else
           .ok (some a)
@@ -545,7 +546,8 @@ elements use `sliceRefRawCheck` plus `validateSliceElemsV2`:
   accepted only when `len * elemSize == 0`;
 - for a provenance-bearing pointer: live allocation, in-bounds
   `[offset, offset + totalBytes]`, `isAligned a offset elemAlignLog2`, a
-  mutable allocation when `isMut = true`, and initialized element bytes.
+  mutable allocation when `isMut = true` and `totalBytes > 0`, and initialized
+  element bytes.
 
 These are the `core::slice::from_raw_parts` safety bullets that do not concern
 aliasing (`library/core/src/slice/raw.rs:14-26,31-32`, `rust-lang/rust`

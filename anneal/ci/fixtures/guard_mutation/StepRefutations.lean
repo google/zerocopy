@@ -5224,4 +5224,178 @@ theorem refute_step_v2_assign_hazard_option_some :
       .error .undefined :=
   ⟨rfl, rfl, rfl⟩
 
+/-- Guard `core_contracts_mem_replace_readonly_zst`: `execMemReplace` on a
+zero-sized `()` pointee in a live `.shared` `.rodata` allocation succeeds
+(`lay.size == 0`) rather than faulting on `.shared`. -/
+theorem refute_core_contracts_mem_replace_readonly_zst :
+    let m : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [], live := true
+      }]
+      nextAllocId := 2
+    }
+    execMemReplace m .unit ⟨some 1, 0, .isize⟩ .unit = .ok (.unit, m) :=
+  rfl
+
+/-- Regression canary for `writePlaceV2` / `writePlaceDestV2` `.derefProjected`
+and `.derefSlice` arms on read-only allocations: storing a non-zero-sized `u8`
+value through a projected struct field (`(*p).1`), projected array element
+(`(*p)[1]`), slice element (`(*s)[1]`), or slice-element field (`(*s)[0].1`)
+into a live `.shared` allocation resolves to `.derefProjected` / `.derefSlice`
+and faults with `.error .undefined` (`WriteToReadOnly` via `storeIndirectV2`
+→ `writeBytes`), whereas the identical store into a `.mut` allocation updates
+byte `1` and succeeds. -/
+theorem canary_step_v2_write_deref_projected_and_slice_readonly_ub :
+    let u8Ty : MirTy := .int .i8 false
+    let u8Val : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 7⟩
+    let pairStructTy : MirTy := .struct_ ⟨101, 2, 0, [0, 1]⟩ [u8Ty, u8Ty]
+    let arrTy : MirTy := .array u8Ty 2
+    let p1 : PtrVal := ⟨some 1, 0, .isize⟩
+    let sharedMem : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [.init 0 none, .init 0 none], live := true
+      }]
+      nextAllocId := 2
+    }
+    let mutMem : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 0 none, .init 0 none], live := true
+      }]
+      nextAllocId := 2
+    }
+    let mutMemUpdated : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .mut,
+        bytes := [.init 0 none, .init 7 none], live := true
+      }]
+      nextAllocId := 2
+    }
+    let ptrLocs : List LocalSlot := [.immediate (some .unit), .immediate (some (.ptr p1))]
+    let slice2Locs : List LocalSlot :=
+      [.immediate (some .unit), .immediate (some (.slicePtr p1 2))]
+    let slice1Locs : List LocalSlot :=
+      [.immediate (some .unit), .immediate (some (.slicePtr p1 1))]
+    -- 1. `.derefProjected` struct field store into `.shared` faults
+    --    `.undefined` (and succeeds on `.mut`).
+    resolvePlaceDestV2 [.unit, .ref .mut pairStructTy] ptrLocs sharedMem
+        { localId := 1, projection := [.deref, .field 1 u8Ty] } u8Ty =
+      .ok (.derefProjected pairStructTy ⟨2, 0⟩ u8Ty 1 p1) ∧
+    writePlaceV2 [.unit, .ref .mut pairStructTy] ptrLocs sharedMem
+        { localId := 1, projection := [.deref, .field 1 u8Ty] } u8Ty u8Val =
+      .error .undefined ∧
+    writePlaceV2 [.unit, .ref .mut pairStructTy] ptrLocs mutMem
+        { localId := 1, projection := [.deref, .field 1 u8Ty] } u8Ty u8Val =
+      .ok (ptrLocs, mutMemUpdated) ∧
+    -- 2. `.derefProjected` array-element store into `.shared` faults
+    --    `.undefined` (and succeeds on `.mut`).
+    resolvePlaceDestV2 [.unit, .ref .mut arrTy] ptrLocs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty =
+      .ok (.derefProjected arrTy ⟨2, 0⟩ u8Ty 1 p1) ∧
+    writePlaceV2 [.unit, .ref .mut arrTy] ptrLocs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty u8Val =
+      .error .undefined ∧
+    writePlaceV2 [.unit, .ref .mut arrTy] ptrLocs mutMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty u8Val =
+      .ok (ptrLocs, mutMemUpdated) ∧
+    -- 3. `.derefSlice` slice-element store into `.shared` faults `.undefined`
+    --    (and succeeds on `.mut`).
+    resolvePlaceDestV2 [.unit, .ref .mut (.slice u8Ty)] slice2Locs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty =
+      .ok (.derefSlice u8Ty 1 1) ∧
+    writePlaceV2 [.unit, .ref .mut (.slice u8Ty)] slice2Locs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty u8Val =
+      .error .undefined ∧
+    writePlaceV2 [.unit, .ref .mut (.slice u8Ty)] slice2Locs mutMem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty u8Val =
+      .ok (slice2Locs, mutMemUpdated) ∧
+    -- 4. `.derefSlice` sub-field store into `.shared` faults `.undefined`
+    --    (and succeeds on `.mut`).
+    resolvePlaceDestV2 [.unit, .ref .mut (.slice pairStructTy)] slice1Locs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 0 1 false, .field 1 u8Ty] } u8Ty =
+      .ok (.derefSlice u8Ty 1 1) ∧
+    writePlaceV2 [.unit, .ref .mut (.slice pairStructTy)] slice1Locs sharedMem
+        { localId := 1, projection := [.deref, .constantIndex 0 1 false, .field 1 u8Ty] }
+        u8Ty u8Val =
+      .error .undefined ∧
+    writePlaceV2 [.unit, .ref .mut (.slice pairStructTy)] slice1Locs mutMem
+        { localId := 1, projection := [.deref, .constantIndex 0 1 false, .field 1 u8Ty] }
+        u8Ty u8Val =
+      .ok (slice1Locs, mutMemUpdated) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Anti-overreach positive canary for `writePlaceV2` / `writePlaceDestV2`
+`.derefProjected` and `.derefSlice` arms on read-only allocations: storing a
+zero-sized `()` value through a projected ZST field of a non-zero struct, a ZST
+field of a ZST struct, a ZST array element, a ZST slice element, or a ZST field
+of a non-zero slice element into a live `.shared` allocation succeeds without
+modifying memory. -/
+theorem positive_step_v2_write_deref_projected_and_slice_readonly_zst :
+    let u8Ty : MirTy := .int .i8 false
+    let mixedStructTy : MirTy := .struct_ ⟨102, 1, 0, [0, 1]⟩ [u8Ty, .unit]
+    let zstStructTy : MirTy := .struct_ ⟨103, 0, 0, [0]⟩ [.unit]
+    let zstArrTy : MirTy := .array .unit 2
+    let p1 : PtrVal := ⟨some 1, 0, .isize⟩
+    let shared1Mem : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [.init 0 none], live := true
+      }]
+      nextAllocId := 2
+    }
+    let shared0Mem : MemoryState := {
+      allocations := [{
+        allocId := 1, alignLog2 := 0, mutability := .shared,
+        bytes := [], live := true
+      }]
+      nextAllocId := 2
+    }
+    let ptrLocs : List LocalSlot := [.immediate (some .unit), .immediate (some (.ptr p1))]
+    let slice2Locs : List LocalSlot :=
+      [.immediate (some .unit), .immediate (some (.slicePtr p1 2))]
+    let slice1Locs : List LocalSlot :=
+      [.immediate (some .unit), .immediate (some (.slicePtr p1 1))]
+    -- 1. `.derefProjected` ZST field of a non-zero struct in `.shared`
+    --    succeeds.
+    resolvePlaceDestV2 [.unit, .ref .mut mixedStructTy] ptrLocs shared1Mem
+        { localId := 1, projection := [.deref, .field 1 .unit] } .unit =
+      .ok (.derefProjected mixedStructTy ⟨1, 0⟩ .unit 1 p1) ∧
+    writePlaceV2 [.unit, .ref .mut mixedStructTy] ptrLocs shared1Mem
+        { localId := 1, projection := [.deref, .field 1 .unit] } .unit .unit =
+      .ok (ptrLocs, shared1Mem) ∧
+    -- 2. `.derefProjected` ZST field of a ZST struct in 0-byte `.shared`
+    --    succeeds.
+    resolvePlaceDestV2 [.unit, .ref .mut zstStructTy] ptrLocs shared0Mem
+        { localId := 1, projection := [.deref, .field 0 .unit] } .unit =
+      .ok (.derefProjected zstStructTy ⟨0, 0⟩ .unit 0 p1) ∧
+    writePlaceV2 [.unit, .ref .mut zstStructTy] ptrLocs shared0Mem
+        { localId := 1, projection := [.deref, .field 0 .unit] } .unit .unit =
+      .ok (ptrLocs, shared0Mem) ∧
+    -- 3. `.derefProjected` ZST array element in 0-byte `.shared` succeeds.
+    resolvePlaceDestV2 [.unit, .ref .mut zstArrTy] ptrLocs shared0Mem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit =
+      .ok (.derefProjected zstArrTy ⟨0, 0⟩ .unit 0 p1) ∧
+    writePlaceV2 [.unit, .ref .mut zstArrTy] ptrLocs shared0Mem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit .unit =
+      .ok (ptrLocs, shared0Mem) ∧
+    -- 4. `.derefSlice` ZST slice element in 0-byte `.shared` succeeds.
+    resolvePlaceDestV2 [.unit, .ref .mut (.slice .unit)] slice2Locs shared0Mem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit =
+      .ok (.derefSlice .unit 1 0) ∧
+    writePlaceV2 [.unit, .ref .mut (.slice .unit)] slice2Locs shared0Mem
+        { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit .unit =
+      .ok (slice2Locs, shared0Mem) ∧
+    -- 5. `.derefSlice` ZST field of a non-zero slice element in `.shared`
+    --    succeeds.
+    resolvePlaceDestV2 [.unit, .ref .mut (.slice mixedStructTy)] slice1Locs shared1Mem
+        { localId := 1, projection := [.deref, .constantIndex 0 1 false, .field 1 .unit] } .unit =
+      .ok (.derefSlice .unit 1 1) ∧
+    writePlaceV2 [.unit, .ref .mut (.slice mixedStructTy)] slice1Locs shared1Mem
+        { localId := 1, projection := [.deref, .constantIndex 0 1 false, .field 1 .unit] }
+        .unit .unit =
+      .ok (slice1Locs, shared1Mem) :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end GuardMutation

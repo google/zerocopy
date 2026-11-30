@@ -392,11 +392,18 @@ them as assumptions:
   caller could legally pass `&mut u8` to uninitialized memory, and a body
   verified under this hypothesis could read it and hit UB that the proof
   never covered.
-- (ii) Every `&mut` argument points into a `.mut` allocation, even for
-  zero-sized pointees. The only rustc check of this kind runs in CTFE mode
-  and skips `size == Size::ZERO`
-  (`compiler/rustc_const_eval/src/interpret/validity.rs:821-838`,
-  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). -/
+- (ii) Every non-zero-sized `&mut` argument points into a `.mut` allocation.
+  Zero-byte `&mut` spans (`lay.size == 0` or `len * lay.size == 0`, such as
+  `&mut ()` or promoted `.rodata` `&mut []`) are accepted in `.shared`
+  allocations regardless of the backing allocation's size, because zero-byte
+  spans mutate no bytes (`src/behavior-considered-undefined.md:50-57`,
+  `rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`). By
+  contrast, upstream `rustc` CTFE validity
+  (`compiler/rustc_const_eval/src/interpret/validity.rs:778-779,821-838`,
+  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`) tests the
+  allocation's size (`size != Size::ZERO`) rather than the pointee span; gating
+  on pointee span is intentionally more permissive for runtime callers and
+  strictly widens `ValidEntryArgsV2`. -/
 noncomputable def ValidEntryArgsV2 (body : Body) (q : Query) : Prop :=
   let paramTys := (body.locals.drop 1).take body.argumentCount
   let entryMem := entryMemoryWithCaller q.callerMem
