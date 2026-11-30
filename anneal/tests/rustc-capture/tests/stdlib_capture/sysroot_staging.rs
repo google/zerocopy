@@ -174,3 +174,67 @@ fn verbatim_sysroot_core_captures_selected_scalar_functions() {
         "no stdarch read"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_tree_allows_diamond_sibling_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("leaf.rs"), "leaf").unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        symlink(shared.path(), tree.path().join("a")).unwrap();
+        symlink(shared.path(), tree.path().join("b")).unwrap();
+
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("staged");
+        let mut staged = Vec::new();
+        stage_tree(tree.path(), &to, &mut staged);
+        assert_eq!(staged, [to.join("a/leaf.rs"), to.join("b/leaf.rs")]);
+        for path in &staged {
+            assert!(std::fs::symlink_metadata(path).unwrap().is_file(), "{path:?}");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "leaf");
+        }
+    }
+
+    #[test]
+    fn stage_tree_sorts_entries_and_creates_empty_subdirectories() {
+        let tree = tempfile::tempdir().unwrap();
+        for name in ["z.rs", "a.rs", "m.rs"] {
+            std::fs::write(tree.path().join(name), name).unwrap();
+        }
+        std::fs::create_dir(tree.path().join("empty_dir")).unwrap();
+
+        let out = tempfile::tempdir().unwrap();
+        let to = out.path().join("staged");
+        let mut staged = Vec::new();
+        stage_tree(tree.path(), &to, &mut staged);
+        assert_eq!(staged, [to.join("a.rs"), to.join("m.rs"), to.join("z.rs")]);
+        assert!(std::fs::symlink_metadata(to.join("empty_dir")).unwrap().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "cannot stage")]
+    fn stage_tree_refuses_dangling_symlink() {
+        let tree = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(tree.path().join("missing"), tree.path().join("dangling"))
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        stage_tree(tree.path(), &out.path().join("staged"), &mut Vec::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "cannot stage special file")]
+    fn stage_tree_refuses_unix_socket() {
+        let tree = tempfile::Builder::new().prefix("as").tempdir().unwrap();
+        let _sock = std::os::unix::net::UnixListener::bind(tree.path().join("sock")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        stage_tree(tree.path(), &out.path().join("staged"), &mut Vec::new());
+    }
+}
