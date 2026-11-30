@@ -134,3 +134,79 @@ fn writes_and_copies_reject_replaced_case_roots_and_ancestors() {
         fs::rename(saved, replaced).unwrap();
     }
 }
+
+#[test]
+fn writes_and_copies_reject_non_relative_and_parent_traversal_paths() {
+    let outside = tempfile::tempdir().unwrap();
+    let outside_abs = outside.path().join("outside_abs");
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    fs::write(fixture.path(), b"source").unwrap();
+    let run = run_directory();
+    let case = run.case("rel-guard").unwrap();
+    case.write("sentinel", b"keep").unwrap();
+
+    for bad in ["", ".", "./sub", "../escape", "sub/../escape", outside_abs.to_str().unwrap()] {
+        let w_err = case.write(bad, b"changed").unwrap_err();
+        assert!(w_err.contains("expected a case-relative path:"), "{bad}: {w_err}");
+        let c_err = case.copy(fixture.path(), bad).unwrap_err();
+        assert!(c_err.contains("expected a case-relative path:"), "{bad}: {c_err}");
+    }
+    assert_eq!(fs::read(case.path().join("sentinel")).unwrap(), b"keep");
+    assert!(!case.path().join("sub").exists());
+    assert!(!run.path().join("cases/escape").exists());
+    assert!(!outside_abs.exists());
+}
+
+#[test]
+fn copy_allows_disjoint_sibling_directories_sharing_string_prefix() {
+    let run = run_directory();
+    let case = run.case("prefix-sibling").unwrap();
+    case.write("fixture/a", b"from-fixture").unwrap();
+    case.write("fixture-extra/keep", b"from-extra").unwrap();
+
+    case.copy(&case.path().join("fixture"), "fixture-extra/copied").unwrap();
+    case.copy(&case.path().join("fixture-extra"), "fixture").unwrap();
+    assert_eq!(fs::read(case.path().join("fixture-extra/copied/a")).unwrap(), b"from-fixture");
+    assert_eq!(fs::read(case.path().join("fixture/keep")).unwrap(), b"from-extra");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_multi_level_symlink_ancestors_and_nested_source_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let outside = tempfile::tempdir().unwrap();
+    let secret = outside.path().join("secret");
+    fs::write(&secret, b"keep").unwrap();
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    fs::write(fixture.path(), b"source").unwrap();
+
+    let run = run_directory();
+    let case = run.case("nested-links").unwrap();
+    fs::create_dir(case.path().join("a")).unwrap();
+    symlink(outside.path(), case.path().join("a/b")).unwrap();
+    let w_err = case.write("a/b/c/file", b"changed").unwrap_err();
+    assert!(w_err.contains("symlink"), "{w_err}");
+    let c_err = case.copy(fixture.path(), "a/b/c/file").unwrap_err();
+    assert!(c_err.contains("symlink"), "{c_err}");
+    assert!(!outside.path().join("c").exists());
+
+    // Direct and nested symlinks inside a copy source tree must fail closed.
+    let src_dir = tempfile::tempdir().unwrap();
+    let direct_link = src_dir.path().join("direct_link");
+    symlink(&secret, &direct_link).unwrap();
+    let d_err = case.copy(&direct_link, "dst_direct").unwrap_err();
+    assert!(d_err.contains("expected regular fixture file or directory:"), "{d_err}");
+    let dangling_src = src_dir.path().join("dangling_src");
+    symlink(src_dir.path().join("absent"), &dangling_src).unwrap();
+    let dl_err = case.copy(&dangling_src, "dst_dangling").unwrap_err();
+    assert!(dl_err.contains("expected regular fixture file or directory:"), "{dl_err}");
+    assert!(!case.path().join("dst_direct").exists());
+
+    let tree_src = src_dir.path().join("tree");
+    fs::create_dir_all(tree_src.join("sub")).unwrap();
+    symlink(&secret, tree_src.join("sub/bad_link")).unwrap();
+    let t_err = case.copy(&tree_src, "dst_tree").unwrap_err();
+    assert!(t_err.contains("expected regular fixture file or directory:"), "{t_err}");
+    assert!(!case.path().join("dst_tree/sub/bad_link").exists());
+}
