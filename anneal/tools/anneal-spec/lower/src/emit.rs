@@ -14,17 +14,23 @@
 //! the Rust source leaves its bytes (and every proof cache keyed on them)
 //! unchanged. Source positions live only in the sideband span map.
 
+use std::collections::BTreeMap;
+
 use proc_macro2::Span;
 use serde_json::{json, Value};
 
 use crate::{
-    ast::{PureFn, SpecFn, Ty},
-    check::{lean_ident, LoweredFn, Uses, INT, VAL},
+    ast::{ModelCard, PureFn, SpecFn, Ty},
+    check::{
+        lean_ident, mir_ty_expr, model_lean_ty, CheckedModel, LoweredFn, LoweredHelper,
+        ModelCarrier, Uses, VAL,
+    },
     closure::{
         render_spec_closure_golden, CapturedBodySummary, CapturedProgramSummary, ClosureDecl,
-        ClosureEntry, Scope,
+        ClosureEntry, ClosureLawHead, Scope,
     },
     diag::SourceMap,
+    resolve::lean_field_ident,
     Source,
 };
 
@@ -101,12 +107,12 @@ impl Writer<'_> {
         self.decls.push(ClosureDecl { name: name.to_string(), kind: "def" });
     }
 
-    /// Emits `decl` (one or more lines), records it in `decls`, and records
-    /// its Rust provenance in `span_map` when enabled.
-    fn decl(&mut self, name: &str, decl: &str, file: usize, span: Span) {
+    /// Emits `decl` (one or more lines), records it in `decls` with `kind`, and
+    /// records its Rust provenance in `span_map` when enabled.
+    fn decl_kind(&mut self, name: &str, kind: &'static str, decl: &str, file: usize, span: Span) {
         let start = self.line;
         self.push(decl);
-        self.decls.push(ClosureDecl { name: name.to_string(), kind: "def" });
+        self.decls.push(ClosureDecl { name: name.to_string(), kind });
         if !self.spans {
             return;
         }
@@ -127,16 +133,18 @@ impl Writer<'_> {
             },
         }));
     }
+
+    fn decl(&mut self, name: &str, decl: &str, file: usize, span: Span) {
+        self.decl_kind(name, "def", decl, file, span);
+    }
 }
 
-/// The Lean type of a helper parameter or result. Later binder types and the
-/// result type are in scope of earlier parameters, so these come from
-/// `check`'s capture-checked names (see `check::INT`).
-fn lean_ty(t: Ty) -> &'static str {
+/// The Lean type of a helper parameter or result.
+fn helper_lean_ty(t: &Ty, namespace: &str, models: &BTreeMap<String, CheckedModel>) -> String {
     match t {
-        Ty::Bool => "Prop",
-        Ty::Unit | Ty::Never => VAL,
-        Ty::Int(_) | Ty::Math => INT,
+        Ty::Bool => "Prop".into(),
+        Ty::Unit | Ty::Never => VAL.into(),
+        _ => model_lean_ty(t, namespace, models),
     }
 }
 
@@ -206,37 +214,18 @@ fn doc_comment(text: &str) -> String {
     out
 }
 
-fn mir_ty(t: Ty) -> String {
-    match t {
-        Ty::Bool => ".bool".into(),
-        Ty::Unit => ".unit".into(),
-        Ty::Never => ".never".into(),
-        Ty::Int(t) => {
-            let width = if t.pointer_sized {
-                ".isize"
-            } else {
-                match t.bits {
-                    8 => ".i8",
-                    16 => ".i16",
-                    32 => ".i32",
-                    64 => ".i64",
-                    128 => ".i128",
-                    _ => unreachable!("unsupported integer bit width {}", t.bits),
-                }
-            };
-            format!(".int {width} {}", t.signed)
-        }
-        Ty::Math => unreachable!("`math` is not a function signature type"),
-    }
-}
-
-fn mir_signature_record(f: &SpecFn) -> String {
-    let params: Vec<String> = f.params.iter().map(|p| mir_ty(p.ty)).collect();
+fn mir_signature_record(
+    f: &SpecFn,
+    namespace: &str,
+    models: &BTreeMap<String, CheckedModel>,
+) -> String {
+    let params: Vec<String> =
+        f.params.iter().map(|p| mir_ty_expr(&p.ty, namespace, models)).collect();
     format!(
         "{{ isUnsafe := {}, abi := .rust, params := [{}], ret := {} }}",
         f.is_unsafe,
         params.join(", "),
-        mir_ty(f.ret)
+        mir_ty_expr(&f.ret, namespace, models)
     )
 }
 
@@ -259,7 +248,9 @@ fn signature(f: &SpecFn) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn emit(
     sources: &[Source],
-    helpers: &[(&PureFn, String)],
+    models: &[&CheckedModel],
+    all_models: &BTreeMap<String, CheckedModel>,
+    helpers: &[(&PureFn, LoweredHelper)],
     fns: &[(&SpecFn, LoweredFn)],
     unannotated_safe_callees: &[CapturedBodySummary],
     capture: Option<&CapturedProgramSummary>,
@@ -348,7 +339,268 @@ pub fn emit(
              | none => .unit",
         );
     }
-    let is_profile_v2 = capture.is_some_and(|c| c.mir_profile_version == 2);
+    if runtime.deref_v2.get() {
+        w.push("");
+        w.runtime_def(
+            "specDerefV2",
+            "/-- Profile v2 typed thin-pointer or reference dereference in `cm`. -/\n\
+             noncomputable def specDerefV2 (_cm__anneal : CallerMemory)\n    \
+             (_ty__anneal : MirTy) (_v__anneal : Val) : Option Val :=\n  \
+             match _v__anneal with\n  \
+             | .ptr { allocId := some _id__anneal, offsetBytes := _off__anneal, .. } =>\n    \
+             match loadIndirectV2 (entryMemoryWithCaller _cm__anneal) _ty__anneal\n        \
+             { allocId := _id__anneal, offset := _off__anneal.toNat } with\n    \
+             | .ok (some _out__anneal) => some _out__anneal\n    \
+             | _ => none\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_int.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeInt",
+            "/-- Canonical primitive integer decoder (`0` `ModelView` law tax). -/\n\
+             @[reducible] noncomputable def specDecodeInt\n    \
+             (_w__anneal : IntWidth) (_signed__anneal : Bool)\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) : Option Int :=\n  \
+             if checkValV2 _v__anneal (.int _w__anneal _signed__anneal) then\n    \
+             match _v__anneal with\n    \
+             | .scalar _s__anneal => some (decodeScalar _s__anneal)\n    \
+             | _ => none\n  \
+             else\n    \
+             none",
+        );
+    }
+    if runtime.decode_bool.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeBool",
+            "/-- Canonical primitive `bool` decoder (`0` `ModelView` law tax). -/\n\
+             @[reducible] def specDecodeBool\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) : Option Bool :=\n  \
+             match _v__anneal with\n  \
+             | .bool _b__anneal => some _b__anneal\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_char.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeChar",
+            "/-- Canonical primitive `char` decoder (`0` `ModelView` law tax). -/\n\
+             @[reducible] def specDecodeChar\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) : Option Char :=\n  \
+             match _v__anneal with\n  \
+             | .char _c__anneal => some _c__anneal\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_unit.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeUnit",
+            "/-- Canonical primitive `()` / ZST unit decoder (`0` `ModelView` law tax). -/\n\
+             @[reducible] def specDecodeUnit\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) : Option Unit :=\n  \
+             match _v__anneal with\n  \
+             | .unit | .tuple [] => some ()\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_option.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeOption",
+            "/-- Canonical `Option<T>` structural decoder combinator. -/\n\
+             @[reducible] noncomputable def specDecodeOption {_α__anneal : Type}\n    \
+             (_dec__anneal : Val → CallerMemory → Option _α__anneal)\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) :\n    \
+             Option (Option _α__anneal) :=\n  \
+             match _v__anneal with\n  \
+             | .optionVal none => some none\n  \
+             | .optionVal (some _inner__anneal) =>\n    \
+             match _dec__anneal _inner__anneal _cm__anneal with\n    \
+             | some _a__anneal => some (some _a__anneal)\n    \
+             | none => none\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_pair.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodePair",
+            "/-- Canonical binary tuple `(A, B)` structural decoder combinator. -/\n\
+             @[reducible] noncomputable def specDecodePair {_α__anneal _β__anneal : Type}\n    \
+             (_decA__anneal : Val → CallerMemory → Option _α__anneal)\n    \
+             (_decB__anneal : Val → CallerMemory → Option _β__anneal)\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) :\n    \
+             Option (_α__anneal × _β__anneal) :=\n  \
+             match _v__anneal with\n  \
+             | .tuple [_va__anneal, _vb__anneal] =>\n    \
+             match _decA__anneal _va__anneal _cm__anneal,\n        \
+             _decB__anneal _vb__anneal _cm__anneal with\n    \
+             | some _a__anneal, some _b__anneal => some (_a__anneal, _b__anneal)\n    \
+             | _, _ => none\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_array.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeArray",
+            "/-- Canonical `[T; n]` array decoder combinator (`0` `._unsafe_rec`). -/\n\
+             noncomputable def specDecodeArray {_α__anneal : Type}\n    \
+             (_dec__anneal : Val → CallerMemory → Option _α__anneal)\n    \
+             (_n__anneal : Nat) (_v__anneal : Val) (_cm__anneal : CallerMemory) :\n    \
+             Option (List _α__anneal) :=\n  \
+             match _v__anneal with\n  \
+             | .array _elems__anneal =>\n    \
+             if Nat.beq _elems__anneal.length _n__anneal then\n      \
+             @List.rec Val (fun _ => Option (List _α__anneal))\n        \
+             (some [])\n        \
+             (fun _hd__anneal _ _ih__anneal =>\n          \
+             match _dec__anneal _hd__anneal _cm__anneal, _ih__anneal with\n          \
+             | some _x__anneal, some _xs__anneal =>\n            \
+             some (_x__anneal :: _xs__anneal)\n          \
+             | _, _ => none)\n        \
+             _elems__anneal\n    \
+             else\n      \
+             none\n  \
+             | _ => none",
+        );
+    }
+    if runtime.decode_slice.get() {
+        w.push("");
+        w.runtime_def(
+            "specDecodeSlice",
+            "/-- Canonical `&[T]` and `&mut [T]` slice decoder combinator (`0`\n\
+             `._unsafe_rec`). -/\n\
+             noncomputable def specDecodeSlice {_α__anneal : Type}\n    \
+             (_elemTy__anneal : MirTy)\n    \
+             (_dec__anneal : Val → CallerMemory → Option _α__anneal)\n    \
+             (_v__anneal : Val) (_cm__anneal : CallerMemory) :\n    \
+             Option (List _α__anneal) :=\n  \
+             match _v__anneal, layoutOfTyV2 _elemTy__anneal with\n  \
+             | .slicePtr { allocId := some _id__anneal, offsetBytes := _off__anneal, .. }\n      \
+             _len__anneal, some _ly__anneal =>\n    \
+             let _mem__anneal := entryMemoryWithCaller _cm__anneal\n    \
+             if Nat.beq _len__anneal.toNat 0 then\n      \
+             match readBytes _mem__anneal\n          \
+             { allocId := _id__anneal, offset := _off__anneal.toNat }\n          \
+             0 _ly__anneal.alignLog2 with\n      \
+             | .ok _ => some []\n      \
+             | .error _ => none\n    \
+             else\n      \
+             (@Nat.rec (fun _ => Nat → Option (List _α__anneal))\n        \
+             (fun _ => some [])\n        \
+             (fun _ _ih__anneal _curOff__anneal =>\n          \
+             match loadIndirectV2 _mem__anneal _elemTy__anneal\n              \
+             { allocId := _id__anneal, offset := _curOff__anneal } with\n          \
+             | .ok (some _ev__anneal) =>\n            \
+             match _dec__anneal _ev__anneal _cm__anneal,\n                \
+             _ih__anneal (_curOff__anneal + _ly__anneal.size) with\n            \
+             | some _x__anneal, some _xs__anneal =>\n              \
+             some (_x__anneal :: _xs__anneal)\n            \
+             | _, _ => none\n          \
+             | _ => none)\n        \
+             _len__anneal.toNat) _off__anneal.toNat\n  \
+             | _, _ => none",
+        );
+    }
+    if runtime.seq_index.get() {
+        w.push("");
+        w.runtime_def(
+            "specSeqGet",
+            "/-- Total sequence indexing with explicit fallback (`wd` guards `0 ≤ i < len`).\n\
+             -/\n\
+             def specSeqGet {_α__anneal : Type} (_xs__anneal : List _α__anneal)\n    \
+             (_i__anneal : Nat) (_dflt__anneal : _α__anneal) : _α__anneal :=\n  \
+             (_xs__anneal.drop _i__anneal).head?.getD _dflt__anneal",
+        );
+    }
+    if runtime.seq_subslice.get() {
+        w.push("");
+        w.runtime_def(
+            "specSeqSlice",
+            "/-- Half-open subslice `xs[lo..hi]` (`wd` guards `0 ≤ lo ≤ hi ≤ len`). -/\n\
+             def specSeqSlice {_α__anneal : Type} (_xs__anneal : List _α__anneal)\n    \
+             (_lo__anneal _hi__anneal : Nat) : List _α__anneal :=\n  \
+             (_xs__anneal.drop _lo__anneal).take (_hi__anneal - _lo__anneal)",
+        );
+    }
+    if runtime.int_cmp_bool.get() {
+        w.push("");
+        w.runtime_def(
+            "specIntEq",
+            "/-- Computable `Int` equality (`0` `Classical.choice`). -/\n\
+             def specIntEq (_a__anneal _b__anneal : Int) : Bool :=\n  \
+             decide (_a__anneal = _b__anneal)",
+        );
+        w.push("");
+        w.runtime_def(
+            "specIntLt",
+            "/-- Computable `Int` strict inequality (`0` `Classical.choice`). -/\n\
+             def specIntLt (_a__anneal _b__anneal : Int) : Bool :=\n  \
+             decide (_a__anneal < _b__anneal)",
+        );
+        w.push("");
+        w.runtime_def(
+            "specIntLe",
+            "/-- Computable `Int` non-strict inequality (`0` `Classical.choice`). -/\n\
+             def specIntLe (_a__anneal _b__anneal : Int) : Bool :=\n  \
+             decide (_a__anneal ≤ _b__anneal)",
+        );
+    }
+
+    fn ty_uses_v2(ty: &Ty, all_models: &BTreeMap<String, CheckedModel>) -> (bool, bool) {
+        match ty {
+            Ty::Ref { inner, .. } | Ty::Slice(inner) | Ty::Array(inner, _) | Ty::Option(inner) => {
+                let (_, rp) = ty_uses_v2(inner, all_models);
+                (true, rp)
+            }
+            Ty::RawPtr { .. } => (true, true),
+            Ty::Tuple(ts) => {
+                let mut rp = false;
+                for t in ts {
+                    rp |= ty_uses_v2(t, all_models).1;
+                }
+                (!ts.is_empty(), rp)
+            }
+            Ty::Adt { path, .. } => match all_models.get(path) {
+                Some(m) => match &m.carrier {
+                    ModelCarrier::Abbrev(inner) => ty_uses_v2(inner, all_models),
+                    ModelCarrier::Struct(fs) => {
+                        let mut v2 = fs.len() >= 2;
+                        let mut rp = false;
+                        for (_, ft) in fs {
+                            let (fv, fr) = ty_uses_v2(ft, all_models);
+                            v2 |= fv;
+                            rp |= fr;
+                        }
+                        (v2, rp)
+                    }
+                    _ => (false, false),
+                },
+                None => (false, false),
+            },
+            _ => (false, false),
+        }
+    }
+    let mut sig_v2 = false;
+    let mut sig_raw_ptr = false;
+    for (f, _) in fns {
+        for p in &f.params {
+            let (v2, rp) = ty_uses_v2(&p.ty, all_models);
+            sig_v2 |= v2;
+            sig_raw_ptr |= rp;
+        }
+        let (v2, rp) = ty_uses_v2(&f.ret, all_models);
+        sig_v2 |= v2;
+        sig_raw_ptr |= rp;
+    }
+    let is_profile_v2 = capture.map_or(sig_v2, |c| c.mir_profile_version == 2);
+    let has_raw_ptr = capture
+        .map_or(sig_raw_ptr, |c| sig_raw_ptr || c.bodies.iter().any(|b| b.has_raw_ptr_local));
     if any_max_steps {
         w.push("");
         if is_profile_v2 {
@@ -463,45 +715,262 @@ pub fn emit(
             );
         }
     }
-    for (h, body) in helpers {
-        let params: Vec<String> = h
-            .params
-            .iter()
-            .map(|p| format!("({} : {})", lean_ident(&p.name), lean_ty(p.ty)))
-            .collect();
-        let sep = if params.is_empty() { "" } else { " " };
-        w.push("");
-        let decl = format!(
-            "{}\nnoncomputable def pure_{}{sep}{} : {} :=\n  {body}",
-            doc_comment(&format!("`#[anneal::pure]` helper `{}`.", doc_text(&h.name))),
-            h.name,
-            params.join(" "),
-            lean_ty(h.ret),
-        );
-        w.decl(&format!("pure_{}", h.name), &decl, h.file, h.span);
-    }
 
-    let mut closure_entries = Vec::new();
-    let mut lean_entries = Vec::new();
     let mut gap_lean_prefix = Vec::new();
     let mut gap_tags = Vec::new();
+    let mut law_decls = Vec::new();
+    let mut law_heads = Vec::new();
 
     if scope == Scope::Unit {
         gap_lean_prefix.push(".selectedUnitScope".to_string());
         gap_tags.push("selectedUnitScope".to_string());
     }
-    if let Some(cap) = capture {
-        if cap.mir_profile_version == 2 {
-            gap_lean_prefix.push(".unbridgedSemantics \"mir_profile_v2\"".to_string());
-            gap_tags.push("unbridgedSemantics(mir_profile_v2)".to_string());
-            gap_lean_prefix.push(".callerMemoryThreadIsolation \"mir_profile_v2\"".to_string());
-            gap_tags.push("callerMemoryThreadIsolation(mir_profile_v2)".to_string());
-            if cap.bodies.iter().any(|b| b.has_raw_ptr_local) {
-                gap_lean_prefix.push(".callerRawPtrAliasing \"mir_profile_v2\"".to_string());
-                gap_tags.push("callerRawPtrAliasing(mir_profile_v2)".to_string());
-            }
+    if is_profile_v2 {
+        gap_lean_prefix.push(".unbridgedSemantics \"mir_profile_v2\"".to_string());
+        gap_tags.push("unbridgedSemantics(mir_profile_v2)".to_string());
+        gap_lean_prefix.push(".callerMemoryThreadIsolation \"mir_profile_v2\"".to_string());
+        gap_tags.push("callerMemoryThreadIsolation(mir_profile_v2)".to_string());
+        if has_raw_ptr {
+            gap_lean_prefix.push(".callerRawPtrAliasing \"mir_profile_v2\"".to_string());
+            gap_tags.push("callerRawPtrAliasing(mir_profile_v2)".to_string());
         }
     }
+
+    // Emit `#[anneal::model]` carriers, MIR types, decoders, invariants,
+    // `ModelView`s, and `ModelLaw*` obligations in topological order.
+    for m in models {
+        let c = &m.canon;
+        let model_name = format!("Model_{c}");
+        w.push("");
+        let (carrier_kind, carrier_decl) = match &m.carrier {
+            ModelCarrier::Abbrev(inner) => (
+                "abbrev",
+                format!(
+                    "{}\nabbrev {model_name} : Type :=\n  {}",
+                    doc_comment(&format!(
+                        "Specification model carrier of `{}`.",
+                        doc_text(&m.path)
+                    )),
+                    model_lean_ty(inner, namespace, all_models)
+                ),
+            ),
+            ModelCarrier::Unit => (
+                "abbrev",
+                format!(
+                    "{}\nabbrev {model_name} : Type := Unit",
+                    doc_comment(&format!(
+                        "Singleton specification model carrier of `{}`.",
+                        doc_text(&m.path)
+                    ))
+                ),
+            ),
+            ModelCarrier::Empty => (
+                "abbrev",
+                format!(
+                    "{}\nabbrev {model_name} : Type := Empty",
+                    doc_comment(&format!(
+                        "Uninhabited specification model carrier of `{}`.",
+                        doc_text(&m.path)
+                    ))
+                ),
+            ),
+            ModelCarrier::FieldlessEnum(vars) => {
+                let ctors: Vec<String> =
+                    vars.iter().map(|(vn, _)| format!("  | {}", lean_field_ident(vn))).collect();
+                (
+                    "inductive",
+                    format!(
+                        "{}\ninductive {model_name} : Type where\n{}",
+                        doc_comment(&format!(
+                            "Specification model carrier of `{}`.",
+                            doc_text(&m.path)
+                        )),
+                        ctors.join("\n")
+                    ),
+                )
+            }
+            ModelCarrier::PayloadEnum(vars) => {
+                let ctors: Vec<String> = vars
+                    .iter()
+                    .map(|(vn, vtys)| {
+                        if vtys.is_empty() {
+                            format!("  | {}", lean_field_ident(vn))
+                        } else {
+                            let args: Vec<String> = vtys
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, vt)| {
+                                    format!(
+                                        "(f{idx} : {})",
+                                        model_lean_ty(vt, namespace, all_models)
+                                    )
+                                })
+                                .collect();
+                            format!("  | {} {}", lean_field_ident(vn), args.join(" "))
+                        }
+                    })
+                    .collect();
+                (
+                    "inductive",
+                    format!(
+                        "{}\ninductive {model_name} : Type where\n{}",
+                        doc_comment(&format!(
+                            "Specification model carrier of `{}`.",
+                            doc_text(&m.path)
+                        )),
+                        ctors.join("\n")
+                    ),
+                )
+            }
+            ModelCarrier::Struct(fields) => {
+                let flds: Vec<String> = fields
+                    .iter()
+                    .map(|(fnm, fty)| {
+                        format!(
+                            "  {} : {}",
+                            lean_field_ident(fnm),
+                            model_lean_ty(fty, namespace, all_models)
+                        )
+                    })
+                    .collect();
+                (
+                    "structure",
+                    format!(
+                        "{}\nstructure {model_name} : Type where\n{}",
+                        doc_comment(&format!(
+                            "Specification model carrier of `{}`.",
+                            doc_text(&m.path)
+                        )),
+                        flds.join("\n")
+                    ),
+                )
+            }
+        };
+        w.decl_kind(&model_name, carrier_kind, &carrier_decl, m.file, m.span);
+
+        w.push("");
+        let ty_name = format!("ty_{c}");
+        let ty_decl = format!(
+            "{}\nabbrev {ty_name} : MirTy :=\n  {}",
+            doc_comment(&format!("Concrete MIR representation type of `{}`.", doc_text(&m.path))),
+            m.mir_ty_lean
+        );
+        w.decl_kind(&ty_name, "abbrev", &ty_decl, m.file, m.span);
+
+        w.push("");
+        let dec_name = format!("decode_{c}");
+        let dec_decl = format!(
+            "{}\nnoncomputable def {dec_name} (_v__anneal : Val)\n    \
+             (_cm__anneal : CallerMemory) : Option {model_name} :=\n  {}",
+            doc_comment(&format!("Raw model decoder of `{}`.", doc_text(&m.path))),
+            m.decode_body_lean
+        );
+        w.decl(&dec_name, &dec_decl, m.file, m.span);
+
+        if let Some(inv_wd) = &m.inv_wd_lean {
+            w.push("");
+            let inv_wd_name = format!("inv_wd_{c}");
+            let inv_wd_decl = format!(
+                "{}\nnoncomputable def {inv_wd_name} (_self__anneal : {model_name}) : Prop :=\n  \
+                 {inv_wd}",
+                doc_comment(&format!(
+                    "Well-definedness side-condition of `{}`'s invariant.",
+                    doc_text(&m.path)
+                )),
+            );
+            w.decl(&inv_wd_name, &inv_wd_decl, m.file, m.span);
+        }
+
+        w.push("");
+        let inv_name = format!("inv_{c}");
+        let inv_decl = format!(
+            "{}\nnoncomputable def {inv_name} (_self__anneal : {model_name}) : Prop :=\n  {}",
+            doc_comment(&format!("Type invariant of `{}`.", doc_text(&m.path))),
+            m.inv_body_lean
+        );
+        w.decl(&inv_name, &inv_decl, m.file, m.span);
+
+        w.push("");
+        let view_name = format!("view_{c}");
+        let view_decl = format!(
+            "{}\nnoncomputable def {view_name} : ModelView {model_name} :=\n  \
+             Trusted.Framework.ModelView.mk {ty_name} {dec_name} {inv_name} {}",
+            doc_comment(&format!("Ring-0 `ModelView` bundle of `{}`.", doc_text(&m.path))),
+            m.total_dec
+        );
+        w.decl(&view_name, &view_decl, m.file, m.span);
+
+        if m.card == ModelCard::Singleton && !m.total_dec {
+            let view_full = format!("{lean_module}.{view_name}");
+            gap_lean_prefix.push(format!(".waivedInhabitation {}", lean_string(&view_full)));
+            gap_tags.push(format!("waivedInhabitation({view_full})"));
+        }
+
+        let (law_fn, law_head) = match m.card {
+            ModelCard::Multi => {
+                ("Trusted.Framework.ModelLawMulti", "Trusted.Framework.ModelLawMulti")
+            }
+            ModelCard::Singleton => {
+                ("Trusted.Framework.ModelLawSingleton", "Trusted.Framework.ModelLawSingleton")
+            }
+            ModelCard::Empty => {
+                ("Trusted.Framework.ModelLawEmpty", "Trusted.Framework.ModelLawEmpty")
+            }
+        };
+        w.push("");
+        let law_name = format!("law_model_{c}");
+        let law_decl = format!(
+            "{}\nnoncomputable def {law_name} : Prop :=\n  {law_fn} {view_name}",
+            doc_comment(&format!("Cardinality and decoder law of `{}`.", doc_text(&m.path))),
+        );
+        w.decl(&law_name, &law_decl, m.file, m.span);
+        law_decls.push(law_name);
+        law_heads.push(ClosureLawHead {
+            head: law_head,
+            target_const: format!("{lean_module}.{view_name}"),
+        });
+    }
+
+    for (h, lh) in helpers {
+        let params: Vec<String> = h
+            .params
+            .iter()
+            .map(|p| {
+                format!(
+                    "({} : {})",
+                    lean_ident(&p.name),
+                    helper_lean_ty(&p.ty, namespace, all_models)
+                )
+            })
+            .collect();
+        let sep = if params.is_empty() { "" } else { " " };
+        if let Some(pre_body) = &lh.pre_lean {
+            w.push("");
+            let pre_name = format!("pure_pre_{}", lh.decl_suffix);
+            let pre_decl = format!(
+                "{}\nnoncomputable def {pre_name}{sep}{} : Prop :=\n  {pre_body}",
+                doc_comment(&format!(
+                    "Precondition and well-definedness guard of `#[anneal::pure]` helper `{}`.",
+                    doc_text(&h.path)
+                )),
+                params.join(" "),
+            );
+            w.decl(&pre_name, &pre_decl, h.file, h.span);
+        }
+        w.push("");
+        let decl = format!(
+            "{}\nnoncomputable def pure_{}{sep}{} : {} :=\n  {}",
+            doc_comment(&format!("`#[anneal::pure]` helper `{}`.", doc_text(&h.path))),
+            lh.decl_suffix,
+            params.join(" "),
+            helper_lean_ty(&h.ret, namespace, all_models),
+            lh.body_lean,
+        );
+        w.decl(&format!("pure_{}", lh.decl_suffix), &decl, h.file, h.span);
+    }
+
+    let mut closure_entries = Vec::new();
+    let mut lean_entries = Vec::new();
 
     for (k, (f, l)) in fns.iter().enumerate() {
         let full_id = format!("rust-path-v1::{}", f.path);
@@ -518,7 +987,7 @@ pub fn emit(
         let sig_decl = format!(
             "{}\ndef fn{k}_sig : MirSignature :=\n  {}",
             doc_comment(&format!("MIR signature of `{}`.", doc_text(&f.path))),
-            mir_signature_record(f)
+            mir_signature_record(f, namespace, all_models)
         );
         w.decl(&format!("fn{k}_sig"), &sig_decl, f.file, f.sig_span);
 
@@ -713,21 +1182,33 @@ pub fn emit(
         format!("{} :: defaultMirDownstreamGaps", gap_lean_prefix.join(" :: "))
     };
 
-    let mut formatted_entries = Vec::new();
-    let total_entries = lean_entries.len();
-    for (idx, (comment, item)) in lean_entries.into_iter().enumerate() {
-        let sep = if idx + 1 == total_entries { "" } else { "," };
-        if let Some(c) = comment {
-            formatted_entries.push(c);
+    let entries_field = if lean_entries.is_empty() {
+        "  entries := []".to_string()
+    } else {
+        let mut formatted_entries = Vec::new();
+        let total_entries = lean_entries.len();
+        for (idx, (comment, item)) in lean_entries.into_iter().enumerate() {
+            let sep = if idx + 1 == total_entries { "" } else { "," };
+            if let Some(c) = comment {
+                formatted_entries.push(c);
+            }
+            formatted_entries.push(format!("{item}{sep}"));
         }
-        formatted_entries.push(format!("{item}{sep}"));
-    }
+        format!("  entries := [\n{}\n  ]", formatted_entries.join("\n"))
+    };
+
+    let laws_field = if law_decls.is_empty() {
+        "  laws := []".to_string()
+    } else {
+        let items: Vec<String> = law_decls.iter().map(|d| format!("    {d}")).collect();
+        format!("  laws := [\n{}\n  ]", items.join(",\n"))
+    };
 
     let mut spec_fields = vec![
-        format!("  entries := [\n{}\n  ]", formatted_entries.join("\n")),
+        entries_field,
         format!("  claimShapes := {claim_shapes_lean}"),
         format!("  gaps := {gaps_lean}"),
-        "  laws := []".to_string(),
+        laws_field,
     ];
     if any_max_steps {
         let mut step_items = Vec::new();
@@ -762,6 +1243,7 @@ pub fn emit(
         &closure_entries,
         claim_shapes_tags,
         &gap_tags,
+        &law_heads,
         any_max_steps,
     );
 

@@ -67,15 +67,16 @@ fn from_elem_count(elems: usize) -> usize { elems }
 ```
 
 The `anneal` cfg may enable only these attributes, one per `cfg_attr`:
-`#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`, or
-`anneal::vacuous_ok(..)`. Anything else conditional on
-`anneal` (`#[cfg(anneal)]`, a compound predicate such as
-`cfg_attr(any(anneal, test), ..)`, or `cfg!(anneal)`) would make the crate the
-specifications describe differ from the crate users build, so it is rejected in
-every input file. Because a macro can assemble a cfg predicate from tokens
-that are never adjacent in the source, the identifier `anneal` is reserved: it
-may appear only as such a `cfg_attr` predicate or at the start of an
-`anneal::{spec,pure,vacuous_ok,external_spec}` path.
+`#[cfg_attr(anneal, A)]` where `A` is `anneal::spec(..)`, `anneal::pure`,
+`anneal::model(..)`, `anneal::invariant(..)`, `anneal::trait_spec(..)`,
+`anneal::law(..)`, `anneal::lender_footprint(..)`, or `anneal::vacuous_ok(..)`.
+Anything else conditional on `anneal` (`#[cfg(anneal)]`, a compound predicate
+such as `cfg_attr(any(anneal, test), ..)`, or `cfg!(anneal)`) would make the
+crate the specifications describe differ from the crate users build, so it is
+rejected in every input file. Because a macro can assemble a cfg predicate from
+tokens that are never adjacent in the source, the identifier `anneal` is
+reserved: it may appear only as such a `cfg_attr` predicate or at the start of
+an `anneal::*` specification path.
 
 Lower a unit with:
 
@@ -106,16 +107,21 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
 | `claim = "C"` | Puts the item in verification claim `C`, which `--claim C` selects. `C` is 1 to 64 ASCII letters, digits, and `_`, starting with a letter, and not an Anneal module root, a reserved Lean name, or a name such as `panic` that specifications may not use. Without it, an item is alone in the claim derived from its path: `::` becomes `__`, `<T as Tr>` becomes `impl_Tr_for_T` (`impl_Tr_for_unit` for `()`), any other character becomes `_`, and a `c_` prefix is added if the result does not start with a letter. A derived claim may not coincide with another item's claim (`<usize as PointerMetadata>::from_elem_count` is in `impl_PointerMetadata_for_usize__from_elem_count`). |
 | `instantiate = [["u8"], ...]` | Generic instantiations to verify. Parsed and validated, but rejected by profile v1, which has no generics. |
-| `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `wrapping_*`, or `no_overflow_*`, and its parameters may not be named `Int`, `True`, `False`, `Trusted`, `Spec`, `Specs`, or `_root_`. |
-| `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
+| `#[anneal::model(...)]` | Synthesizes a `Type 0` specification model (`Model_<canon>`), concrete `MirTy` (`ty_<canon>`), decoder (`decode_<canon>`), `ModelView` (`view_<canon>`), and cardinality law (`ModelLawMulti`, `ModelLawSingleton`, or `ModelLawEmpty`) in `MirEnvelopeSpec.laws`. Optional axes override `card = multi\|singleton\|empty`, `ty = T`, `fields(...)`, and `decode(\|v, cm\| ...)` / `decode_opt(\|v, cm\| ...)`. |
+| `#[anneal::invariant(P)]` | Declares a `Type 0` invariant `inv_<canon>(self)` on a `#[anneal::model]` type, automatically assumed on entry and proved on normal return and `&mut` exit unless `no_auto_invariant` is specified (`&mut` parameters with invariants require `no_unwind`). |
+| `no_auto_invariant` | Opts a raw constructor or helper function out of automatic `#[anneal::invariant]` boundary injection. |
+| `#[anneal::pure]` | A non-recursive, side-effect-free function usable in specifications. Inline crate `#[anneal::pure]` functions (Mode A) support `let`, `if/else`, `match`, `assert!`, and `unreachable!` (lifting checked arithmetic and assertion guards into `pure_pre_<canon>` and synthesizing a `MirVerifiedEntry` when captured), while `external_spec!` helpers (Mode B) lower ghost specification expressions directly. |
+| `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that a function precondition or partial singleton model admits an input. |
 
-Expressions: `true`/`false`, integer literals (with optional suffix), the
-integer constants `T::MIN`, `T::MAX`, and `T::BITS` for a fixed-width integer
-type `T`, parameters, the `ensures` binder, `!`, unary `-`, `&&`, `||`, `==>`
-(right-associative), `<==>`, comparisons, `+ - * / %`, helper calls,
-`math(e)`/`math { e }`, `wrapping_{add,sub,mul}`,
-`no_overflow_{add,sub,mul}`, and `if c { a } else { b }` (with `else if`
-chains). Types: `bool`, `()`, and fixed-width integers.
+Expressions: `true`/`false`, `char` and integer literals,
+`T::MIN`/`T::MAX`/`T::BITS`, parameters, the `ensures` binder, `old(e)`, model
+view `e@`, dereference `*e`, field/tuple access, indexing `s[i]` and slicing
+`s[lo..hi]`, `.len()`, `.wf()`, `++`, `!`, unary `-`, `&&`, `||`, `==>`,
+`<==>`, comparisons, bitwise `& | ^ << >>`, `as`, `+ - * / %`, `let`,
+`if/else` (with `else if` chains), `match`, `forall(|x: T| P)`,
+`exists(|x: T| P)`, helper calls, `math(e)`/`math { e }`,
+`wrapping_{add,sub,mul}`, and `no_overflow_{add,sub,mul}` (`0`
+`Classical.choice`).
 
 Every integer lowers to its mathematical `Int` value via `scalarAsInt`.
 Arithmetic on machine integers must say what it means: `math(a) + math(b)` is

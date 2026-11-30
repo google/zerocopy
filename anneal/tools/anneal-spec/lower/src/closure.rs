@@ -52,6 +52,14 @@ pub struct ClosureDecl {
     pub kind: &'static str,
 }
 
+/// One top-level `MirEnvelopeSpec.laws` entry recorded in
+/// `envelope_summary.law_heads`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosureLawHead {
+    pub head: &'static str,
+    pub target_const: String,
+}
+
 /// Summary of one `MirVerifiedEntry` for `envelope_summary` and
 /// `non_normative_context.expanded_contracts`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +151,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Renders pretty-printed `spec-surface.golden.json` JSON matching
 /// `cargo-anneal`'s `SpecClosureGolden` schema.
+#[allow(clippy::too_many_arguments)]
 pub fn render_spec_closure_golden(
     lean_module: &str,
     spec_lean: &str,
@@ -150,6 +159,7 @@ pub fn render_spec_closure_golden(
     entries: &[ClosureEntry],
     claim_shapes: &[&str],
     gaps: &[String],
+    law_heads: &[ClosureLawHead],
     has_step_bounds: bool,
 ) -> String {
     let trailing_newline = spec_lean.ends_with('\n');
@@ -189,6 +199,16 @@ pub fn render_spec_closure_golden(
         })
         .collect();
 
+    let laws_json: Vec<Value> = law_heads
+        .iter()
+        .map(|lh| {
+            json!({
+                "head": lh.head,
+                "target_const": lh.target_const,
+            })
+        })
+        .collect();
+
     let expanded_contracts: Vec<Value> = entries
         .iter()
         .map(|e| {
@@ -224,7 +244,7 @@ pub fn render_spec_closure_golden(
             "refutations": Vec::<String>::new(),
             "claim_shapes": claim_shapes,
             "gaps": gaps,
-            "law_heads": Vec::<Value>::new(),
+            "law_heads": laws_json,
             "has_step_bounds": has_step_bounds,
         },
         "non_normative_context": {
@@ -426,6 +446,55 @@ fn capture_ty_to_lean(v: &Value) -> Result<String, String> {
         "option" => {
             let elem = v.get("elem").ok_or_else(|| "option missing `elem`".to_string())?;
             Ok(format!(".option ({})", capture_ty_to_lean(elem)?))
+        }
+        "vec" => {
+            let elem = v.get("elem").ok_or_else(|| "vec missing `elem`".to_string())?;
+            Ok(format!(".vec ({})", capture_ty_to_lean(elem)?))
+        }
+        "box_ptr" => {
+            let inner = v.get("pointee").ok_or_else(|| "box_ptr missing `pointee`".to_string())?;
+            Ok(format!(".boxPtr ({})", capture_ty_to_lean(inner)?))
+        }
+        "enum" => {
+            let id = v.get("id").and_then(Value::as_u64).ok_or("enum missing `id`")?;
+            let discr = v.get("discr").ok_or("enum missing `discr`")?;
+            let dw = parse_int_width(discr.get("width").unwrap_or(&Value::Null))?;
+            let ds = discr
+                .get("signed")
+                .and_then(Value::as_bool)
+                .ok_or("enum discr missing `signed`")?;
+            let tag_val = v.get("tag_repr").ok_or("enum missing `tag_repr`")?;
+            let tag_lean = match tag_val.get("kind").and_then(Value::as_str) {
+                Some("zero_sized") => ".zeroSized".to_string(),
+                Some("scalar") => {
+                    let tw = parse_int_width(tag_val.get("width").unwrap_or(&Value::Null))?;
+                    let ts = tag_val
+                        .get("signed")
+                        .and_then(Value::as_bool)
+                        .ok_or("enum scalar tag missing `signed`")?;
+                    format!(".scalar {tw} {ts}")
+                }
+                other => return Err(format!("unsupported enum tag_repr {other:?}")),
+            };
+            let discrs = v
+                .get("discriminants")
+                .and_then(Value::as_array)
+                .ok_or("enum missing `discriminants`")?;
+            let mut ds_strs = Vec::with_capacity(discrs.len());
+            for d in discrs {
+                let s = if let Some(u) = d.as_u64() {
+                    u.to_string()
+                } else if let Some(st) = d.as_str() {
+                    st.to_string()
+                } else {
+                    return Err(format!("unsupported discriminant {d}"));
+                };
+                ds_strs.push(s);
+            }
+            Ok(format!(
+                ".enum {{ id := {id}, discrWidth := {dw}, discrSigned := {ds}, tagRepr := {tag_lean}, discriminants := [{}] }}",
+                ds_strs.join(", ")
+            ))
         }
         other => Err(format!("unsupported captured MIR type kind `{other}`")),
     }

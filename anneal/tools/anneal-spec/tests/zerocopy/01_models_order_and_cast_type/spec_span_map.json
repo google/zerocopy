@@ -1,0 +1,552 @@
+{
+  "columns": "1-based Unicode scalar values",
+  "entries": [
+    {
+      "lean_decl": "Spec.Model_byteorder_C_BigEndian",
+      "lean_line_end": 51,
+      "lean_line_start": 50,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.ty_byteorder_C_BigEndian",
+      "lean_line_end": 55,
+      "lean_line_start": 53,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.decode_byteorder_C_BigEndian",
+      "lean_line_end": 60,
+      "lean_line_start": 57,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.inv_byteorder_C_BigEndian",
+      "lean_line_end": 64,
+      "lean_line_start": 62,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.view_byteorder_C_BigEndian",
+      "lean_line_end": 68,
+      "lean_line_start": 66,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.law_model_byteorder_C_BigEndian",
+      "lean_line_end": 72,
+      "lean_line_start": 70,
+      "rust": {
+        "end_byte": 618,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 27,
+        "hi_line": 18,
+        "lo_col": 18,
+        "lo_line": 18,
+        "start_byte": 609
+      }
+    },
+    {
+      "lean_decl": "Spec.Model_byteorder_C_Order",
+      "lean_line_end": 77,
+      "lean_line_start": 74,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.ty_byteorder_C_Order",
+      "lean_line_end": 87,
+      "lean_line_start": 79,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.decode_byteorder_C_Order",
+      "lean_line_end": 95,
+      "lean_line_start": 89,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.inv_byteorder_C_Order",
+      "lean_line_end": 99,
+      "lean_line_start": 97,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.view_byteorder_C_Order",
+      "lean_line_end": 103,
+      "lean_line_start": 101,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.law_model_byteorder_C_Order",
+      "lean_line_end": 107,
+      "lean_line_start": 105,
+      "rust": {
+        "end_byte": 482,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 23,
+        "hi_line": 12,
+        "lo_col": 18,
+        "lo_line": 12,
+        "start_byte": 477
+      }
+    },
+    {
+      "lean_decl": "Spec.Model_error_C_AllocError",
+      "lean_line_end": 110,
+      "lean_line_start": 109,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.ty_error_C_AllocError",
+      "lean_line_end": 114,
+      "lean_line_start": 112,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.decode_error_C_AllocError",
+      "lean_line_end": 119,
+      "lean_line_start": 116,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.inv_error_C_AllocError",
+      "lean_line_end": 123,
+      "lean_line_start": 121,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.view_error_C_AllocError",
+      "lean_line_end": 127,
+      "lean_line_start": 125,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.law_model_error_C_AllocError",
+      "lean_line_end": 131,
+      "lean_line_start": 129,
+      "rust": {
+        "end_byte": 866,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 30,
+        "hi_line": 31,
+        "lo_col": 20,
+        "lo_line": 31,
+        "start_byte": 856
+      }
+    },
+    {
+      "lean_decl": "Spec.Model_layout_C_CastType",
+      "lean_line_end": 136,
+      "lean_line_start": 133,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.ty_layout_C_CastType",
+      "lean_line_end": 146,
+      "lean_line_start": 138,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.decode_layout_C_CastType",
+      "lean_line_end": 154,
+      "lean_line_start": 148,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.inv_layout_C_CastType",
+      "lean_line_end": 158,
+      "lean_line_start": 156,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.view_layout_C_CastType",
+      "lean_line_end": 162,
+      "lean_line_start": 160,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.law_model_layout_C_CastType",
+      "lean_line_end": 166,
+      "lean_line_start": 164,
+      "rust": {
+        "end_byte": 710,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 26,
+        "hi_line": 23,
+        "lo_col": 18,
+        "lo_line": 23,
+        "start_byte": 702
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_id",
+      "lean_line_end": 171,
+      "lean_line_start": 168,
+      "rust": {
+        "end_byte": 1014,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 32,
+        "hi_line": 36,
+        "lo_col": 9,
+        "lo_line": 36,
+        "start_byte": 991
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_sig",
+      "lean_line_end": 175,
+      "lean_line_start": 173,
+      "rust": {
+        "end_byte": 1014,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 32,
+        "hi_line": 36,
+        "lo_col": 9,
+        "lo_line": 36,
+        "start_byte": 991
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_post",
+      "lean_line_end": 181,
+      "lean_line_start": 177,
+      "rust": {
+        "end_byte": 980,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 55,
+        "hi_line": 35,
+        "lo_col": 31,
+        "lo_line": 35,
+        "start_byte": 956
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_contract",
+      "lean_line_end": 187,
+      "lean_line_start": 183,
+      "rust": {
+        "end_byte": 982,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 57,
+        "hi_line": 35,
+        "lo_col": 9,
+        "lo_line": 35,
+        "start_byte": 934
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_id",
+      "lean_line_end": 192,
+      "lean_line_start": 189,
+      "rust": {
+        "end_byte": 1138,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 39,
+        "hi_line": 41,
+        "lo_col": 9,
+        "lo_line": 41,
+        "start_byte": 1108
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_sig",
+      "lean_line_end": 197,
+      "lean_line_start": 194,
+      "rust": {
+        "end_byte": 1138,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 39,
+        "hi_line": 41,
+        "lo_col": 9,
+        "lo_line": 41,
+        "start_byte": 1108
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_contract",
+      "lean_line_end": 202,
+      "lean_line_start": 199,
+      "rust": {
+        "end_byte": 1099,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 31,
+        "hi_line": 40,
+        "lo_col": 9,
+        "lo_line": 40,
+        "start_byte": 1077
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_id",
+      "lean_line_end": 207,
+      "lean_line_start": 204,
+      "rust": {
+        "end_byte": 1312,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 43,
+        "hi_line": 46,
+        "lo_col": 9,
+        "lo_line": 46,
+        "start_byte": 1278
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_sig",
+      "lean_line_end": 211,
+      "lean_line_start": 209,
+      "rust": {
+        "end_byte": 1312,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 43,
+        "hi_line": 46,
+        "lo_col": 9,
+        "lo_line": 46,
+        "start_byte": 1278
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_post",
+      "lean_line_end": 217,
+      "lean_line_start": 213,
+      "rust": {
+        "end_byte": 1267,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 68,
+        "hi_line": 45,
+        "lo_col": 31,
+        "lo_line": 45,
+        "start_byte": 1230
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_contract",
+      "lean_line_end": 223,
+      "lean_line_start": 219,
+      "rust": {
+        "end_byte": 1269,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 70,
+        "hi_line": 45,
+        "lo_col": 9,
+        "lo_line": 45,
+        "start_byte": 1208
+      }
+    },
+    {
+      "lean_decl": "Spec.fn3_id",
+      "lean_line_end": 228,
+      "lean_line_start": 225,
+      "rust": {
+        "end_byte": 1460,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 32,
+        "hi_line": 51,
+        "lo_col": 9,
+        "lo_line": 51,
+        "start_byte": 1437
+      }
+    },
+    {
+      "lean_decl": "Spec.fn3_sig",
+      "lean_line_end": 232,
+      "lean_line_start": 230,
+      "rust": {
+        "end_byte": 1460,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 32,
+        "hi_line": 51,
+        "lo_col": 9,
+        "lo_line": 51,
+        "start_byte": 1437
+      }
+    },
+    {
+      "lean_decl": "Spec.fn3_post",
+      "lean_line_end": 238,
+      "lean_line_start": 234,
+      "rust": {
+        "end_byte": 1426,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 55,
+        "hi_line": 50,
+        "lo_col": 31,
+        "lo_line": 50,
+        "start_byte": 1402
+      }
+    },
+    {
+      "lean_decl": "Spec.fn3_contract",
+      "lean_line_end": 244,
+      "lean_line_start": 240,
+      "rust": {
+        "end_byte": 1428,
+        "file": "tests/zerocopy/01_models_order_and_cast_type/spec.rs",
+        "hi_col": 57,
+        "hi_line": 50,
+        "lo_col": 9,
+        "lo_line": 50,
+        "start_byte": 1380
+      }
+    }
+  ],
+  "schema_version": 1
+}

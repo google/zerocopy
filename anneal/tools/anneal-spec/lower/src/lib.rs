@@ -6,8 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Lowers Rust-syntax Anneal specifications to `Spec.lean` and
-//! `spec-surface.golden.json`.
+//! Lowers Rust-syntax Anneal specifications, specification models, and type
+//! invariants to `Spec.lean` and `spec-surface.golden.json`.
 //!
 //! The surface language attaches to Rust code in two forms that share one
 //! grammar: inert inline attributes (`#[cfg_attr(anneal, anneal::spec(...))]`)
@@ -25,6 +25,7 @@ pub mod closure;
 pub mod diag;
 mod emit;
 pub mod parse;
+pub mod resolve;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,8 +101,9 @@ pub struct Options {
     /// [`Scope::Unit`]; must match `capture.scope` when `capture` is `Some`).
     pub scope: Scope,
     /// Optional `capture.json` summary used to synthesize default UB-freedom
-    /// entries for unannotated safe callees and reject unannotated `unsafe`
-    /// callees.
+    /// entries for unannotated safe callees, synthesize Mode-A contracts for
+    /// captured inline `#[anneal::pure]` functions, and reject unannotated
+    /// `unsafe` callees.
     pub capture: Option<CapturedProgramSummary>,
 }
 
@@ -154,9 +156,6 @@ impl Options {
                         ));
                     }
                 }
-                // Escaped in syntax so that the generated Lean parses whatever
-                // keywords are declared, paired with the un-escaped Lean
-                // module identifier used in `request.json` and `Name.toString`.
                 Ok((
                     format!("{}.«{slug}».«{claim}»", check::SPECS_ROOT),
                     format!("{}.{slug}.{claim}", check::SPECS_ROOT),
@@ -187,13 +186,8 @@ pub fn lower(sources: &[Source]) -> Result<Lowered, Vec<LowerError>> {
 
 /// Lists every item `sources` specify, sorted by path; `sources` may specify
 /// no items at all.
-///
-/// The sources are parsed and their items collected as [`lower`] would, with
-/// the same file-level checks, duplicate-target check, and claim-collision
-/// check, but clauses are not type-checked: that happens when the unit that
-/// owns an item lowers it, with that unit's own helpers.
 pub fn list_targets(sources: &[Source]) -> Result<Vec<TargetInfo>, Vec<LowerError>> {
-    let (fns, _) = collect(sources)?;
+    let (fns, _, _) = collect(sources)?;
     Ok(fns
         .iter()
         .map(|f| TargetInfo {
@@ -232,7 +226,10 @@ fn resolve_unannotated_callees(
                          `unsafe` callees cannot receive an implicit contract"
                     ),
                 )
-                .help("add an explicit `#[cfg_attr(anneal, anneal::spec(...))]` or `external_spec!` entry"),
+                .help(
+                    "add an explicit `#[cfg_attr(anneal, anneal::spec(...))]` or `external_spec!` \
+                     entry",
+                ),
             });
         } else {
             safe_callees.push(body.clone());
@@ -244,12 +241,109 @@ fn resolve_unannotated_callees(
     Ok((cap.scope, safe_callees))
 }
 
+fn collect_ty_model_deps(ty: &ast::Ty, out: &mut Vec<String>) {
+    match ty {
+        ast::Ty::Adt { path, args } => {
+            out.push(path.clone());
+            for a in args {
+                collect_ty_model_deps(a, out);
+            }
+        }
+        ast::Ty::Seq(i)
+        | ast::Ty::Option(i)
+        | ast::Ty::Array(i, _)
+        | ast::Ty::Slice(i)
+        | ast::Ty::Ref { inner: i, .. }
+        | ast::Ty::RawPtr { inner: i, .. } => collect_ty_model_deps(i, out),
+        ast::Ty::Result(ok, err) => {
+            collect_ty_model_deps(ok, out);
+            collect_ty_model_deps(err, out);
+        }
+        ast::Ty::Tuple(ts) => {
+            for t in ts {
+                collect_ty_model_deps(t, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn direct_model_deps(m: &check::CheckedModel) -> Vec<String> {
+    let mut deps = Vec::new();
+    match &m.carrier {
+        check::ModelCarrier::Abbrev(t) => collect_ty_model_deps(t, &mut deps),
+        check::ModelCarrier::Struct(fs) => {
+            for (_, fty) in fs {
+                collect_ty_model_deps(fty, &mut deps);
+            }
+        }
+        check::ModelCarrier::PayloadEnum(vars) => {
+            for (_, vtys) in vars {
+                for vt in vtys {
+                    collect_ty_model_deps(vt, &mut deps);
+                }
+            }
+        }
+        _ => {}
+    }
+    deps.retain(|d| d != &m.path);
+    deps.sort();
+    deps.dedup();
+    deps
+}
+
+fn ordered_models<'a>(
+    models: &'a BTreeMap<String, check::CheckedModel>,
+    keep: Option<&BTreeSet<String>>,
+) -> Result<Vec<&'a check::CheckedModel>, Vec<LowerError>> {
+    let keys: Vec<String> = models.keys().cloned().collect();
+    let idx_of: BTreeMap<&str, usize> =
+        keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
+    let mut state = vec![0u8; keys.len()];
+    let mut order = Vec::new();
+    fn visit<'a>(
+        i: usize,
+        keys: &[String],
+        models: &'a BTreeMap<String, check::CheckedModel>,
+        idx_of: &BTreeMap<&str, usize>,
+        state: &mut [u8],
+        order: &mut Vec<&'a check::CheckedModel>,
+    ) -> Result<(), LowerError> {
+        match state[i] {
+            2 => return Ok(()),
+            1 => {
+                let m = &models[&keys[i]];
+                return Err(LowerError {
+                    file: m.file,
+                    diag: Diagnostic::new(
+                        "E_ANNEAL_UNSUPPORTED_TYPE",
+                        m.span,
+                        format!("cyclic `#[anneal::model]` carrier dependency on `{}`", m.path),
+                    ),
+                });
+            }
+            _ => {}
+        }
+        state[i] = 1;
+        let m = &models[&keys[i]];
+        for dep in direct_model_deps(m) {
+            if let Some(&j) = idx_of.get(dep.as_str()) {
+                visit(j, keys, models, idx_of, state, order)?;
+            }
+        }
+        state[i] = 2;
+        order.push(m);
+        Ok(())
+    }
+    for i in 0..keys.len() {
+        if keep.is_none_or(|s| s.contains(&keys[i])) {
+            visit(i, &keys, models, &idx_of, &mut state, &mut order).map_err(|e| vec![e])?;
+        }
+    }
+    Ok(order)
+}
+
 /// Parses, checks, and lowers the items of `sources` that `opts` selects.
-///
-/// Every item is checked, selected or not, so a selection never hides an
-/// error. When selecting, only the `#[anneal::pure]` helpers the selected
-/// items reach are emitted; without a selection the output is exactly
-/// [`lower`]'s.
 pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<LowerError>> {
     let (namespace, lean_module) = opts.validate_names().map_err(|msg| {
         vec![LowerError {
@@ -257,14 +351,14 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             diag: Diagnostic::new("E_ANNEAL_INVALID_OPTIONS", Span::call_site(), msg),
         }]
     })?;
-    let a = analyze(sources, &namespace)?;
-    if a.fns.is_empty() {
+    let a = analyze(sources, &namespace, opts.crate_slug.as_deref())?;
+    if a.fns.is_empty() && a.models.is_empty() && a.mode_a_entries.is_empty() {
         return Err(vec![LowerError {
             file: 0,
             diag: Diagnostic::new(
                 "E_ANNEAL_EMPTY_UNIT",
                 Span::call_site(),
-                "no `anneal::spec` items were found",
+                "no `anneal::spec` or `anneal::model` items were found",
             ),
         }]);
     }
@@ -274,13 +368,39 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         }
         _ => None,
     };
+    let captured_ids: BTreeSet<String> = opts
+        .capture
+        .as_ref()
+        .map(|c| c.bodies.iter().map(|b| b.identity.clone()).collect())
+        .unwrap_or_default();
+
     if !opts.selecting() {
+        let models_ordered = ordered_models(&a.models, None)?;
         let helpers: Vec<_> =
-            a.helper_bodies.iter().map(|(i, b)| (&a.helpers[*i], b.clone())).collect();
-        let fns: Vec<_> = a.fns.iter().zip(a.lowered_fns).collect();
+            a.helper_bodies.iter().map(|(i, lh)| (&a.helpers[*i], lh.clone())).collect();
+        let mut fns: Vec<(&ast::SpecFn, check::LoweredFn)> =
+            a.fns.iter().zip(a.lowered_fns.iter().cloned()).collect();
+        for (sf, lf) in &a.mode_a_entries {
+            if captured_ids.contains(&format!("rust-path-v1::{}", sf.path)) {
+                fns.push((sf, lf.clone()));
+            }
+        }
+        fns.sort_by(|x, y| x.0.path.cmp(&y.0.path));
+        if fns.is_empty() && models_ordered.is_empty() {
+            return Err(vec![LowerError {
+                file: 0,
+                diag: Diagnostic::new(
+                    "E_ANNEAL_EMPTY_UNIT",
+                    Span::call_site(),
+                    "no `anneal::spec` items were found",
+                ),
+            }]);
+        }
         let (eff_scope, safe_callees) = resolve_unannotated_callees(&fns, opts)?;
         return Ok(emit::emit(
             sources,
+            &models_ordered,
+            &a.models,
             &helpers,
             &fns,
             &safe_callees,
@@ -293,26 +413,57 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
         ));
     }
 
-    let selected = select(&a.fns, opts)?;
-    // The helpers the selected items reach, directly or through other
-    // helpers.
-    let index: BTreeMap<&str, usize> =
-        a.helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
+    // Build combined candidate list (`SpecFn`s + Mode-A `#[anneal::pure]`
+    // entries).
+    let mut all_candidate_fns: Vec<&ast::SpecFn> = a.fns.iter().collect();
+    for (sf, _) in &a.mode_a_entries {
+        if opts.targets.contains(&sf.path)
+            || opts.claim.as_deref() == Some(sf.claim_id().as_str())
+            || captured_ids.contains(&format!("rust-path-v1::{}", sf.path))
+        {
+            all_candidate_fns.push(sf);
+        }
+    }
+    all_candidate_fns.sort_by(|x, y| x.path.cmp(&y.path));
+    let selected = select(&all_candidate_fns, opts)?;
+
+    // Reachable helpers from selected items + models.
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, h) in a.helpers.iter().enumerate() {
+        index.insert(h.path.as_str(), i);
+        index.entry(h.name.as_str()).or_insert(i);
+    }
     let mut pending = Vec::new();
     for f in &selected {
+        // If `f` is a synthesized Mode-A `#[anneal::pure]` entry, include its
+        // own helper declaration directly.
+        pending.push(f.path.clone());
         for c in &f.clauses {
-            // Exhaustive, so that a new clause carrying an expression cannot
-            // silently drop the helpers it calls.
             match &c.clause {
                 ast::Clause::Requires(e)
                 | ast::Clause::SafetyRequires(e)
                 | ast::Clause::MaxSteps(e)
-                | ast::Clause::Ensures { body: e, .. } => check::calls_in(e, &mut pending),
-                ast::Clause::Effect(_)
+                | ast::Clause::Ensures { body: e, .. }
+                | ast::Clause::AfterExpiry { body: e, .. } => check::calls_in(e, &mut pending),
+                ast::Clause::Modifies(places) => {
+                    for (pl, _) in places {
+                        check::calls_in(pl, &mut pending);
+                    }
+                }
+                ast::Clause::NoAutoInvariant
+                | ast::Clause::Effect(_)
                 | ast::Clause::Target(_)
                 | ast::Clause::Claim(_)
                 | ast::Clause::Instantiate(_) => {}
             }
+        }
+    }
+    for rm in &a.raw_models {
+        if let Some(dec) = &rm.model.decode {
+            check::calls_in(&dec.body, &mut pending);
+        }
+        for (inv_e, _) in &rm.invariants {
+            check::calls_in(inv_e, &mut pending);
         }
     }
     let mut reached = vec![false; a.helpers.len()];
@@ -323,31 +474,102 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
             }
         }
     }
-    // Lower the selection again with fresh `Uses`, so the runtime
-    // definitions emitted are exactly the ones the selection references.
+
+    // Re-lower the selected items and their reached helpers/models with fresh
+    // `Uses` so only referenced runtime definitions and models are emitted.
     let mut errors = Vec::new();
     let runtime = check::Uses::default();
     let mut helper_bodies = Vec::new();
+    let mut sel_sigs: BTreeMap<String, check::HelperSig> = BTreeMap::new();
     for &i in a.order.iter().filter(|&&i| reached[i]) {
         let h = &a.helpers[i];
-        match check::lower_helper(h, &a.sigs, &runtime) {
-            Ok(body) => helper_bodies.push((h, body)),
+        match check::lower_helper(
+            h,
+            &namespace,
+            opts.crate_slug.as_deref(),
+            &a.models,
+            &sel_sigs,
+            &runtime,
+        ) {
+            Ok((lh, sig)) => {
+                sel_sigs.insert(h.path.clone(), sig.clone());
+                sel_sigs.entry(h.name.clone()).or_insert(sig);
+                helper_bodies.push((h, lh));
+            }
             Err(d) => errors.push(LowerError { file: h.file, diag: d }),
         }
     }
+    // Re-check reached models against `runtime` once we know which models are
+    // reached by `selected`!
+    let mode_a_map: BTreeMap<&str, &check::LoweredFn> =
+        a.mode_a_entries.iter().map(|(sf, lf)| (sf.path.as_str(), lf)).collect();
     let mut lowered_fns = Vec::new();
     for f in selected {
-        match check::lower_fn(f, &a.sigs, &runtime) {
-            Ok(l) => lowered_fns.push((f, l)),
-            Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
+        if let Some(&lf) = mode_a_map.get(f.path.as_str()) {
+            // Re-run `lower_fn` on `f` so `runtime` records its exact `Uses`.
+            match check::lower_fn(
+                f,
+                &namespace,
+                opts.crate_slug.as_deref(),
+                &a.models,
+                &sel_sigs,
+                &runtime,
+            ) {
+                Ok(_) => lowered_fns.push((f, lf.clone())),
+                Err(ds) => {
+                    errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }))
+                }
+            }
+        } else {
+            match check::lower_fn(
+                f,
+                &namespace,
+                opts.crate_slug.as_deref(),
+                &a.models,
+                &sel_sigs,
+                &runtime,
+            ) {
+                Ok(l) => lowered_fns.push((f, l)),
+                Err(ds) => {
+                    errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d }))
+                }
+            }
         }
     }
     if !errors.is_empty() {
         return Err(errors);
     }
+
+    // Close `runtime.models` transitively over model carrier/decode/invariant
+    // dependencies so nested model fields emit their `ModelLaw*` too.
+    let mut keep_models: BTreeSet<String> = runtime.models.borrow().clone();
+    let mut m_queue: Vec<String> = keep_models.iter().cloned().collect();
+    while let Some(mp) = m_queue.pop() {
+        if let Some(cm) = a.models.get(&mp) {
+            for dep in direct_model_deps(cm) {
+                if keep_models.insert(dep.clone()) {
+                    m_queue.push(dep);
+                }
+            }
+        }
+    }
+    if !keep_models.is_empty() {
+        let kept_raw: Vec<ast::ModelItem> =
+            a.raw_models.iter().filter(|rm| keep_models.contains(&rm.path)).cloned().collect();
+        let _ = check::check_models(
+            &kept_raw,
+            opts.crate_slug.as_deref(),
+            &namespace,
+            &a.sigs,
+            &runtime,
+        );
+    }
+    let models_ordered = ordered_models(&a.models, Some(&keep_models))?;
     let (eff_scope, safe_callees) = resolve_unannotated_callees(&lowered_fns, opts)?;
     Ok(emit::emit(
         sources,
+        &models_ordered,
+        &a.models,
         &helper_bodies,
         &lowered_fns,
         &safe_callees,
@@ -362,7 +584,7 @@ pub fn lower_with(sources: &[Source], opts: &Options) -> Result<Lowered, Vec<Low
 
 /// The items `opts` selects from `fns`, in `fns`' order.
 fn select<'a>(
-    fns: &'a [ast::SpecFn],
+    fns: &[&'a ast::SpecFn],
     opts: &Options,
 ) -> Result<Vec<&'a ast::SpecFn>, Vec<LowerError>> {
     let err = |code: &'static str, msg: String| LowerError {
@@ -371,7 +593,7 @@ fn select<'a>(
     };
     let mut errors = Vec::new();
     for t in &opts.targets {
-        match fns.iter().find(|f| &f.path == t) {
+        match fns.iter().copied().find(|f| &f.path == t) {
             None => errors.push(err("E_ANNEAL_UNKNOWN_TARGET", format!("no item specifies `{t}`"))),
             Some(f) => {
                 if let Some(c) = opts.claim.as_ref().filter(|c| **c != f.claim_id()) {
@@ -388,6 +610,7 @@ fn select<'a>(
     }
     let selected: Vec<_> = fns
         .iter()
+        .copied()
         .filter(|f| opts.targets.is_empty() || opts.targets.contains(&f.path))
         .filter(|f| opts.claim.as_ref().is_none_or(|c| *c == f.claim_id()))
         .collect();
@@ -398,15 +621,18 @@ fn select<'a>(
     Ok(selected)
 }
 
-/// Every item and helper of a set of sources, checked and lowered.
+/// Every model, item, and helper of a set of sources, checked and lowered.
 struct Analysis {
-    /// Sorted by name.
+    raw_models: Vec<ast::ModelItem>,
+    models: BTreeMap<String, check::CheckedModel>,
+    /// Sorted by path.
     helpers: Vec<ast::PureFn>,
     /// Indices into `helpers`, each after the helpers it calls.
     order: Vec<usize>,
     sigs: BTreeMap<String, check::HelperSig>,
-    /// `(index into helpers, body)` in `order`.
-    helper_bodies: Vec<(usize, String)>,
+    /// `(index into helpers, LoweredHelper)` in `order`.
+    helper_bodies: Vec<(usize, check::LoweredHelper)>,
+    mode_a_entries: Vec<(ast::SpecFn, check::LoweredFn)>,
     /// Sorted by path.
     fns: Vec<ast::SpecFn>,
     /// Parallel to `fns`.
@@ -414,12 +640,17 @@ struct Analysis {
     runtime: check::Uses,
 }
 
-/// Parses `sources` and collects their items (sorted by path) and helpers,
-/// rejecting file-level misuse, duplicate targets, and colliding claims.
-fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), Vec<LowerError>> {
+/// Parses `sources` and collects their items (sorted by path), helpers, and
+/// models, rejecting file-level misuse, duplicate targets, and colliding
+/// claims.
+#[allow(clippy::type_complexity)]
+fn collect(
+    sources: &[Source],
+) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>, Vec<ast::ModelItem>), Vec<LowerError>> {
     let mut errors = Vec::new();
     let mut fns = Vec::new();
     let mut helpers = Vec::new();
+    let mut models = Vec::new();
     for (i, src) in sources.iter().enumerate() {
         let file = match syn::parse_file(&src.text) {
             Ok(f) => f,
@@ -438,9 +669,10 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
             )
             .help(
                 "write `#[cfg_attr(anneal, anneal::spec(..))]`, `#[cfg_attr(anneal, \
-                 anneal::pure)]`, or `#[cfg_attr(anneal, anneal::vacuous_ok(..))]`; code that \
-                 is compiled only under `anneal` would make the specified crate differ from \
-                 the built one",
+                 anneal::pure)]`, `#[cfg_attr(anneal, anneal::model(..))]`, `#[cfg_attr(anneal, \
+                 anneal::invariant(..))]`, or `#[cfg_attr(anneal, anneal::vacuous_ok(..))]`; \
+                 code that is compiled only under `anneal` would make the specified crate differ \
+                 from the built one",
             );
             errors.push(LowerError { file: i, diag });
         }
@@ -460,8 +692,9 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
                     "this `anneal::` item is not in a position `anneal-spec-lower` reads",
                 )
                 .help(
-                    "write `#[anneal::...]` or `#[cfg_attr(anneal, anneal::...)]` on a free \
-                     function or impl method, and `anneal::external_spec!` at module level",
+                    "write `#[anneal::...]` or `#[cfg_attr(anneal, anneal::...)]` on a struct, \
+                     enum, free function, or impl method, and `anneal::external_spec!` at module \
+                     level",
                 )
             };
             errors.push(LowerError { file: i, diag });
@@ -473,6 +706,10 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
         helpers.extend(c.helpers.into_iter().map(|mut h| {
             h.file = i;
             h
+        }));
+        models.extend(c.models.into_iter().map(|mut m| {
+            m.file = i;
+            m
         }));
     }
     if !errors.is_empty() {
@@ -494,8 +731,6 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
     if !errors.is_empty() {
         return Err(errors);
     }
-    // A derived claim names one item, so it may not coincide with another
-    // item's derived claim (`a::b` and `a__b`) or with an explicit claim.
     let mut claims: BTreeMap<String, (Vec<&ast::SpecFn>, bool)> = BTreeMap::new();
     for f in &fns {
         let entry = claims.entry(f.claim_id()).or_default();
@@ -527,40 +762,36 @@ fn collect(sources: &[Source]) -> Result<(Vec<ast::SpecFn>, Vec<ast::PureFn>), V
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok((fns, helpers))
+    models.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((fns, helpers, models))
 }
 
-/// Parses and checks every item of `sources`, lowering helper references
-/// into `namespace`.
-fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerError>> {
-    let (fns, mut helpers) = collect(sources)?;
+fn analyze(
+    sources: &[Source],
+    namespace: &str,
+    crate_slug: Option<&str>,
+) -> Result<Analysis, Vec<LowerError>> {
+    let (fns, mut helpers, raw_models) = collect(sources)?;
     let mut errors = Vec::new();
 
-    // Helper signatures, duplicate names, and a call-graph order that puts
-    // every helper after the helpers it calls.
-    let mut sigs = BTreeMap::new();
+    // Detect duplicate helpers and compute call-graph order first.
+    let mut seen_helpers = BTreeSet::new();
     for h in &helpers {
-        if sigs.contains_key(&h.name) {
+        if !seen_helpers.insert(h.path.clone()) {
             errors.push(LowerError {
                 file: h.file,
                 diag: Diagnostic::new(
                     "E_ANNEAL_DUPLICATE_HELPER",
                     h.span,
-                    format!("`#[anneal::pure]` helper `{}` is defined twice", h.name),
+                    format!("`#[anneal::pure]` helper `{}` is defined twice", h.path),
                 ),
             });
-            continue;
         }
-        sigs.insert(
-            h.name.clone(),
-            check::HelperSig {
-                lean_name: check::helper_lean_name(namespace, &h.name),
-                params: h.params.iter().map(|p| p.ty).collect(),
-                ret: h.ret,
-            },
-        );
     }
-    helpers.sort_by(|a, b| a.name.cmp(&b.name));
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    helpers.sort_by(|a, b| a.path.cmp(&b.path));
     let order = match helper_order(&helpers) {
         Ok(o) => o,
         Err(e) => {
@@ -568,19 +799,83 @@ fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerErr
             return Err(errors);
         }
     };
+
     let runtime = check::Uses::default();
-    let mut helper_bodies = Vec::new();
-    for &idx in &order {
-        let h = &helpers[idx];
-        match check::lower_helper(h, &sigs, &runtime) {
-            Ok(body) => helper_bodies.push((idx, body)),
-            Err(d) => errors.push(LowerError { file: h.file, diag: d }),
+    // Bootstrap model carriers/types first (with empty helper map if needed),
+    // then elaborate helpers, then re-elaborate model custom `decode` and
+    // `invariant` clauses so helpers and models can reference one another!
+    let mut prelim_sigs = BTreeMap::new();
+    let known_model_paths: BTreeSet<String> = raw_models.iter().map(|m| m.path.clone()).collect();
+    for h in &helpers {
+        let mut rparams = Vec::new();
+        let mut ok_sig = true;
+        for p in &h.params {
+            match check::resolve_ty(&p.ty, &h.module, crate_slug, &known_model_paths, p.span) {
+                Ok(rt) => rparams.push(rt),
+                Err(_) => ok_sig = false,
+            }
+        }
+        if let Ok(rret) =
+            check::resolve_ty(&h.ret, &h.module, crate_slug, &known_model_paths, h.span)
+        {
+            if ok_sig {
+                let suffix = check::helper_decl_suffix(h);
+                let sig = check::HelperSig {
+                    decl_suffix: suffix.clone(),
+                    lean_name: check::helper_lean_name(namespace, &suffix),
+                    lean_pre_name: None,
+                    params: rparams,
+                    ret: rret,
+                    inline_exec: h.inline_exec,
+                };
+                prelim_sigs.insert(h.path.clone(), sig.clone());
+                prelim_sigs.entry(h.name.clone()).or_insert(sig);
+            }
         }
     }
 
+    let prelim_models =
+        match check::check_models(&raw_models, crate_slug, namespace, &prelim_sigs, &runtime) {
+            Ok(m) => m,
+            Err(ds) => {
+                return Err(ds.into_iter().map(|(file, diag)| LowerError { file, diag }).collect());
+            }
+        };
+
+    let mut sigs: BTreeMap<String, check::HelperSig> = BTreeMap::new();
+    let mut helper_bodies = Vec::new();
+    let mut mode_a_entries = Vec::new();
+    for &idx in &order {
+        let h = &helpers[idx];
+        match check::lower_helper(h, namespace, crate_slug, &prelim_models, &sigs, &runtime) {
+            Ok((mut lh, sig)) => {
+                sigs.insert(h.path.clone(), sig.clone());
+                sigs.entry(h.name.clone()).or_insert(sig);
+                if let Some(ve) = lh.verified_entry.take() {
+                    mode_a_entries.push(ve);
+                }
+                helper_bodies.push((idx, lh));
+            }
+            Err(d) => errors.push(LowerError { file: h.file, diag: d }),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // Re-elaborate models with finalized `sigs` (including `pure_pre_<canon>`
+    // guards from Mode-A/B helpers!).
+    let models = match check::check_models(&raw_models, crate_slug, namespace, &sigs, &runtime) {
+        Ok(m) => m,
+        Err(ds) => {
+            return Err(ds.into_iter().map(|(file, diag)| LowerError { file, diag }).collect());
+        }
+    };
+    let _ = ordered_models(&models, None)?;
+
     let mut lowered_fns = Vec::new();
     for f in &fns {
-        match check::lower_fn(f, &sigs, &runtime) {
+        match check::lower_fn(f, namespace, crate_slug, &models, &sigs, &runtime) {
             Ok(l) => lowered_fns.push(l),
             Err(ds) => errors.extend(ds.into_iter().map(|d| LowerError { file: f.file, diag: d })),
         }
@@ -588,12 +883,26 @@ fn analyze(sources: &[Source], namespace: &str) -> Result<Analysis, Vec<LowerErr
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(Analysis { helpers, order, sigs, helper_bodies, fns, lowered_fns, runtime })
+    Ok(Analysis {
+        raw_models,
+        models,
+        helpers,
+        order,
+        sigs,
+        helper_bodies,
+        mode_a_entries,
+        fns,
+        lowered_fns,
+        runtime,
+    })
 }
 
 fn helper_order(helpers: &[ast::PureFn]) -> Result<Vec<usize>, LowerError> {
-    let index: BTreeMap<&str, usize> =
-        helpers.iter().enumerate().map(|(i, h)| (h.name.as_str(), i)).collect();
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, h) in helpers.iter().enumerate() {
+        index.insert(h.path.as_str(), i);
+        index.entry(h.name.as_str()).or_insert(i);
+    }
     // 0 = unvisited, 1 = on the current path, 2 = done.
     let mut state = vec![0u8; helpers.len()];
     let mut order = Vec::new();
@@ -612,10 +921,10 @@ fn helper_order(helpers: &[ast::PureFn]) -> Result<Vec<usize>, LowerError> {
                     diag: Diagnostic::new(
                         "E_ANNEAL_PURE_RECURSION",
                         helpers[i].span,
-                        format!("`#[anneal::pure]` helper `{}` is recursive", helpers[i].name),
+                        format!("`#[anneal::pure]` helper `{}` is recursive", helpers[i].path),
                     )
-                    .help("profile v1 helpers must not call themselves, directly or indirectly"),
-                });
+                    .help("helpers must not call themselves, directly or indirectly"),
+                })
             }
             _ => {}
         }

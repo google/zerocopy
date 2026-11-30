@@ -132,4 +132,52 @@ anneal::external_spec! {
         ensures(|r| r == n),
     )]
     fn bounded(n: usize, d: usize) -> usize;
+
+    mod layout {
+        #[anneal::model]
+        pub enum CastType {
+            Prefix,
+            Suffix,
+        }
+    }
+
+    mod error {
+        #[anneal::model]
+        pub struct AllocError;
+    }
+
+    #[anneal::model]
+    #[anneal::invariant(self.len <= self.cap)]
+    pub struct SpanPair {
+        pub len: usize,
+        pub cap: usize,
+    }
+
+    #[anneal::pure]
+    fn cast_tag(c: layout::CastType) -> u8 {
+        match c {
+            layout::CastType::Prefix => 0u8,
+            layout::CastType::Suffix => 1u8,
+        }
+    }
+
+    #[anneal::spec(
+        requires(buf@.len() >= 2usize && s@.len < s@.cap),
+        ensures(|r|
+            old(s)@.len <= old(s)@.cap
+            && (if a@ == layout::CastType::Prefix {
+                r == (buf@[0] & 0x7fu8)
+            } else {
+                r == cast_tag(a@)
+            })
+            && forall(|Option: u8| (Option & 0u8) == 0u8)
+            && e@ == ()
+        ),
+    )]
+    fn model_and_slice_ops(
+        a: layout::CastType,
+        e: error::AllocError,
+        s: &mut SpanPair,
+        buf: &[u8],
+    ) -> u8;
 }

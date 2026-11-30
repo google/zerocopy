@@ -93,16 +93,24 @@ example : pure_flag_is False 0 :=
   ⟨fun h => absurd h id, fun _ => rfl⟩
 example : ¬ pure_flag_is True 0 := fun h => absurd (h.1 True.intro) (by decide)
 
--- `piecewise` (sorted fifth as `fn4`) lowers
+-- `piecewise` (sorted sixth as `fn5`) lowers
 -- `max_steps = if n > 100 { n } else { 100 }`.
 private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
   .scalar ⟨.i32, false, BitVec.ofNat 128 n⟩
 
-example : fn4_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
-example : fn4_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
+example : fn5_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
+example : fn5_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 6 items in `spec.rs`.
-example : specs.entries.length = 6 := rfl
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 7 items and 3 models in
+-- `spec.rs`, with zero `Classical.choice` or `sorryAx` dependencies.
+example : specs.entries.length = 7 := rfl
+example : specs.laws.length = 3 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
+example : pure_cast_tag Model_layout_C_CastType.«Prefix» = 0 := rfl
+example : pure_cast_tag Model_layout_C_CastType.«Suffix» = 1 := rfl
+example : inv_SpanPair { «len» := 2, «cap» := 5 } := by
+  unfold inv_SpanPair; decide
+example : ¬ inv_SpanPair { «len» := 6, «cap» := 5 } := by
+  unfold inv_SpanPair; decide
 
 end Spec.Check

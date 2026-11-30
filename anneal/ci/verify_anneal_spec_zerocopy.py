@@ -27,7 +27,12 @@ if _CI_DIR not in sys.path:
     sys.path.append(_CI_DIR)
 
 import anneal_ci_lib
-from verify_zerocopy import env_tool, is_safe_relative_filename, validate_receipt
+from verify_zerocopy import (
+    _strip_lean_comments_and_strings,
+    env_tool,
+    is_safe_relative_filename,
+    validate_receipt,
+)
 
 
 def load_strict_json(text):
@@ -699,15 +704,31 @@ def verify_unit(arguments, unit_dir, request, artifacts_root):
     (artifacts_root / f"{unit_dir.name}.stderr").write_text(
         proc.stderr, encoding="utf-8"
     )
+    spec_text = _strip_lean_comments_and_strings(
+        _specification_path(unit_dir).read_text(encoding="utf-8")
+    )
+    expected_profile = (
+        2
+        if re.search(r"\bSpecsV2\b|\.unbridgedSemantics\b", spec_text)
+        else 1
+    )
+    sc_path = unit_dir / "spec-surface.golden.json"
+    expected_sc_sha = (
+        anneal_ci_lib.sha256_file(sc_path, reject_symlink=True)
+        if sc_path.is_file()
+        else None
+    )
     receipt = validate_receipt(
         unit_dir.name,
         proc.returncode,
         proc.stdout,
         proc.stderr,
         request["scope"]["roots"],
-        expected_profile=1,
+        expected_profile=expected_profile,
         expected_spec_decl=request["proof"]["specification"],
         expected_proof_thm=request["proof"]["theorem"],
+        expected_envelope=expected_sc_sha is not None,
+        expected_spec_closure_sha256=expected_sc_sha,
     )
     return unit_dir.name, {
         "status": receipt["status"],

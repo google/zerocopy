@@ -16,8 +16,8 @@
 //! when `cfg(anneal)` is unset, or keep specifications in companion files
 //! read only by `anneal-spec-lower`.
 //!
-//! Type checking needs the whole specification unit (helpers, other items),
-//! so it happens in `anneal-spec-lower`, not here.
+//! Type checking needs the whole specification unit (helpers, models, other
+//! items), so it happens in `anneal-spec-lower`, not here.
 
 use proc_macro::TokenStream;
 use proc_macro2::Span;
@@ -52,6 +52,75 @@ pub fn pure(attr: TokenStream, item: TokenStream) -> TokenStream {
         );
         let err = proc_macro2::TokenStream::from(error(d));
         let item2 = proc_macro2::TokenStream::from(item);
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
+/// `#[anneal::model]` or `#[anneal::model(card = ..., ty = ..., decode(...))]`.
+#[proc_macro_attribute]
+pub fn model(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let item2 = proc_macro2::TokenStream::from(item.clone());
+    if let Err(d) = anneal_spec_lower::parse::check_model_syntax(attr, Span::call_site()) {
+        let err = proc_macro2::TokenStream::from(error(d));
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
+/// `#[anneal::invariant(Expr)]`: attaches a type invariant predicate to a
+/// modeled `struct` or `enum` (repeatable; conjoined in source order).
+#[proc_macro_attribute]
+pub fn invariant(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let item2 = proc_macro2::TokenStream::from(item.clone());
+    if let Err(d) = anneal_spec_lower::parse::check_invariant_syntax(attr, Span::call_site()) {
+        let err = proc_macro2::TokenStream::from(error(d));
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
+/// `#[anneal::trait_spec]`: marks a trait specification bundle (lowered in
+/// Phase 2a).
+#[proc_macro_attribute]
+pub fn trait_spec(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        let d = anneal_spec_lower::Diagnostic::new(
+            "E_ANNEAL_SPEC_SYNTAX",
+            Span::call_site(),
+            "`anneal::trait_spec` takes no arguments",
+        );
+        let err = proc_macro2::TokenStream::from(error(d));
+        let item2 = proc_macro2::TokenStream::from(item);
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
+/// `#[anneal::law(ident, Expr)]`: declares a trait law inside
+/// `#[anneal::trait_spec]` (lowered in Phase 2a).
+#[proc_macro_attribute]
+pub fn law(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let item2 = proc_macro2::TokenStream::from(item.clone());
+    if let Err(d) = anneal_spec_lower::parse::check_law_syntax(attr, Span::call_site()) {
+        let err = proc_macro2::TokenStream::from(error(d));
+        return quote!(#err #item2).into();
+    }
+    item
+}
+
+/// `#[anneal::lender_footprint(|self| Expr)]`: declares a mutable byte-span
+/// footprint inside `#[anneal::trait_spec]` (lowered in Phase 2a).
+#[proc_macro_attribute]
+pub fn lender_footprint(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    let item2 = proc_macro2::TokenStream::from(item.clone());
+    if let Err(d) = anneal_spec_lower::parse::check_lender_footprint_syntax(attr, Span::call_site())
+    {
+        let err = proc_macro2::TokenStream::from(error(d));
         return quote!(#err #item2).into();
     }
     item
