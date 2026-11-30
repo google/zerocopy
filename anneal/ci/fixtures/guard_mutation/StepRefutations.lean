@@ -522,6 +522,38 @@ theorem refute_step_v2_int_from_le_bytes_array_len :
       (.int .i16 false) = .error .unsupported :=
   rfl
 
+/-- Guard `step_v2_int_from_be_bytes_array_len`: `intFromBeBytes` rejects a
+byte array whose length disagrees with `w.byteSize` as `.unsupported`. -/
+theorem refute_step_v2_int_from_be_bytes_array_len :
+    execCoreCallOp MemoryState.empty (.intFromBeBytes .i16 false)
+      [(.array (.int .i8 false) 1, .array [.scalar ⟨.i8, false, 0x12⟩])]
+      (.int .i16 false) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_int_from_ne_bytes_array_len`: `intFromNeBytes` rejects a
+byte array whose length disagrees with `w.byteSize` as `.unsupported`. -/
+theorem refute_step_v2_int_from_ne_bytes_array_len :
+    execCoreCallOp MemoryState.empty (.intFromNeBytes .i16 false)
+      [(.array (.int .i8 false) 1, .array [.scalar ⟨.i8, false, 0x34⟩])]
+      (.int .i16 false) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_int_to_be_bytes_sig`: `intToBeBytes` rejects mismatched
+destination array length as `.unsupported`. -/
+theorem refute_step_v2_int_to_be_bytes_sig :
+    execCoreCallOp MemoryState.empty (.intToBeBytes .i16 false)
+      [(.int .i16 false, .scalar ⟨.i16, false, 0x1234⟩)]
+      (.array (.int .i8 false) 4) = .error .unsupported :=
+  rfl
+
+/-- Guard `step_v2_int_to_ne_bytes_sig`: `intToNeBytes` rejects mismatched
+destination array length as `.unsupported`. -/
+theorem refute_step_v2_int_to_ne_bytes_sig :
+    execCoreCallOp MemoryState.empty (.intToNeBytes .i16 false)
+      [(.int .i16 false, .scalar ⟨.i16, false, 0x1234⟩)]
+      (.array (.int .i8 false) 4) = .error .unsupported :=
+  rfl
+
 /-- Anti-overreach canary: the same `get_unchecked` calls (`RangeTo`,
 `RangeFrom`, and `Range`) on a `&[u8]` input over `.shared` succeed. -/
 theorem positive_step_v2_get_unchecked_shared_input :
@@ -4325,13 +4357,31 @@ theorem positive_core_scalar_ops_canaries :
         .array [.scalar ⟨.i8, false, 0x34⟩, .scalar ⟨.i8, false, 0x12⟩])]
       (.int .i16 false) =
       .ok (.scalar ⟨.i16, false, 0x1234⟩) ∧
+    execCoreCallOp MemoryState.empty (.intToBeBytes .i16 false)
+      [(.int .i16 false, .scalar ⟨.i16, false, 0x1234⟩)]
+      (.array (.int .i8 false) 2) =
+      .ok (.array [.scalar ⟨.i8, false, 0x12⟩, .scalar ⟨.i8, false, 0x34⟩]) ∧
+    execCoreCallOp MemoryState.empty (.intFromBeBytes .i16 false)
+      [(.array (.int .i8 false) 2,
+        .array [.scalar ⟨.i8, false, 0x12⟩, .scalar ⟨.i8, false, 0x34⟩])]
+      (.int .i16 false) =
+      .ok (.scalar ⟨.i16, false, 0x1234⟩) ∧
+    execCoreCallOp MemoryState.empty (.intToNeBytes .i16 false)
+      [(.int .i16 false, .scalar ⟨.i16, false, 0x1234⟩)]
+      (.array (.int .i8 false) 2) =
+      .ok (.array [.scalar ⟨.i8, false, 0x34⟩, .scalar ⟨.i8, false, 0x12⟩]) ∧
+    execCoreCallOp MemoryState.empty (.intFromNeBytes .i16 false)
+      [(.array (.int .i8 false) 2,
+        .array [.scalar ⟨.i8, false, 0x34⟩, .scalar ⟨.i8, false, 0x12⟩])]
+      (.int .i16 false) =
+      .ok (.scalar ⟨.i16, false, 0x1234⟩) ∧
     execCoreCallOp sharedInitU16x2Mem .sliceGetUncheckedIndex
       [(.ref .shared (.slice (.int .i16 false)),
         .slicePtr ⟨some 1, 0, .isize⟩ 2),
        (.int .isize false, .scalar ⟨.isize, false, 1⟩)]
       (.ref .shared (.int .i16 false)) =
       .ok (.ptr ⟨some 1, 2, .isize⟩) :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Guard `step_v2_get_unchecked_index_in_mut`: `get_unchecked(idx)` on a
 `&mut [u8]` input over a `.shared` allocation faults with `.undefined` even

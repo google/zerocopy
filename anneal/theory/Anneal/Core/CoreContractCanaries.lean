@@ -1358,6 +1358,44 @@ theorem canary_array_index_range_and_range_from :
       ⟨none, 1, .isize⟩ 0 0 = .error .unsupported :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Big-endian and native-endian integer byte conversions (`intToBeBytes`,
+`intFromBeBytes`, `intToNeBytes`, `intFromNeBytes`) produce and decode exact
+byte sequences on unsigned and signed multi-byte integers, and fail closed on
+array-length and type mismatches. -/
+theorem canary_core_be_ne_bytes :
+    let u32Val := Val.scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩
+    let beBytes4 := Val.array
+      [canaryU8Val 0x12, canaryU8Val 0x34, canaryU8Val 0x56, canaryU8Val 0x78]
+    let neBytes4 := Val.array
+      [canaryU8Val 0x78, canaryU8Val 0x56, canaryU8Val 0x34, canaryU8Val 0x12]
+    let arr4Ty := MirTy.array canaryU8Ty 4
+    let i16Ty := MirTy.int .i16 true
+    let i16Neg2 := Val.scalar ⟨.i16, true, BitVec.ofNat 128 0xfffe⟩
+    let beNeg2 := Val.array [canaryU8Val 0xff, canaryU8Val 0xfe]
+    let neNeg2 := Val.array [canaryU8Val 0xfe, canaryU8Val 0xff]
+    let arr2Ty := MirTy.array canaryU8Ty 2
+    execCoreCallWithMem MemoryState.empty (.intToBeBytes .i32 false)
+      [(canaryU32Ty, u32Val)] arr4Ty = .ok (beBytes4, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromBeBytes .i32 false)
+      [(arr4Ty, beBytes4)] canaryU32Ty = .ok (u32Val, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intToNeBytes .i32 false)
+      [(canaryU32Ty, u32Val)] arr4Ty = .ok (neBytes4, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromNeBytes .i32 false)
+      [(arr4Ty, neBytes4)] canaryU32Ty = .ok (u32Val, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intToBeBytes .i16 true)
+      [(i16Ty, i16Neg2)] arr2Ty = .ok (beNeg2, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromBeBytes .i16 true)
+      [(arr2Ty, beNeg2)] i16Ty = .ok (i16Neg2, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intToNeBytes .i16 true)
+      [(i16Ty, i16Neg2)] arr2Ty = .ok (neNeg2, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromNeBytes .i16 true)
+      [(arr2Ty, neNeg2)] i16Ty = .ok (i16Neg2, MemoryState.empty) ∧
+    execCoreCallWithMem MemoryState.empty (.intFromBeBytes .i32 false)
+      [(arr2Ty, beNeg2)] canaryU32Ty = .error .unsupported ∧
+    execCoreCallWithMem MemoryState.empty (.intToNeBytes .i32 false)
+      [(canaryU32Ty, u32Val)] arr2Ty = .error .unsupported :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end Anneal.Core
 
 end

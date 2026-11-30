@@ -2260,7 +2260,8 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .numOverflowingSub _ _ | .numOverflowingMul _ _
               | .cmpMin _ _ | .cmpMax _ _ | .memSizeOf _ | .optionIsSome _
               | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
-              | .intFromLeBytes _ _ | .panicAbort | .vecNew _
+              | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
+              | .intToNeBytes _ _ | .intFromNeBytes _ _ | .panicAbort | .vecNew _
               | .defaultVal _ =>
                 "uninitialized or invalid value undefined: Trusted.MirSemantics.FaultKind.undefined"
             | .error _ =>

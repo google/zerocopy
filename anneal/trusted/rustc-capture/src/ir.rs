@@ -2172,6 +2172,10 @@ pub enum CoreCallOp {
     UsizeUncheckedSub,
     IntToLeBytes { int_ty: IntTy },
     IntFromLeBytes { int_ty: IntTy },
+    IntToBeBytes { int_ty: IntTy },
+    IntFromBeBytes { int_ty: IntTy },
+    IntToNeBytes { int_ty: IntTy },
+    IntFromNeBytes { int_ty: IntTy },
     ArrayEq { elem: Ty, len: usize },
     VecNew { elem: Ty },
     VecWithCapacity { elem: Ty },
@@ -2354,6 +2358,10 @@ impl Terminator {
                     | CoreCallOp::UsizeUncheckedSub
                     | CoreCallOp::IntToLeBytes { .. }
                     | CoreCallOp::IntFromLeBytes { .. }
+                    | CoreCallOp::IntToBeBytes { .. }
+                    | CoreCallOp::IntFromBeBytes { .. }
+                    | CoreCallOp::IntToNeBytes { .. }
+                    | CoreCallOp::IntFromNeBytes { .. }
                     | CoreCallOp::PanicAbort
                     | CoreCallOp::VecLen
                     | CoreCallOp::VecPush
@@ -3911,26 +3919,34 @@ impl Body {
                                 } => {}
                         (CoreCallOp::UsizeUncheckedSub, [l_ty, r_ty])
                             if *l_ty == usize_ty && *r_ty == usize_ty && dst_ty == usize_ty => {}
-                        (CoreCallOp::IntToLeBytes { int_ty }, [arg_ty])
-                            if *arg_ty == Ty::Int(*int_ty)
-                                && dst_ty
-                                    == Ty::Array {
-                                        elem: Box::new(Ty::Int(IntTy {
-                                            width: IntWidth::I8,
-                                            signed: false,
-                                        })),
-                                        len: (int_ty.width.bits() / 8) as usize,
-                                    } => {}
-                        (CoreCallOp::IntFromLeBytes { int_ty }, [arg_ty])
-                            if *arg_ty
+                        (
+                            CoreCallOp::IntToLeBytes { int_ty }
+                            | CoreCallOp::IntToBeBytes { int_ty }
+                            | CoreCallOp::IntToNeBytes { int_ty },
+                            [arg_ty],
+                        ) if *arg_ty == Ty::Int(*int_ty)
+                            && dst_ty
                                 == Ty::Array {
                                     elem: Box::new(Ty::Int(IntTy {
                                         width: IntWidth::I8,
                                         signed: false,
                                     })),
                                     len: (int_ty.width.bits() / 8) as usize,
-                                }
-                                && dst_ty == Ty::Int(*int_ty) => {}
+                                } => {}
+                        (
+                            CoreCallOp::IntFromLeBytes { int_ty }
+                            | CoreCallOp::IntFromBeBytes { int_ty }
+                            | CoreCallOp::IntFromNeBytes { int_ty },
+                            [arg_ty],
+                        ) if *arg_ty
+                            == Ty::Array {
+                                elem: Box::new(Ty::Int(IntTy {
+                                    width: IntWidth::I8,
+                                    signed: false,
+                                })),
+                                len: (int_ty.width.bits() / 8) as usize,
+                            }
+                            && dst_ty == Ty::Int(*int_ty) => {}
                         (
                             CoreCallOp::ArrayEq { elem, len },
                             [
@@ -4811,6 +4827,10 @@ impl Body {
                         | CoreCallOp::UsizeUncheckedSub
                         | CoreCallOp::IntToLeBytes { .. }
                         | CoreCallOp::IntFromLeBytes { .. }
+                        | CoreCallOp::IntToBeBytes { .. }
+                        | CoreCallOp::IntFromBeBytes { .. }
+                        | CoreCallOp::IntToNeBytes { .. }
+                        | CoreCallOp::IntFromNeBytes { .. }
                         | CoreCallOp::VecLen
                         | CoreCallOp::VecPush
                         | CoreCallOp::VecResize
@@ -11593,59 +11613,79 @@ mod tests {
             .is_err()
         );
 
-        // 3. `IntFromLeBytes`: exact `[u8; bits / 8] -> Int(int_ty)` checks.
+        // 3. `Int{From,To}{Le,Be,Ne}Bytes`: exact
+        // `[u8; bits / 8] <-> Int(int_ty)` checks.
         let byte_arr = |len: usize| Ty::Array { elem: Box::new(u8_ty()), len };
-        assert!(
-            call_body(
-                u8_ty(),
-                vec![byte_arr(1)],
-                CoreCallOp::IntFromLeBytes { int_ty: IntTy { width: IntWidth::I8, signed: false } },
-            )
-            .is_ok()
-        );
-        assert!(
-            call_body(
-                u16_ty.clone(),
-                vec![byte_arr(2)],
-                CoreCallOp::IntFromLeBytes { int_ty: u16_ity },
-            )
-            .is_ok()
-        );
-        assert!(
-            call_body(
-                i64_ty.clone(),
-                vec![byte_arr(8)],
-                CoreCallOp::IntFromLeBytes { int_ty: i64_ity },
-            )
-            .is_ok()
-        );
-        for (label, dst_ty, arg_tys) in [
-            ("from_le_len_zero_mod8", u16_ty.clone(), vec![byte_arr(0)]),
-            ("from_le_len_short", u16_ty.clone(), vec![byte_arr(1)]),
-            ("from_le_len_long", u16_ty.clone(), vec![byte_arr(4)]),
-            ("from_le_len_mul8", u16_ty.clone(), vec![byte_arr(128)]),
+        for (prefix, mk_from, mk_to) in [
             (
-                "from_le_signed_byte_elem",
-                u16_ty.clone(),
-                vec![Ty::Array { elem: Box::new(i8_ty), len: 2 }],
+                "le",
+                (|int_ty| CoreCallOp::IntFromLeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
+                (|int_ty| CoreCallOp::IntToLeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
             ),
             (
-                "from_le_u16_elem",
-                u16_ty.clone(),
-                vec![Ty::Array { elem: Box::new(u16_ty.clone()), len: 2 }],
+                "be",
+                (|int_ty| CoreCallOp::IntFromBeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
+                (|int_ty| CoreCallOp::IntToBeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
             ),
-            ("from_le_non_array_arg", u16_ty.clone(), vec![u16_ty.clone()]),
-            ("from_le_bad_dst_width", u32_ty(), vec![byte_arr(2)]),
-            ("from_le_bad_dst_sign", i16_ty.clone(), vec![byte_arr(2)]),
-            ("from_le_empty_args", u16_ty.clone(), vec![]),
-            ("from_le_two_args", u16_ty.clone(), vec![byte_arr(2), byte_arr(2)]),
+            (
+                "ne",
+                (|int_ty| CoreCallOp::IntFromNeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
+                (|int_ty| CoreCallOp::IntToNeBytes { int_ty }) as fn(IntTy) -> CoreCallOp,
+            ),
         ] {
-            assert_invalid_call(
-                label,
-                dst_ty,
-                arg_tys,
-                CoreCallOp::IntFromLeBytes { int_ty: u16_ity },
-            );
+            let u8_ity = IntTy { width: IntWidth::I8, signed: false };
+            assert!(call_body(u8_ty(), vec![byte_arr(1)], mk_from(u8_ity)).is_ok());
+            assert!(call_body(u16_ty.clone(), vec![byte_arr(2)], mk_from(u16_ity)).is_ok());
+            assert!(call_body(i64_ty.clone(), vec![byte_arr(8)], mk_from(i64_ity)).is_ok());
+            assert!(call_body(byte_arr(1), vec![u8_ty()], mk_to(u8_ity)).is_ok());
+            assert!(call_body(byte_arr(2), vec![u16_ty.clone()], mk_to(u16_ity)).is_ok());
+            assert!(call_body(byte_arr(8), vec![i64_ty.clone()], mk_to(i64_ity)).is_ok());
+            for (label, dst_ty, arg_tys) in [
+                ("len_zero_mod8", u16_ty.clone(), vec![byte_arr(0)]),
+                ("len_short", u16_ty.clone(), vec![byte_arr(1)]),
+                ("len_long", u16_ty.clone(), vec![byte_arr(4)]),
+                ("len_mul8", u16_ty.clone(), vec![byte_arr(128)]),
+                (
+                    "signed_byte_elem",
+                    u16_ty.clone(),
+                    vec![Ty::Array { elem: Box::new(i8_ty.clone()), len: 2 }],
+                ),
+                (
+                    "u16_elem",
+                    u16_ty.clone(),
+                    vec![Ty::Array { elem: Box::new(u16_ty.clone()), len: 2 }],
+                ),
+                ("non_array_arg", u16_ty.clone(), vec![u16_ty.clone()]),
+                ("bad_dst_width", u32_ty(), vec![byte_arr(2)]),
+                ("bad_dst_sign", i16_ty.clone(), vec![byte_arr(2)]),
+                ("empty_args", u16_ty.clone(), vec![]),
+                ("two_args", u16_ty.clone(), vec![byte_arr(2), byte_arr(2)]),
+            ] {
+                assert_invalid_call(
+                    &format!("from_{prefix}_{label}"),
+                    dst_ty,
+                    arg_tys,
+                    mk_from(u16_ity),
+                );
+            }
+            for (label, dst_ty, arg_tys) in [
+                ("bad_dst_len", byte_arr(4), vec![u16_ty.clone()]),
+                ("bad_arg_width", byte_arr(2), vec![u32_ty()]),
+                ("bad_arg_sign", byte_arr(2), vec![i16_ty.clone()]),
+                (
+                    "bad_dst_elem",
+                    Ty::Array { elem: Box::new(i8_ty.clone()), len: 2 },
+                    vec![u16_ty.clone()],
+                ),
+                ("empty_args", byte_arr(2), vec![]),
+            ] {
+                assert_invalid_call(
+                    &format!("to_{prefix}_{label}"),
+                    dst_ty,
+                    arg_tys,
+                    mk_to(u16_ity),
+                );
+            }
         }
 
         // 4. `NumNextMultipleOf` and `NumDivCeil` (unsigned-only, `Int(ity)`

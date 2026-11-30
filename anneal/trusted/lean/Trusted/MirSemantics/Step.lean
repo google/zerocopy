@@ -4219,6 +4219,24 @@ signature, and any mismatch is `.unsupported`.
   > "pub const fn from_le_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
   >     Self::from_le(Self::from_ne_bytes(bytes))
   > }"
+- `.intToBeBytes` / `.intFromBeBytes`: convert between an integer and its
+  big-endian `[u8; size_of::<Self>()]` representation via `encodeUInt .big` /
+  `decodeUInt .big`, matching `to_be_bytes` / `from_be_bytes` in
+  `library/core/src/num/{uint_macros,int_macros}.rs` (same pin):
+
+  > "pub const fn to_be_bytes(self) -> [u8; size_of::<Self>()] {
+  >     self.to_be().to_ne_bytes()
+  > }"
+  > "pub const fn from_be_bytes(bytes: [u8; size_of::<Self>()]) -> Self {
+  >     Self::from_be(Self::from_ne_bytes(bytes))
+  > }"
+- `.intToNeBytes` / `.intFromNeBytes`: convert between an integer and its
+  target-native `[u8; size_of::<Self>()]` representation via
+  `encodeUInt profileV2TargetEndian` / `decodeUInt profileV2TargetEndian`
+  (where `profileV2TargetEndian = .little` matches the 64-bit little-endian
+  target enforced by `checked_target_profile` and `core_num_bytes_op` in
+  `anneal-rustc-capture`), matching `to_ne_bytes` / `from_ne_bytes` in
+  `library/core/src/num/{uint_macros,int_macros}.rs` (same pin).
 - `.memSizeOf`: returns `lay.size` from `layoutOfTyV2 ty` for sized Profile v2
   types, matching `library/core/src/mem/mod.rs:373-375` (same pin). A size of
   `isize::MAX + 1` bytes or more, which `rustc`'s layout computation rejects,
@@ -4351,6 +4369,42 @@ noncomputable def execCoreCallOp (m : MemoryState) (op : CoreCallOp)
       | some bs =>
         let raw := natOfLeBytes bs
         .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
+  | .intToBeBytes w s, [(.int argW argS, .scalar sv)] =>
+    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||
+        s != argS || sv.signed != s ||
+        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then
+      .error .unsupported
+    else
+      let bytes := encodeUInt .big w.byteSize sv.bits.toNat
+      .ok (.array (bytes.map (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
+  | .intFromBeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match byteArrayVals? vs with
+      | none => .error .unsupported
+      | some bs =>
+        let raw := decodeUInt .big bs
+        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
+  | .intToNeBytes w s, [(.int argW argS, .scalar sv)] =>
+    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||
+        s != argS || sv.signed != s ||
+        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then
+      .error .unsupported
+    else
+      let bytes := encodeUInt profileV2TargetEndian w.byteSize sv.bits.toNat
+      .ok (.array (bytes.map (fun b => .scalar ⟨.i8, false, BitVec.ofNat 128 b.toNat⟩)))
+  | .intFromNeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>
+    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||
+        !MirTy.beq dstTy (.int w s) then
+      .error .unsupported
+    else
+      match byteArrayVals? vs with
+      | none => .error .unsupported
+      | some bs =>
+        let raw := decodeUInt profileV2TargetEndian bs
+        .ok (.scalar ⟨w, s, truncateBits w (BitVec.ofNat 128 raw)⟩)
   | .memSizeOf ty, [] =>
     if !MirTy.beq dstTy (.int .isize false) || isUnsizedTy ty ||
         !isSupportedV2LocalTy ty then
@@ -4431,6 +4485,8 @@ noncomputable def execCoreCallWithMem (m : MemoryState) (op : CoreCallOp)
   match op with
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
+  | .intToBeBytes _ _ | .intFromBeBytes _ _
+  | .intToNeBytes _ _ | .intFromNeBytes _ _
   | .usizeUncheckedSub | .intToLeBytes _ _ | .intFromLeBytes _ _ | .memSizeOf _
   | .arrayEq _ _
   | .partialEqNe _ =>

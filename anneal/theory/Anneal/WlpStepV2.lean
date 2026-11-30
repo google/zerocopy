@@ -351,6 +351,8 @@ theorem WlpV2.coreCall {p : Program} {body : Body} {bb : BasicBlock}
         | optionIsNone _ | optionTake _ | optionUnwrap _ | defaultVal _
         | refIntPartialEq _ _ _ | unitPartialEq _ | ptrAdd _ _
         | usizeUncheckedSub | intToLeBytes _ _ | intFromLeBytes _ _
+        | intToBeBytes _ _ | intFromBeBytes _ _
+        | intToNeBytes _ _ | intFromNeBytes _ _
         | arrayEq _ _ | panicAbort | vecNew _ | vecWithCapacity _ | vecLen
         | vecPush | vecResize | vecExtendFromSlice | vecIndex | vecIndexMut
         | vecDeref | vecDerefMut | vecReserve | boxFromVec | boxDeref
