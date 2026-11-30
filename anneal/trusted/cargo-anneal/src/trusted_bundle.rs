@@ -205,9 +205,9 @@ pub const PROVENANCE_SOURCES: &[&str] = &[
 ];
 
 /// Describes what the Pass 2 provenance does and does not certify, matching
-/// `docs/mir-correspondence-design.md`: the kernel checks only the Profile v1
-/// operational execution rules of `Trusted/MirSemantics*` against a locked
-/// claim, while its theorem-stating surface, shared model types,
+/// `docs/trust/mir-correspondence-design.md`: the kernel checks only the
+/// Profile v1 operational execution rules of `Trusted/MirSemantics*` against a
+/// locked claim, while its theorem-stating surface, shared model types,
 /// correspondence adapter, unlocked MiniRust claims, and unlocked
 /// domain-relativized Profile v2 machine/claim definitions remain
 /// human-audited.

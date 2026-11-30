@@ -11,7 +11,7 @@ those terms. -->
 > **Status: Target architecture, partly implemented.**
 >
 > **Shipped today:** out-of-line `Spec.lean` modules over the scalar MIR
-> profile (`UnitTheorem` and `CrateTheorem`; see [alpha guide](alpha.md),
+> profile (`UnitTheorem` and `CrateTheorem`; see [alpha guide](../alpha.md),
 > [`#4095`](https://github.com/google/zerocopy/issues/4095)); the contract
 > core in `Trusted.MirSemantics.Contract` (`EffectMask`, `FnContract`,
 > `ContractSignature`, `BodyContractSatisfied`, `ContractPreInhabited`,
@@ -35,7 +35,7 @@ specifications (`core::contracts`, `anodized`, or thin `anneal-spec`
 attributes) while supporting rich out-of-line Lean 4 mathematical models
 (`Spec.lean`) when needed—without duplicating Rust semantics inside
 `trusted/lean/` and without fracturing the human review surface defined in
-[`THREAT_MODEL.md`](../THREAT_MODEL.md).
+[`THREAT_MODEL.md`](../../THREAT_MODEL.md).
 
 Two architectural pillars achieve this together:
 
@@ -326,7 +326,7 @@ closure MUST include:
    before merge.
 2. **Closes the inline-vs-out-of-line audit split:** Inline Rust contracts give
    developers low-friction local authoring, while the always-rendered golden
-   closure preserves [`THREAT_MODEL.md`](../THREAT_MODEL.md)'s bounded
+   closure preserves [`THREAT_MODEL.md`](../../THREAT_MODEL.md)'s bounded
    two-surface review boundary: reviewers inspect only the rendered golden spec
    closure and the Receipt v3 TCB audit log, never `Proof/*.lean`.
 3. **Neutralizes hasty-reader and macro-expansion surprises:** Rendering the

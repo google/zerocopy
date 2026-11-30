@@ -9,7 +9,7 @@ those terms. -->
 # lean-miri source provenance
 
 Anneal vendors the Lean implementation and its authenticated pin. The
-[source lock](../vendor/lean-miri/upstream/source-lock.json) describes
+[source lock](../../vendor/lean-miri/upstream/source-lock.json) describes
 the reference source snapshot in the pinned upstream lean-miri checkout.
 The acquisition scripts, reference source trees, and release archives
 live upstream. Zerocopy's proof checks consume the separately pinned

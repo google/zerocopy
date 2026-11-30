@@ -34,9 +34,10 @@ surfaces of a reference-interpreter correspondence proof:
    (`RefDiverges → Diverges`)—plus choice-prefix reflection
    (`RefValidPrefixAtChoices → ValidPrefixAtChoices`, mirroring
    `CorrespondenceAtChoicesClaim`) in `SafetyRefinementAtChoicesBundle`—matching
-   the backward-simulation terminology of `docs/mir-correspondence-design.md`
-   and `InitAndSim`. These minimal fields alone rule out unsound acceptance of
-   reference faults (`RefReachesOutcome .ub → ¬ WellFormed` and
+   the backward-simulation terminology of
+   `docs/trust/mir-correspondence-design.md` and `InitAndSim`. These minimal
+   fields alone rule out unsound acceptance of reference faults
+   (`RefReachesOutcome .ub → ¬ WellFormed` and
    `RefReachesOutcome .blocked → ¬ WellFormed`) and transfer partial correctness
    (`SatisfiesPost`), valid/invalid choice prefixes, and termination
    (`¬ Diverges`) from $M_{\text{anneal}}$ to $M_{\text{ref}}$.

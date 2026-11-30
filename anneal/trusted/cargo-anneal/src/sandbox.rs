@@ -11,8 +11,9 @@
 //!
 //! Shared between `cargo-anneal` and `anneal-audit` so both target verification
 //! and repository Pass 2 correspondence verification compile from one
-//! declarative [`SandboxPolicy`]. See `docs/elaborator-containment-design.md`
-//! Section 3 for the threat model and empirical rationale.
+//! declarative [`SandboxPolicy`]. See
+//! `docs/trust/elaborator-containment-design.md` Section 3 for the threat model
+//! and empirical rationale.
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};

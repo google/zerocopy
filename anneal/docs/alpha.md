@@ -42,9 +42,9 @@ On Linux, `ExecSeal` isolates target Lean preflight, elaboration, and audit by
 default inside Tier 1 `linux_bwrap` or Tier 2 `linux_landlock_seccomp`
 (recorded in `elaboration_sandbox`, failing closed when unavailable unless
 `--allow-unsandboxed-elaboration` is passed; see
-[elaborator containment](elaborator-containment-design.md)). Rust compilation
-(`rustc`) still runs as the caller, so supply a separate isolated execution
-environment when processing untrusted Rust crates or build scripts, on
+[elaborator containment](trust/elaborator-containment-design.md)). Rust
+compilation (`rustc`) still runs as the caller, so supply a separate isolated
+execution environment when processing untrusted Rust crates or build scripts, on
 non-Linux hosts, or with `--allow-unsandboxed-elaboration`.
 
 ## Try a proof

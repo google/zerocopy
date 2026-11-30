@@ -14,9 +14,9 @@ those terms. -->
 > `cargo-anneal` supports `verify --request`, `verify --manifest-path`, and
 > `verify rustc` on x86-64 Linux with monolithic local `ExecSeal` containment
 > (`linux_bwrap` or `linux_landlock_seccomp`), Receipt Schema v3, and the
-> decoupled [`theory/bundle-manifest.json`](../theory/bundle-manifest.json)
-> manifest pinned to Lean `v4.34.1` (see [alpha guide](alpha.md) and
-> [elaborator containment](elaborator-containment-design.md)).
+> decoupled [`theory/bundle-manifest.json`](../../theory/bundle-manifest.json)
+> manifest pinned to Lean `v4.34.1` (see [alpha guide](../alpha.md) and
+> [elaborator containment](../trust/elaborator-containment-design.md)).
 >
 > **Target architecture described here:** The build-system-agnostic
 > five-phase split-action contract, orthogonal `kernel_verdict` vs.
@@ -62,7 +62,7 @@ Five invariants govern build-system integration across all supported ecosystems:
    build, for example one with debug assertions on, or one with overflow
    checks on when capture ran without `--overflow-checks`; see [Capture
    profile and the binary
-   seam](trust-model.md#capture-profile-and-the-binary-seam).
+   seam](../trust-model.md#capture-profile-and-the-binary-seam).
 2. **Build-action-native execution (no host-test platform inversion):** All
    verification phases run as build actions (`cfg = "exec"` tools operating on
    target-configured Rust inputs) that emit an immutable Receipt v3 artifact.
@@ -168,7 +168,7 @@ Five invariants govern build-system integration across all supported ecosystems:
   `--overflow-checks` lacks, and one with debug assertions on can contain
   `debug_assert!` checks and `cfg(debug_assertions)` code that capture never
   saw; see [Capture profile and the binary
-  seam](trust-model.md#capture-profile-and-the-binary-seam).
+  seam](../trust-model.md#capture-profile-and-the-binary-seam).
 - **Zero-LLVM `required_consts` enforcement (`Phase 1`):** Running with
   `--emit=metadata` avoids LLVM codegen overhead, but metadata-only compilation
   can otherwise skip const-evaluation errors in monomorphic items. Inside
@@ -378,14 +378,14 @@ universal Git-tracked lockfile. Anneal separates manifests into three layers:
 
 | Layer | Path | Tracked in Git? | Role |
 | :--- | :--- | :---: | :--- |
-| **Layer 1: Cargo theory bundle** | [`anneal/theory/bundle-manifest.json`](../theory/bundle-manifest.json) | Yes (shipped) | Sorted SHA-256 opt-in source list embedded as pure JSON into self-contained `cargo-anneal` ([`#4111`](https://github.com/google/zerocopy/pull/4111)). |
+| **Layer 1: Cargo theory bundle** | [`anneal/theory/bundle-manifest.json`](../../theory/bundle-manifest.json) | Yes (shipped) | Sorted SHA-256 opt-in source list embedded as pure JSON into self-contained `cargo-anneal` ([`#4111`](https://github.com/google/zerocopy/pull/4111)). |
 | **Layer 2: Portable module DAG** | `anneal/theory/theory-dag.json` (target) | Yes | ABI-free source and import DAG over `Trusted.*` and `Anneal.*` modules, projected into build definitions for Bazel, Soong, GN, Buck2, and other systems without build-time `lake`. |
 | **Layer 3: Per-ABI compiled lock** | `theory-artifacts.<abi>.lock.json` (target, optional) | No (release/cache) | Maps compiled `.olean*` / `.ir*` digests and `init_primitives_cone.ndjson` digests for a specific `(lean_version, build_flags, host_arch)` tuple. |
 
 ### Lean `v4.35.0` target and temporary compatibility window
 
 Anneal currently pins `leanprover/lean4:v4.34.1`
-([`trusted/lean/lean-toolchain`](../trusted/lean/lean-toolchain)). The target
+([`trusted/lean/lean-toolchain`](../../trusted/lean/lean-toolchain)). The target
 architecture moves to **Lean `v4.35.0+`**, which ships `leanexport`,
 `nanoda_bin`, `con-ron`, and multi-kernel checking in the standard toolchain
 (eliminating separate external kernel builds). During transition, Anneal's
@@ -418,5 +418,5 @@ projects a lightweight **`anneal-project.json`** workspace descriptor
 Neovim, Helix) directly from `anneal-project.json` without `lakefile.toml` or
 `.lake/` directories. Interactive editor sessions may use fast incremental
 elaboration for tactic feedback, remain explicitly outside Anneal's TCB
-([`THREAT_MODEL.md`](../THREAT_MODEL.md) Section 2.1), and never emit Receipt
+([`THREAT_MODEL.md`](../../THREAT_MODEL.md) Section 2.1), and never emit Receipt
 v3.

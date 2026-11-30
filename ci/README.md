@@ -34,7 +34,7 @@ those terms. -->
   check, `PR hygiene`, which runs `anneal/ci/check_pr_hygiene.py` over a pull
   request's commits and diff. Its findings are soft-blocking: a
   `Skip-pr-hygiene:` trailer on the PR's `HEAD` commit can waive named checks
-  (see [`anneal/docs/scaffolding.md`](../anneal/docs/scaffolding.md)).
+  (see [`anneal/docs/contributing/scaffolding.md`](../anneal/docs/contributing/scaffolding.md)).
 
 `[tcb] non_tcb_workflows` is empty, so `ci-core` treats every workflow as
 trusted configuration. `run_anneal_check.sh` and the `ci/scripts/run_*.sh`

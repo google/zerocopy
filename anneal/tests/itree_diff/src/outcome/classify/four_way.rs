@@ -398,9 +398,9 @@ fn classify_pair(
         }
         // Reference succeeded, candidate faulted `.undefined` -> allowed only
         // when `disclosed_gap` matches the specific boundary fault
-        // (`docs/testing-architecture.md` §4.2); unmatched or undeclared UB
-        // faults set `undeclared_ub_fault: true` and fail CI gates so
-        // completeness regressions are never masked.
+        // (`docs/contributing/testing-architecture.md` §4.2); unmatched or
+        // undeclared UB faults set `undeclared_ub_fault: true` and fail CI
+        // gates so completeness regressions are never masked.
         (ref_out, TerminalOutcome::FaultUb { detail }) if ref_out.is_accepting() => {
             if let Some(gap_spec) = disclosed_gap
                 && gap_spec.matches_lean_outcome(&candidate.outcome)

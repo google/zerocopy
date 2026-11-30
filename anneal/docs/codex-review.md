@@ -428,9 +428,10 @@ gate whenever the identity changes:
    and with no opt-in label, evaluates the input-scoped PR checks in
    `ci/checks.toml`. `PR hygiene` passes with findings waived by a
    `Skip-pr-hygiene:` trailer on `head` (see
-   [`docs/scaffolding.md`](scaffolding.md)); the Gate 5 approver must accept
-   each waiver. GitHub reports checks per commit SHA, so a rewrite that
-   preserves the identity still needs green checks on the new `head`.
+   [`docs/contributing/scaffolding.md`](contributing/scaffolding.md)); the Gate
+   5 approver must accept each waiver. GitHub reports checks per commit SHA, so
+   a rewrite that preserves the identity still needs green checks on the new
+   `head`.
 4. **Gate 4 — Bottom-of-stack ordering:** For stacked PRs, every lower PR in
    the stack has merged and this PR is rebased onto `main` so
    `merge_base == target_base` before merging or entering GitHub's merge queue

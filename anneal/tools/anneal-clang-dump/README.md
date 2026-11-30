@@ -8,6 +8,12 @@ those terms. -->
 
 # `anneal-clang-dump`: Rung-0 C11 and Rung-1 C++20 extractor
 
+> [!NOTE]
+> **Experimental / unbridged prototype:** `anneal-clang-dump` is an
+> excluded host tool outside Anneal's Rust verifier TCB; standalone C/C++
+> claim admission and correspondence bridges do not yet ship in
+> `cargo-anneal`.
+
 `anneal-clang-dump` runs Clang's preprocessor and Sema over one C or C++
 translation unit and writes a deterministic `RawCppBundle` (schema v1) JSON
 document for [`anneal-lower-cpp`](../anneal-cpp/lower-cpp/README.md):
@@ -45,13 +51,13 @@ errors.
 
 ## Trust classification
 
-`anneal-clang-dump` lives in untrusted `anneal/tools/` (Zone-2 tooling)
+`anneal-clang-dump` lives in untrusted `anneal/tools/` (excluded host tooling)
 alongside `anneal-lower-cpp`, targeting the companion `Trusted.CppAst`
 semantics stack (which does not yet exist on `main`). Because this pipeline
 performs compile-time constant/integral-global folding and downstream SSENF
-gating and normalization in Zone 2, standalone C/C++ claim admission will
-require either Pass-2 TCB promotion or translation validation rather than
-trusting Zone-2 output directly.
+gating and normalization outside `trusted/`, standalone C/C++ claim admission
+will require either Pass-2 TCB promotion or translation validation rather than
+trusting excluded-tool output directly.
 
 ## Building
 

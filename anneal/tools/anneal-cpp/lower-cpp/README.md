@@ -8,6 +8,12 @@ those terms. -->
 
 # `anneal-lower-cpp`: `RawCppBundle` to `Trusted.CppAst`
 
+> [!NOTE]
+> **Experimental / unbridged prototype:** `anneal-lower-cpp` is an
+> excluded host tool outside Anneal's Rust verifier TCB; standalone C/C++
+> claim admission and correspondence bridges do not yet ship in
+> `cargo-anneal`.
+
 `anneal-lower-cpp` is a pure-Rust lowerer (no C++, LLVM, or FFI dependencies)
 from the `RawCppBundle` JSON written by
 [`anneal-clang-dump`](../../anneal-clang-dump/README.md) to a `CapturedCpp.lean`
@@ -27,7 +33,7 @@ every function in the bundle is lowered and the first is the entry.
 ## Trust classification
 
 `anneal-clang-dump` and `anneal-lower-cpp` currently live in untrusted
-`anneal/tools/` (Zone-2 tooling). Unlike `rustc-capture`, this pipeline
+`anneal/tools/` (excluded host tooling). Unlike `rustc-capture`, this pipeline
 performs semantic gating and normalization before emitting `CapturedCpp.lean`:
 SSENF sequencing enforcement, return-slot normalization, read-only
 `static const` local hoisting, compile-time constant/integral-global folding
@@ -39,7 +45,7 @@ companion C/C++ semantics stack and does not yet exist on `main`, nor does
 `main`. Admitting standalone C/C++ verification claims over
 `CapturedCpp.program` will require either Pass-2 TCB promotion of the
 capture/lowering pipeline or translation validation, rather than trusting
-Zone-2 output directly.
+excluded-tool output directly.
 
 ## Gates
 
