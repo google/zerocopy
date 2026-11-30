@@ -87,3 +87,69 @@ pub fn atomic_write_file(dest: &Path, contents: &[u8]) -> Result<(), String> {
     tmp_file.persist(dest).map_err(|e| format!("persist {}: {}", dest.display(), e.error))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_invocation_temp_env_overwrites_explicit_empty_vars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom_tmp = tmp.path().join("custom");
+        let fallback_tmp = tmp.path().join("fallback");
+
+        let with_non_empty =
+            Invocation::new("rustc", &[]).env("TMPDIR", "").env("TMP", &custom_tmp);
+        let out = ensure_invocation_temp_env(with_non_empty, Some(&fallback_tmp));
+        for &key in PLATFORM_TEMP_ENV_KEYS {
+            assert_eq!(
+                out.environment.get(OsStr::new(key)).map(OsString::as_os_str),
+                Some(custom_tmp.as_os_str()),
+                "key {key}"
+            );
+        }
+
+        let only_empty = Invocation::new("rustc", &[]).env("TMPDIR", "");
+        let out_fallback = ensure_invocation_temp_env(only_empty, Some(&fallback_tmp));
+        for &key in PLATFORM_TEMP_ENV_KEYS {
+            assert_eq!(
+                out_fallback.environment.get(OsStr::new(key)).map(OsString::as_os_str),
+                Some(fallback_tmp.as_os_str()),
+                "key {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn join_path_list_with_existing_skips_empty_and_prepends_primary() {
+        let primary = Path::new("/tmp/anneal-primary");
+        let none_paths: Vec<PathBuf> =
+            env::split_paths(&join_path_list_with_existing(primary, None).unwrap()).collect();
+        assert_eq!(none_paths, vec![primary.to_path_buf()]);
+
+        let empty_paths: Vec<PathBuf> =
+            env::split_paths(&join_path_list_with_existing(primary, Some(OsStr::new(""))).unwrap())
+                .collect();
+        assert_eq!(empty_paths, vec![primary.to_path_buf()]);
+
+        let existing = env::join_paths([Path::new("/tmp/a"), Path::new("/tmp/b")]).unwrap();
+        let joined: Vec<PathBuf> =
+            env::split_paths(&join_path_list_with_existing(primary, Some(&existing)).unwrap())
+                .collect();
+        assert_eq!(
+            joined,
+            vec![primary.to_path_buf(), PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+        );
+    }
+
+    #[test]
+    fn atomic_write_file_creates_overwrites_and_rejects_parentless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("stamp.txt");
+        atomic_write_file(&dest, b"first").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+        atomic_write_file(&dest, b"second").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"second");
+        assert!(atomic_write_file(Path::new(""), b"x").is_err());
+    }
+}
