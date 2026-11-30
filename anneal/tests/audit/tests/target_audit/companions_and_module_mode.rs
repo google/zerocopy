@@ -240,3 +240,39 @@ fn target_export_and_audit_reject_swapped_companions_and_non_module_bundled_comp
 
 #[path = "companions_and_module_mode/module_mode.rs"]
 mod module_mode;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn craft_chained_olean_companions_aligns_copies_prefix_and_guards_len() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        fs::create_dir_all(&lib).unwrap();
+
+        let check = |name: &str, len: usize, base0: u64, exp1: u64, exp2: u64| {
+            let prim = dir.path().join(format!("{name}.olean"));
+            let mut raw: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            raw[80..88].copy_from_slice(&base0.to_le_bytes());
+            fs::write(&prim, &raw).unwrap();
+            let (sp, pp) = craft_chained_olean_companions(dir.path(), prim.to_str().unwrap(), name);
+            assert_eq!(sp, format!("{}/{name}.olean.server", lib.display()));
+            assert_eq!(pp, format!("{}/{name}.olean.private", lib.display()));
+            let (sb, pb) = (fs::read(&sp).unwrap(), fs::read(&pp).unwrap());
+            assert_eq!((sb.len(), pb.len()), (88, 88));
+            assert_eq!((&sb[..80], &pb[..80]), (&raw[..80], &raw[..80]));
+            assert_eq!(&sb[80..88], &exp1.to_le_bytes());
+            assert_eq!(&pb[80..88], &exp2.to_le_bytes());
+        };
+        check("Exact88", 88, 0x30_0000, 0x31_0000, 0x32_0000);
+        check("Unaligned", 89, 0x10_ffa8, 0x12_0000, 0x13_0000);
+        check("Aligned", 0x1_0000, 0x20_0000, 0x21_0000, 0x22_0000);
+
+        let short = dir.path().join("short.olean");
+        fs::write(&short, [0u8; 87]).unwrap();
+        let (d, p) = (dir.path(), short.to_str().unwrap());
+        let bad = std::panic::catch_unwind(|| craft_chained_olean_companions(d, p, "S"));
+        assert!(bad.is_err());
+    }
+}
