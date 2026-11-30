@@ -172,3 +172,90 @@ pub(super) fn strict_gates_extensions_sanitization_and_ledger(tmp: &Path) {
     );
     assert_eq!(mismatch_ledger.status.code(), Some(1));
 }
+
+#[cfg(unix)]
+#[test]
+fn compare_ledger_diff_and_output_guards_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    let (clean, ..) = sample_receipt_bundle(&t.join("art_a"));
+    let (mut alt, ..) = sample_receipt_bundle(&t.join("art_b"));
+    alt["audit"]["checkedAlternateProofs"] = json!(2);
+    let clean_b = serde_json::to_vec(&clean).unwrap();
+    let s = |n: &str| t.join(n).to_str().unwrap().to_owned();
+    let (cs, as_, d, sl, o, b) = (s("a.json"), s("b.json"), s("d.l"), s("s.l"), s("d.j"), s("b.j"));
+    fs::write(&cs, &clean_b).unwrap();
+    fs::write(&as_, serde_json::to_vec(&alt).unwrap()).unwrap();
+    let chk = |a: &[&str], inp, c| {
+        let out = run_inspect(a, inp);
+        assert_eq!((out.status.code(), out.stdout.is_empty()), (Some(c), true), "{a:?}");
+        out
+    };
+    chk(&[&cs, "--compare-ledger", &s("n.l")], None, 2);
+    chk(&["--diff", &cs, &as_, "--format", "ledger", "--output", &d], None, 0);
+    symlink(&d, &sl).unwrap();
+    chk(&["--diff", &cs, &as_, "--compare-ledger", &sl], None, 2);
+    chk(&["--diff", &cs, &as_, "--compare-ledger", &d, "--format=json", "--output", &o], None, 0);
+    assert!(fs::read_to_string(&o).unwrap().contains("checkedAlternateProofs"));
+    fs::write(&d, b"stale=1\n").unwrap();
+    let diff_err = "rendered ledger differs from expected ledger at";
+    for args in [
+        vec!["--diff", &cs, &as_, "--compare-ledger", &d, "--output", &b],
+        vec![&cs, "--passive", "--format", "json", "--compare-ledger", &d, "--output", &b],
+    ] {
+        let bad = chk(&args, None, 1);
+        assert!(String::from_utf8_lossy(&bad.stderr).contains(diff_err) && !t.join("b.j").exists());
+    }
+    let (dir_out, keep, sym_out) = (s("d"), s("k"), s("s"));
+    fs::create_dir(&dir_out).unwrap();
+    fs::write(&keep, b"keep\n").unwrap();
+    symlink(&keep, &sym_out).unwrap();
+    let ref_err = "refusing symlink or non-regular output destination";
+    for (dest, c) in [(s("no/o.json"), false), (dir_out, true), (sym_out, true)] {
+        let out = chk(&["-", "--output", &dest], Some(&clean_b), 2);
+        assert!(!c || String::from_utf8_lossy(&out.stderr).contains(ref_err));
+    }
+    assert_eq!(fs::read(&keep).unwrap(), b"keep\n");
+    let out_dir = t.join("exports");
+    fs::create_dir(&out_dir).unwrap();
+    let (oj, om) = (s("exports/out.json"), s("exports/out.md"));
+    fs::write(&oj, b"old\n").unwrap();
+    let ex = [("json", &oj, "crate_verified"), ("markdown", &om, "## Anneal Receipt v3")];
+    for (fmt, p, want) in ex {
+        chk(&["-", "--format", fmt, "--output", p], Some(&clean_b), 0);
+        assert!(fs::read_to_string(p).unwrap().contains(want));
+    }
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 2);
+}
+
+#[test]
+fn markdown_escaping_unknown_fields_policies_and_json_depth_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut ok, ..) = sample_receipt_bundle(&tmp.path().join("art_ok"));
+    ok["configuration"]["crate_name"] = json!(r"c\|`<x>");
+    let ok_b = serde_json::to_vec(&ok).unwrap();
+    let md_o = run_inspect(&["-", "--format=markdown", "--passive"], Some(&ok_b));
+    let md_os = String::from_utf8(md_o.stdout).unwrap();
+    assert!(md_os.contains("<code>c&#92;&#124;&#96;&lt;x&gt;</code>"));
+    let fail = json!({"schema_version": 3, "status": "tool_failed", "phase": "cap|`", "detail": "bad|`<>", "taint_reasons": []});
+    let fb = serde_json::to_vec(&fail).unwrap();
+    let md_f = run_inspect(&["-", "--format=markdown", "--passive"], Some(&fb));
+    let mds = String::from_utf8(md_f.stdout).unwrap();
+    assert!(mds.contains(r"`` cap\|` ``") && mds.contains(r"| Detail | bad\|\`\<\> |"), "{mds}");
+    ok["extra_k"] = json!(1);
+    let ext_b = serde_json::to_vec(&ok).unwrap();
+    let wj = run_inspect(&["-", "--unknown-fields=warn", "--format=json"], Some(&ext_b));
+    let p: Value = serde_json::from_slice(&wj.stdout).unwrap();
+    assert!(wj.status.code() == Some(1) && p["unrecognized_fields"] == json!(["/extra_k"]));
+    assert!(!p["policy_violations"].as_array().unwrap().is_empty());
+    assert!(String::from_utf8_lossy(&wj.stderr).contains("/extra_k"));
+    let chk2 = |a: &[&str], b: Option<&[u8]>, sub: &str| {
+        let o = run_inspect(a, b);
+        assert_eq!((o.status.code(), o.stdout.is_empty()), (Some(2), true));
+        assert!(String::from_utf8_lossy(&o.stderr).contains(sub));
+    };
+    chk2(&["-", "--unknown-fields=deny"], Some(&ext_b), "--unknown-fields=deny: /extra_k");
+    chk2(&["-", "--unknown-fields=allow"], None, "invalid value 'allow'");
+    let dp = format!("{}1{}", "{\"a\":".repeat(66), "}".repeat(66));
+    chk2(&["-"], Some(dp.as_bytes()), "JSON nesting depth exceeds 64");
+}
