@@ -106,3 +106,131 @@ impl fmt::Display for TraceVerdict {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_cases() -> Vec<(TraceVerdict, bool, &'static str, &'static str, String)> {
+        vec![
+            (TraceVerdict::Agree, false, "AGREE", "agree", "Agree".to_owned()),
+            (
+                TraceVerdict::DegradedNoMiri { detail: "no miri".to_owned() },
+                false,
+                "DEGRADED_NO_MIRI",
+                "degraded_no_miri",
+                "DegradedNoMiri: no miri".to_owned(),
+            ),
+            (
+                TraceVerdict::DegradedNoLean { detail: "no lean".to_owned() },
+                false,
+                "DEGRADED_NO_LEAN",
+                "degraded_no_lean",
+                "DegradedNoLean: no lean".to_owned(),
+            ),
+            (
+                TraceVerdict::UnsoundAccept { detail: "ub gap".to_owned() },
+                true,
+                "UNSOUND_ACCEPT_P0",
+                "unsound_accept",
+                "UnsoundAccept(P0): ub gap".to_owned(),
+            ),
+            (
+                TraceVerdict::ConservativeOverApprox {
+                    reason: "fuel".to_owned(),
+                    ub_refutation_disallowed: true,
+                    undeclared_ub_fault: false,
+                },
+                false,
+                "CONSERVATIVE_OVER_APPROX",
+                "conservative_over_approx",
+                "ConservativeOverApprox(ub_refutation_disallowed=true, undeclared_ub_fault=false): fuel"
+                    .to_owned(),
+            ),
+            (
+                TraceVerdict::ConservativeOverApprox {
+                    reason: "ub!".to_owned(),
+                    ub_refutation_disallowed: false,
+                    undeclared_ub_fault: true,
+                },
+                true,
+                "UNDECLARED_UB_FAULT_REGRESSION",
+                "conservative_over_approx",
+                "ConservativeOverApprox(ub_refutation_disallowed=false, undeclared_ub_fault=true): ub!"
+                    .to_owned(),
+            ),
+            (
+                TraceVerdict::ConservativeOverApprox {
+                    reason: "ub2".to_owned(),
+                    ub_refutation_disallowed: true,
+                    undeclared_ub_fault: true,
+                },
+                true,
+                "UNDECLARED_UB_FAULT_REGRESSION",
+                "conservative_over_approx",
+                "ConservativeOverApprox(ub_refutation_disallowed=true, undeclared_ub_fault=true): ub2"
+                    .to_owned(),
+            ),
+            (
+                TraceVerdict::ConservativeOverApprox {
+                    reason: "ok2".to_owned(),
+                    ub_refutation_disallowed: false,
+                    undeclared_ub_fault: false,
+                },
+                false,
+                "CONSERVATIVE_OVER_APPROX",
+                "conservative_over_approx",
+                "ConservativeOverApprox(ub_refutation_disallowed=false, undeclared_ub_fault=false): ok2"
+                    .to_owned(),
+            ),
+            (
+                TraceVerdict::DisclosedGapArtifact {
+                    gap: DisclosedGapKind::CallerRawPtrAliasing,
+                    detail: "alias".to_owned(),
+                },
+                false,
+                "DISCLOSED_GAP_ARTIFACT",
+                "disclosed_gap_artifact",
+                "DisclosedGapArtifact(CallerRawPtrAliasing): alias".to_owned(),
+            ),
+            (
+                TraceVerdict::ToolError {
+                    authority: "lean".to_owned(),
+                    detail: "timeout".to_owned(),
+                },
+                true,
+                "TOOL_ERROR",
+                "tool_error",
+                "ToolError(lean): timeout".to_owned(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn is_critical_failure_label_and_display_cover_all_variants() {
+        for (verdict, crit, label, _, display) in sample_cases() {
+            assert_eq!(verdict.is_critical_failure(), crit, "{verdict:?}");
+            assert_eq!(verdict.label(), label, "{verdict:?}");
+            assert_eq!(verdict.to_string(), display, "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn serde_json_round_trip_and_snake_case_tag_across_all_variants() {
+        for (verdict, _, _, tag, _) in sample_cases() {
+            let val = serde_json::to_value(&verdict).unwrap();
+            assert_eq!(val["verdict"], tag, "{val}");
+            let back: TraceVerdict = serde_json::from_value(val).unwrap();
+            assert_eq!(back, verdict);
+        }
+        for gap in [
+            DisclosedGapKind::CallerRawPtrAliasing,
+            DisclosedGapKind::SelectedUnitScope,
+            DisclosedGapKind::UnbridgedSemantics,
+        ] {
+            let v = TraceVerdict::DisclosedGapArtifact { gap, detail: "d".to_owned() };
+            let raw = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<TraceVerdict>(&raw).unwrap(), v);
+        }
+    }
+}
