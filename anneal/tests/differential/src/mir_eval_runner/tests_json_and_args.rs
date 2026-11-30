@@ -167,3 +167,99 @@ pub(super) fn build_eval_args_passes_resolved_body_index() {
         vec!["eval", "/tmp/cap.json", "--body", "7", "--fuel", "42", "--json", "--arg", "u32:7"]
     );
 }
+
+#[test]
+fn parses_mir_eval_value_variants_unwound_out_of_fuel_and_errors() {
+    let wrap = |inner: &str| format!(r#"{{"body_id":4,"outcome":{inner}}}"#);
+    let ret = |v: &str| {
+        wrap(&format!(r#"{{"kind":"returned","value":{{"kind":"returned","ret":{v}}}}}"#))
+    };
+
+    for (json_val, expected) in [
+        (r#"{"kind":"bool","value":true}"#, MirValue::Bool { value: true }),
+        (r#"{"kind":"char","value":"λ"}"#, MirValue::Char { scalar: 0x03BB }),
+        (
+            r#"{"kind":"ordering","value":"Equal"}"#,
+            MirValue::Ordering { value: OrderingKind::Equal },
+        ),
+        (r#"{"kind":"unit"}"#, MirValue::Unit),
+        (
+            r#"{"kind":"enum_val","value":{"variant":2}}"#,
+            MirValue::Enum {
+                enum_type: String::new(),
+                variant: "variant#2".into(),
+                variant_index: 2,
+            },
+        ),
+    ] {
+        assert_eq!(
+            parse_mir_eval_output_with_body(Some(0), &ret(json_val), "", None),
+            (ObservedOutcome::Returned { value: expected }, Some(4))
+        );
+    }
+
+    let unw = wrap(r#"{"kind":"returned","value":{"kind":"unwound"}}"#);
+    let oof = wrap(r#"{"kind":"out_of_fuel"}"#);
+    assert!(matches!(parse_mir_eval_output(Some(0), &unw, ""), ObservedOutcome::Unwound { .. }));
+    assert!(matches!(parse_mir_eval_output(Some(3), &oof, ""), ObservedOutcome::OutOfFuel { .. }));
+
+    let mystery = r#"{"outcome":{"kind":"fault","value":{"kind":"mystery","reason":"x"}}}"#;
+    let bad_tup = ret(
+        r#"{"kind":"tuple","value":[{"kind":"bool","value":true},{"kind":"bool","value":false}]}"#,
+    );
+    let short_tup = ret(r#"{"kind":"tuple","value":[{"kind":"unit"}]}"#);
+    let bad_char = ret(r#"{"kind":"char","value":"ab"}"#);
+    let bad_ord = ret(r#"{"kind":"ordering","value":"gt"}"#);
+    let future = ret(r#"{"kind":"future_variant"}"#);
+    for (code, out, err, needle) in [
+        (Some(2), unw.as_str(), "", "Unwound JSON"),
+        (Some(0), oof.as_str(), "", "out_of_fuel JSON"),
+        (None, "", "  killed ", "failed (exit None): killed"),
+        (Some(1), "", "bad", "failed (exit Some(1)): bad"),
+        (Some(0), "{bad", "", "parse anneal-mir-eval JSON"),
+        (Some(0), r#"{"outcome":{"kind":"bogus"}}"#, "", "parse anneal-mir-eval JSON"),
+        (Some(2), mystery, "", "unknown anneal-mir-eval fault kind"),
+        (Some(0), &bad_char, "", "parse anneal-mir-eval JSON"),
+        (Some(0), &bad_ord, "", "invalid Ordering"),
+        (Some(0), &bad_tup, "", "non-OverflowPair tuple"),
+        (Some(0), &short_tup, "", "unsupported return value variant"),
+        (Some(0), &future, "", "unsupported return value variant"),
+    ] {
+        let (parsed, body) = parse_mir_eval_output_with_body(code, out, err, None);
+        assert!(
+            matches!(parsed, ObservedOutcome::ToolError { ref detail } if detail.contains(needle)),
+            "{parsed:?}"
+        );
+        assert_eq!(body, None);
+    }
+}
+
+#[test]
+fn build_eval_args_raw_formats_all_supported_variants_and_rejects_overflow_pair() {
+    let vals = [
+        MirValue::Int { int_kind: IntKind::I8, bits: 255 },
+        MirValue::Int { int_kind: IntKind::U16, bits: 9 },
+        MirValue::Bool { value: false },
+        MirValue::Char { scalar: 0x03BB },
+        MirValue::Ordering { value: OrderingKind::Greater },
+        MirValue::Unit,
+        MirValue::Enum { enum_type: "E".into(), variant: "B".into(), variant_index: 2 },
+    ];
+    let got: Vec<String> = build_eval_args_raw(Path::new("/c.json"), 3, &vals, 99)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.into_string().unwrap())
+        .collect();
+    assert_eq!(
+        got.join(" "),
+        "eval /c.json --body 3 --fuel 99 --json --arg i8:-1 --arg u16:9 --arg bool:false --arg char:U+03BB --arg ordering:greater --arg unit:() --arg variant:2"
+    );
+    let err = build_eval_args_raw(
+        Path::new("/c.json"),
+        0,
+        &[MirValue::OverflowPair { int_kind: IntKind::U32, bits: 1, overflow: false }],
+        10,
+    )
+    .unwrap_err();
+    assert!(err.contains("OverflowPair"), "{err}");
+}
