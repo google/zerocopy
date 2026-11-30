@@ -170,3 +170,95 @@ pub(super) fn assert_prefix_siblings_hidden(
         }
     }
 }
+
+#[test]
+fn rejects_bad_toolchain_lib_trees_and_hides_custom_prefix_siblings() {
+    let (lean, dir) = (fs::canonicalize(installed_lean()).unwrap(), tempfile::tempdir().unwrap());
+    let (real_prefix, root) = (lean_prefix(&lean).unwrap(), fs::canonicalize(dir.path()).unwrap());
+    let (stage, outside) = (root.join("stage"), root.join("outside.txt"));
+    fs::create_dir_all(stage.join("nested-prefix")).unwrap();
+    fs::write(&outside, b"outside-symlink-payload\n").unwrap();
+    let chk = |pfx: &Path, needle: &str| {
+        let e = SandboxRuntime::probe(SandboxMode::RequireBwrap, &lean, pfx, &stage).unwrap_err();
+        assert_eq!((e.code, e.phase.as_str()), (2, "sandbox"), "{e}");
+        assert!(e.message.contains(needle), "{e} (expected {needle:?})");
+    };
+    chk(&stage.join("nested-prefix"), "overlapping staging directory");
+    let cases = [
+        (0u8, "", "missing valid lean/"),
+        (1, "lib/lean/Init/", "missing Init.olean"),
+        (2, "lib/.hidden", "hidden entry .hidden"),
+        (2, "lib/libnotes.txt", "unexpected file libnotes.txt"),
+        (2, "lib/extra/", "unexpected subdirectory extra"),
+        (2, "@lib/libevil.so", "refusing escaping symlink"),
+        (2, "@lib/clang/sub/bad", "refusing escaping symlink"),
+        (3, "lib/lean/.hidden", "hidden entry .hidden"),
+        (3, "lib/lean/lowercase/", "unexpected directory lowercase"),
+        (3, "lib/lean/Init/bad.txt", "unexpected file bad.txt"),
+        (3, "@lib/lean/Init/leak.olean", "refusing escaping symlink"),
+    ];
+    for (i, (kind, spec, needle)) in cases.into_iter().enumerate() {
+        let pfx = root.join(format!("c{i}"));
+        fs::create_dir_all(pfx.join(if kind == 1 { "lib/lean" } else { "lib" })).unwrap();
+        if kind == 2 {
+            symlink(real_prefix.join("lib/lean"), pfx.join("lib/lean")).unwrap();
+        } else if kind == 3 {
+            fs::create_dir_all(pfx.join("lib/lean/Init")).unwrap();
+            fs::write(pfx.join("lib/lean/Init.olean"), b"olean").unwrap();
+        }
+        if !spec.is_empty() {
+            let target = pfx.join(spec.trim_start_matches('@'));
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            if spec.starts_with('@') {
+                symlink(&outside, &target).unwrap();
+            } else if spec.ends_with('/') {
+                fs::create_dir_all(&target).unwrap();
+            } else {
+                fs::write(&target, b"x").unwrap();
+            }
+        }
+        chk(&pfx, needle);
+    }
+    let pfx = root.join("custom-pfx");
+    [pfx.join("bin"), pfx.join("lib")].iter().for_each(|d| create_dir_mode(d, 0o700).unwrap());
+    symlink(&lean, pfx.join("bin/lean")).unwrap();
+    fs::write(pfx.join("bin/sibling_tool"), b"bin-tool-payload\n").unwrap();
+    symlink(&outside, pfx.join("sibling_link")).unwrap();
+    symlink(real_prefix.join("lib/lean"), pfx.join("lib/lean")).unwrap();
+    let t1 = SandboxRuntime::probe(SandboxMode::RequireBwrap, &lean, &pfx, &stage).unwrap();
+    let t2 = force_tier2_runtime(&lean, &pfx).unwrap();
+    let code = format!(
+        "import Init.System.IO\ndef chk (t : String) (a : IO α) : IO Unit := do\n  try let _ ← a; IO.println (t ++ \":leaked\") catch _ => IO.print (t ++ \",\")\n#eval show IO Unit from do\n  chk \"BH\" (IO.FS.readFile \"{p}/bin/sibling_tool\")\n  chk \"BC\" (IO.FS.readFile \"/toolchain/bin/sibling_tool\")\n  chk \"SH\" (IO.FS.readFile \"{p}/sibling_link\")\n  chk \"SC\" (IO.FS.readFile \"/toolchain/sibling_link\")\n  chk \"RC\" (IO.FS.writeFile \"/toolchain/lib/pwned.txt\" \"x\")\n  chk \"RH\" (IO.FS.writeFile \"{p}/lib/pwned.txt\" \"x\")\n  IO.println \"DONE\"\n",
+        p = pfx.display()
+    );
+    for (lbl, rt) in [("t1", t1), ("t2", t2)] {
+        let run = root.join(lbl);
+        let (in_d, out_d, tmp_d) = (run.join("in"), run.join("out"), run.join("tmp"));
+        [&in_d, &out_d, &tmp_d].iter().for_each(|d| create_dir_mode(d, 0o700).unwrap());
+        let src = in_d.join("Probe.lean");
+        fs::write(&src, &code).unwrap();
+        let ro = vec![MountSpec { host: in_d.clone(), child: PathBuf::from("/work/in") }];
+        let rw_out = MountSpec { host: out_d.clone(), child: PathBuf::from("/work/out") };
+        let rw_tmp = MountSpec { host: tmp_d.clone(), child: PathBuf::from("/work/tmp") };
+        let map = PathMapper::new(&rt, &ro, &rw_out, &rw_tmp);
+        let ms = |p: &Path| map.map_str(p).unwrap();
+        let mut args: Vec<String> = ["-j1", "-M1024", "-t0", "-R"].map(Into::into).into();
+        args.extend([ms(&in_d), "-o".into(), ms(&out_d.join("Probe.olean")), ms(&src)]);
+        let out = rt
+            .execute(&SandboxPolicy {
+                exec_bin: lean.clone(),
+                args,
+                ro_mounts: ro,
+                rw_out,
+                rw_tmp,
+                child_cwd: None,
+                extra_env: BTreeMap::new(),
+                timeout: Duration::from_secs(60),
+            })
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{lbl}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("BH,BC,SH,SC,RC,RH,DONE"), "{lbl}:\n{text}");
+        assert!(!pfx.join("lib/pwned.txt").exists(), "{lbl}: wrote lib/pwned.txt");
+    }
+}
