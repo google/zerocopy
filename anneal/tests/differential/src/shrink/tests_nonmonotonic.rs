@@ -175,3 +175,99 @@ pub(super) fn nonmonotonic_int_narrowing_finds_smaller_islands_when_midpoints_fa
     assert!(trace_neg.converged_1_minimal);
     assert_eq!(min_neg.params[0].value, MirValue::Int { int_kind: IntKind::I32, bits: neg_8_bits });
 }
+
+#[test]
+fn rank_and_narrowing_cover_scalar_enum_and_high_popcount() {
+    use GenExpr::{BinArith, Lit, Local, Param};
+    use IntKind::{I8, U8, U64};
+    use OrderingKind::{Equal, Greater, Less};
+
+    use crate::r#gen::{GenArithOp, GenEnumKind};
+    let (vr, iv, er, n) = (value_rank, int_value_rank, expr_rank, value_narrowing_candidates);
+    let mv = |int_kind, bits| MirValue::Int { int_kind, bits };
+    let ord = |value| MirValue::Ordering { value };
+    let ch = |scalar| MirValue::Char { scalar };
+    let tag = |i| GenEnumKind::SignedTag.mir_value(i);
+    let ovf = |overflow| vr(&MirValue::OverflowPair { int_kind: I8, bits: 5, overflow });
+    let (bt, bf) = (MirValue::Bool { value: true }, MirValue::Bool { value: false });
+    assert!(vr(&MirValue::Unit) == (0, 0, 0) && vr(&bf) == (0, 0, 0) && vr(&bt) == (0, 1, 0));
+    assert!(vr(&ord(Equal)) == (0, 0, 0) && vr(&ord(Less)) == (0, 1, 0));
+    assert!(vr(&ord(Greater)) == (0, 2, 0) && vr(&tag(2)) == (0, 2, 0));
+    assert!(vr(&ch(0)) == (0, 0, 0) && vr(&ch(0x41)) == (0, 1, 0) && vr(&ch(0x42)) == (1, 0x42, 0));
+    assert!(iv(I8, 0) == (0, 0, 0) && iv(I8, 1) == (0, 1, 0) && iv(I8, 0xFF) == (0, 2, 0));
+    assert!(
+        vr(&mv(I8, 5)) == (1, 5, 0) && vr(&mv(I8, 0xFB)) == (1, 5, 1) && iv(U8, 5) == (1, 5, 0)
+    );
+    assert!(ovf(false) == (1, 5, 0) && ovf(true) == (1, 5, 1));
+    let bin =
+        BinArith { op: GenArithOp::Add, ty: U8, lhs: Box::new(Param(0)), rhs: Box::new(Local(0)) };
+    assert!(er(&Lit(mv(I8, 5))) == (1, 5, 0) && er(&bin) == (10, 3, 0));
+    assert!(er(&Param(2)) == (4, 2, 0) && er(&Local(1)) == (5, 1, 0));
+
+    assert!(n(&bt) == [bf.clone()] && n(&bf).is_empty());
+    assert_eq!(n(&ord(Greater)), [ord(Equal), ord(Less)]);
+    let chc = n(&ch(0xE000));
+    assert!([0, 0x41, 0x7000, 0xD7FF].iter().all(|&s| chc.contains(&ch(s))));
+    assert!(n(&tag(0)).is_empty() && n(&tag(2)) == [tag(0), tag(1)]);
+    let (pos5, i8_min, hi) = (mv(I8, 5), mv(I8, 0x80), 0x0003_FFFF_u128);
+    let (pos5_c, i8_c, u64_c) = (n(&pos5), n(&i8_min), int_narrowing_candidates(U64, hi));
+    assert!(pos5_c.contains(&mv(I8, 0xFF)));
+    assert!([127, 12, 0xFF].iter().all(|&b| i8_c.contains(&mv(I8, b))));
+    assert!(u64_c.contains(&mv(U64, hi & !(1 << 14))) && u64_c.contains(&mv(U64, hi & !(1 << 2))));
+    assert!(!u64_c.contains(&mv(U64, hi & !(1 << 9))));
+    for (o, cs) in [(pos5, pos5_c), (i8_min, i8_c), (mv(U64, hi), u64_c)] {
+        assert!(cs.windows(2).all(|w| vr(&w[0]) <= vr(&w[1]) && w[0] != w[1]));
+        assert!(cs.iter().all(|c| vr(c) < vr(&o)));
+    }
+}
+
+#[test]
+fn canonical_literals_and_expr_simplifications_cover_compound_shapes() {
+    use GenExpr::{BinArith, BoolLogic, Cast, Lit, Local, MatchInt, Param, Shift, Unary};
+    use GenType::{Bool, Char, Enum, Int, Ordering, Unit};
+    use IntKind::{I8, I32, U8, U32};
+
+    use crate::r#gen::{GenArithOp, GenBoolBinOp, GenEnumKind, GenLocal, GenShiftOp, GenUnOp};
+    let (bx, i32_t, cl) = (Box::new, Int(I32), canonical_literals);
+    let mv = |int_kind, bits| MirValue::Int { int_kind, bits };
+    let b = |value| Lit(MirValue::Bool { value });
+    assert!(cl(Int(I8)).len() == 4 && cl(Int(U8)).len() == 3 && cl(Bool).len() == 2);
+    assert!(cl(Char).len() == 2 && cl(Ordering).len() == 3 && cl(Unit) == [MirValue::Unit]);
+    assert_eq!(cl(Enum(GenEnumKind::SignedTag)), [GenEnumKind::SignedTag.mir_value(0)]);
+
+    let ps = [GenParam { ty: i32_t, value: mv(I32, 1) }];
+    let ls = [GenLocal { ty: i32_t, init: Lit(mv(I32, 0)) }];
+    let s = |e: &GenExpr| expr_simplifications(e, &ps, &ls);
+    let (p0, l0, l42, l43) = (Param(0), Local(0), Lit(mv(I32, 42)), Lit(mv(I32, 43)));
+    let add = BinArith { op: GenArithOp::Add, ty: I32, lhs: bx(l42.clone()), rhs: bx(l43.clone()) };
+    let sh = Shift {
+        op: GenShiftOp::Shl,
+        lhs_ty: I32,
+        rhs_ty: U32,
+        lhs: bx(l42.clone()),
+        rhs: bx(Lit(mv(U32, 1))),
+    };
+    let un = Unary { op: GenUnOp::Neg, ty: i32_t, operand: bx(l42.clone()) };
+    let not_t = Unary { op: GenUnOp::Not, ty: Bool, operand: bx(b(true)) };
+    let bl = BoolLogic { op: GenBoolBinOp::And, lhs: bx(not_t.clone()), rhs: bx(b(false)) };
+    let mi = MatchInt {
+        scrutinee: bx(p0.clone()),
+        scrutinee_ty: I32,
+        ty: i32_t,
+        arms: vec![(1, p0.clone()), (2, l0.clone())],
+        otherwise: bx(Lit(mv(I32, 0))),
+    };
+    let c1 = Cast { expr: bx(l42.clone()), src_ty: i32_t, dst_ty: i32_t };
+    let ord_l = Lit(MirValue::Ordering { value: OrderingKind::Less });
+    let c2 = Cast { expr: bx(ord_l.clone()), src_ty: Ordering, dst_ty: i32_t };
+    assert!(
+        s(&add).contains(&l42)
+            && s(&add).contains(&l43)
+            && s(&add).contains(&p0)
+            && s(&add).contains(&l0)
+            && s(&sh).contains(&l42)
+            && s(&un).contains(&l42)
+    );
+    assert!(s(&bl).contains(&not_t) && s(&c1).contains(&l42) && !s(&c2).contains(&ord_l));
+    assert!(s(&mi).iter().any(|e| matches!(e, MatchInt { arms, .. } if arms.len() == 1)));
+}
