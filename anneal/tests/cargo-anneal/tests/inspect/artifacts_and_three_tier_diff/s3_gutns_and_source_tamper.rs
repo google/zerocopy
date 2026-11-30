@@ -97,21 +97,40 @@ pub(super) fn checks_s3_gutns_and_source_tamper(
     assert!(s3_human.contains("unmodeled=[rustc_mir_opt,llvm_codegen]"), "{s3_human}");
     assert!(s3_human.contains("scope:full_gate"), "{s3_human}");
 
-    // Symlinked intermediate `rust` directory must be rejected.
+    // Valid un-symlinked bundle passes `--verify-artifacts` (`exit 0`), while
+    // replacing intermediate `rust` dir with a symlink must be rejected.
     let outside = tmp.path().join("outside");
     fs::create_dir_all(outside.join("src")).unwrap();
     fs::write(outside.join("src/lib.rs"), b"pub fn zero() -> u32 { 0 }\n").unwrap();
     let sym_art = tmp.path().join("sym_artifacts");
-    fs::create_dir_all(sym_art.join("capture")).unwrap();
-    fs::copy(art_dir.join("request.json"), sym_art.join("request.json")).unwrap();
-    fs::copy(art_dir.join("capture/capture.json"), sym_art.join("capture/capture.json")).unwrap();
-    fs::copy(art_dir.join("result.json"), sym_art.join("result.json")).unwrap();
+    let _ = sample_receipt_bundle(&sym_art);
+    let sym_ok = run_inspect(
+        &[clean_path.to_str().unwrap(), "--verify-artifacts", sym_art.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(
+        sym_ok.status.code(),
+        Some(0),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&sym_ok.stdout),
+        String::from_utf8_lossy(&sym_ok.stderr)
+    );
+    fs::remove_dir_all(sym_art.join("rust")).unwrap();
     symlink(&outside, sym_art.join("rust")).unwrap();
     let sym_fail = run_inspect(
         &[clean_path.to_str().unwrap(), "--verify-artifacts", sym_art.to_str().unwrap()],
         None,
     );
     assert_eq!(sym_fail.status.code(), Some(1));
+    let sym_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&sym_fail.stdout),
+        String::from_utf8_lossy(&sym_fail.stderr)
+    );
+    assert!(
+        sym_combined.contains("artifact intermediate dir `rust` check failed in `rust/src/lib.rs`"),
+        "{sym_combined}"
+    );
 
     // Tampered source digest fails verification.
     fs::write(art_dir.join("rust/src/lib.rs"), b"pub fn zero() -> u32 { 1 }\n").unwrap();
