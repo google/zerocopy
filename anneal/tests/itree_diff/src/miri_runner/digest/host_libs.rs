@@ -123,17 +123,18 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::{
-                ffi::OsString,
-                os::unix::{ffi::OsStringExt, fs::symlink},
-            };
+            use std::os::unix::fs::symlink;
 
-            let backing = tmp.path().join("back");
+            let backing_raw = tmp.path().join("back");
             let backing_trap = tmp.path().join("back2");
             let outside = tmp.path().join("outside");
-            for d in [&backing, &backing_trap, &outside] {
+            for d in [&backing_raw, &backing_trap, &outside] {
                 fs::create_dir_all(d).unwrap();
             }
+            // Mirror the production caller contract (`query_rustc_sysroot`), which
+            // supplies a canonical `backing_sysroot` path even when `TMPDIR` or
+            // `/var` traverses a symlink.
+            let backing = fs::canonicalize(&backing_raw).unwrap();
             fs::write(backing.join("in_backing.so"), b"back").unwrap();
             fs::write(backing_trap.join("trap.so"), b"trap").unwrap();
             fs::write(outside.join("escape.so"), b"esc").unwrap();
@@ -153,22 +154,37 @@ mod tests {
             assert!(trap_err.contains("escapes sysroot"), "{trap_err}");
             fs::remove_file(sr.join("lib/trap.so")).unwrap();
 
-            let non_utf8 = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b's', b'o']);
-            fs::write(sr.join("lib").join(non_utf8), b"x").unwrap();
-            let utf8_err = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap_err();
-            assert!(utf8_err.contains("non-UTF-8 library name"), "{utf8_err}");
+            // Linux filesystems accept arbitrary non-NUL bytes in filenames, whereas
+            // macOS APFS/HFS+ rejects invalid UTF-8 with `EILSEQ`.
+            #[cfg(target_os = "linux")]
+            {
+                use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+                let non_utf8 = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b's', b'o']);
+                fs::write(sr.join("lib").join(non_utf8), b"x").unwrap();
+                let utf8_err = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap_err();
+                assert!(utf8_err.contains("non-UTF-8 library name"), "{utf8_err}");
+            }
         }
     }
 
     #[test]
     fn digest_determinism_collision_resistance_and_exact_sha256() {
+        // `compute_rustc_host_libs_digest` passes the finalized 32-byte digest into
+        // `sha256_hex`, which hashes its input slice before hex-encoding. Build the
+        // expected preimage and hex digest directly without reusing production
+        // `update_len_prefixed` or `sha256_hex`.
+        let expected_digest = |preimage: &[u8]| -> String {
+            Sha256::digest(Sha256::digest(preimage)).iter().map(|b| format!("{b:02x}")).collect()
+        };
+
         let tmp = tempfile::tempdir().unwrap();
         let sr1 = mk_sysroot(tmp.path(), "sr1");
         let empty = compute_rustc_host_libs_digest(&sr1, None).unwrap();
-        let mut manual_empty = Sha256::new();
-        manual_empty.update(b"anneal-itree-miri-host-libs-v1\0");
-        manual_empty.update(0u64.to_le_bytes());
-        assert_eq!(empty, sha256_hex(&manual_empty.finalize()));
+        let mut expected_empty_bytes = Vec::new();
+        expected_empty_bytes.extend_from_slice(b"anneal-itree-miri-host-libs-v1\0");
+        expected_empty_bytes.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(empty, expected_digest(&expected_empty_bytes));
 
         fs::write(sr1.join("lib/lib_b.so.1.2"), b"bbb").unwrap();
         fs::write(sr1.join("lib/lib_a.so"), b"aa").unwrap();
@@ -180,25 +196,35 @@ mod tests {
         assert_eq!(d1, d2);
         assert!(d1.len() == 64 && d1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
 
-        let mut manual = Sha256::new();
-        manual.update(b"anneal-itree-miri-host-libs-v1\0");
-        manual.update(2u64.to_le_bytes());
+        let mut expected_bytes = Vec::new();
+        expected_bytes.extend_from_slice(b"anneal-itree-miri-host-libs-v1\0");
+        expected_bytes.extend_from_slice(&2u64.to_le_bytes());
         for (name, bytes) in [("lib_a.so", b"aa".as_slice()), ("lib_b.so.1.2", b"bbb".as_slice())] {
-            update_len_prefixed(&mut manual, name.as_bytes());
-            manual.update((bytes.len() as u64).to_le_bytes());
-            manual.update(Sha256::digest(bytes));
+            expected_bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            expected_bytes.extend_from_slice(name.as_bytes());
+            expected_bytes.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            expected_bytes.extend_from_slice(&Sha256::digest(bytes));
         }
-        assert_eq!(d1, sha256_hex(&manual.finalize()));
+        assert_eq!(d1, expected_digest(&expected_bytes));
         assert_ne!(d1, empty);
 
-        let sr_split_1 = mk_sysroot(tmp.path(), "split1");
-        fs::write(sr_split_1.join("lib/libab.so"), b"c").unwrap();
-        let sr_split_2 = mk_sysroot(tmp.path(), "split2");
-        fs::write(sr_split_2.join("lib/liba.so"), b"").unwrap();
-        fs::write(sr_split_2.join("lib/libb.so"), b"c").unwrap();
-        assert_ne!(
-            compute_rustc_host_libs_digest(&sr_split_1, None).unwrap(),
-            compute_rustc_host_libs_digest(&sr_split_2, None).unwrap()
-        );
+        // Same-entry-count sensitivity fixtures: shifting the boundary between two
+        // library names (with identical entry count, file lengths, and file bytes)
+        // or swapping file contents across the same filenames must change the digest.
+        let sr_same_a = mk_sysroot(tmp.path(), "same_a");
+        fs::write(sr_same_a.join("lib/lib_a.so"), b"x").unwrap();
+        fs::write(sr_same_a.join("lib/lib_bc.so"), b"y").unwrap();
+        let sr_same_b = mk_sysroot(tmp.path(), "same_b");
+        fs::write(sr_same_b.join("lib/lib_ab.so"), b"x").unwrap();
+        fs::write(sr_same_b.join("lib/lib_c.so"), b"y").unwrap();
+        let sr_same_swap = mk_sysroot(tmp.path(), "same_swap");
+        fs::write(sr_same_swap.join("lib/lib_a.so"), b"y").unwrap();
+        fs::write(sr_same_swap.join("lib/lib_bc.so"), b"x").unwrap();
+        let d_same_a = compute_rustc_host_libs_digest(&sr_same_a, None).unwrap();
+        let d_same_b = compute_rustc_host_libs_digest(&sr_same_b, None).unwrap();
+        let d_same_swap = compute_rustc_host_libs_digest(&sr_same_swap, None).unwrap();
+        assert_ne!(d_same_a, d_same_b);
+        assert_ne!(d_same_a, d_same_swap);
+        assert_ne!(d_same_b, d_same_swap);
     }
 }
