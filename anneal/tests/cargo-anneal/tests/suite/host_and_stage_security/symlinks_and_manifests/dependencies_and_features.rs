@@ -158,3 +158,100 @@ pub(super) fn checks_dependencies_and_optional_features(
         "activates dependency `opt_dep`",
     );
 }
+fn setup_dep_subject(work: &Path, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dep = work.join(format!("{name}-dep"));
+    let pkg = work.join(name);
+    for d in [dep.join("src"), pkg.join("src")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(
+        dep.join("Cargo.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\ns = []\n",
+    )
+    .unwrap();
+    fs::write(dep.join("src/lib.rs"), "").unwrap();
+    fs::write(pkg.join("src/lib.rs"), SCALAR_SOURCE).unwrap();
+    (dep, pkg)
+}
+
+#[test]
+fn rejects_build_target_deps_feature_flags_and_dependency_activation() {
+    let staged = crate::helpers::new_workspace("anneal-dep-rej-").stage().unwrap();
+    let work = staged.work_dir();
+    let lean = work.join("lean");
+    let (_, pkg) = setup_dep_subject(work, "rej");
+    let m = pkg.join("Cargo.toml");
+    let run_rej = |extra: &[&str], pat: &str| {
+        let mut a = vec![
+            OsStr::new("--manifest-path"),
+            m.as_os_str(),
+            OsStr::new("--proof-dir"),
+            lean.as_os_str(),
+        ];
+        a.extend(extra.iter().map(OsStr::new));
+        let inv = with_host_cargo_env(&staged, verify_invocation(&a));
+        expect_failed(&run_verify_inv(&staged, &inv), 1, "unsupported", Some("cargo"), pat);
+    };
+    let head = "[package]\nname = \"rej\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    for sec in [
+        "[build-dependencies]",
+        "[target.'cfg(unix)'.dependencies]",
+        "[target.'cfg(windows)'.dependencies]",
+    ] {
+        fs::write(&m, format!("{head}{sec}\ndep = {{ path = \"../rej-dep\" }}\n")).unwrap();
+        run_rej(&[], "Cargo shortcut requires a dependency-free crate");
+    }
+    let body = format!(
+        "{head}[dependencies]\nopt_a = {{ package = \"dep\", path = \"../rej-dep\", optional = true }}\n\
+         [build-dependencies]\nopt_b = {{ package = \"dep\", path = \"../rej-dep\", optional = true }}\n\
+         [features]\ndefault = [\"ok_f\"]\nok_f = []\nwith_a = [\"dep:opt_a\"]\nact_b = [\"dep:opt_b\"]\n\
+         slash = [\"opt_a/s\"]\nchain = [\"with_a\"]\n"
+    );
+    fs::write(&m, body).unwrap();
+    for (flags, pat) in [
+        (&["--features", "dep:opt_a"][..], "cannot activate dependency feature `dep:opt_a`"),
+        (&["--features", "opt_a/s"][..], "cannot activate dependency feature `opt_a/s`"),
+        (&["--features", "no_such"][..], "package `rej` does not have feature `no_such`"),
+        (&["--features", "ok_f, no_such"][..], "package `rej` does not have feature `no_such`"),
+        (&["--no-default-features", "--features", "with_a"][..], "activates dependency `opt_a`"),
+        (&["--features", "act_b"][..], "activates dependency `opt_b`"),
+        (&["--all-features"][..], "activates dependency `"),
+        (&["--features", "slash"][..], "activates dependency `opt_a`"),
+        (&["--features", "chain"][..], "activates dependency `opt_a`"),
+    ] {
+        run_rej(flags, pat);
+    }
+}
+
+#[test]
+fn admits_no_default_features_and_renamed_weak_optional_dependencies() {
+    let staged = crate::helpers::new_workspace("anneal-dep-ok-").stage().unwrap();
+    let work = staged.work_dir();
+    crate::helpers::write_scalar_baseline(work);
+    let lean = work.join("lean");
+    let (_, pkg) = setup_dep_subject(work, "ok");
+    let m = pkg.join("Cargo.toml");
+    fs::write(
+        &m,
+        "[package]\nname = \"ok\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+         [dependencies]\nopt_a = { package = \"dep\", path = \"../ok-dep\", optional = true }\n\
+         [build-dependencies]\nopt_b = { package = \"dep\", path = \"../ok-dep\", optional = true }\n\
+         [features]\ndefault = [\"with_a\"]\nwith_a = [\"dep:opt_a\"]\nweak = [\"opt_a?/s\", \"opt_b?/s\"]\n",
+    )
+    .unwrap();
+    let inv = with_host_cargo_env(
+        &staged,
+        verify_invocation(&[
+            OsStr::new("--manifest-path"),
+            m.as_os_str(),
+            OsStr::new("--proof-dir"),
+            lean.as_os_str(),
+            OsStr::new("--no-default-features"),
+            OsStr::new("--features"),
+            OsStr::new("weak"),
+        ]),
+    );
+    let res = run_verify_inv(&staged, &inv);
+    let ok = expect_verified(&res, "crate_verified", true);
+    assert_eq!(ok.configuration["cfg"], serde_json::json!(["feature=\"weak\""]));
+}
