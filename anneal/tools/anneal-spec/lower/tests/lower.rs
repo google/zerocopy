@@ -9,8 +9,8 @@
 use std::{fs, path::Path, process::Command};
 
 use anneal_spec_lower::{
-    ast::mangle_slug, list_targets, lower, lower_with, module_path, Format, Lowered, Options,
-    Source,
+    ast::mangle_slug, closure::parse_capture_json, list_targets, lower, lower_with, module_path,
+    Format, Lowered, Options, Scope, Source,
 };
 
 fn src(label: &str, text: &str) -> Source {
@@ -111,6 +111,12 @@ fn zerocopy_units_match_checked_in_goldens() {
         let l = lower_with(&sources, &opts)
             .unwrap_or_else(|e| panic!("{}: {}", unit.claim, e[0].render(&sources)));
         assert_eq!(l.spec_lean, fs::read_to_string(unit.module()).unwrap(), "{}", unit.claim);
+        assert_eq!(
+            l.spec_closure,
+            fs::read_to_string(unit.dir.join("spec-surface.golden.json")).unwrap(),
+            "{}",
+            unit.claim
+        );
     }
 }
 
@@ -160,8 +166,19 @@ fn cli_v1_out_dir_and_check_round_trip() {
             .unwrap()
     };
     assert!(run("--out-dir").status.success());
-    assert!(out.join("Spec.lean").is_file() && out.join("spec_span_map.json").is_file());
+    assert!(
+        out.join("Spec.lean").is_file()
+            && out.join("spec_span_map.json").is_file()
+            && out.join("spec-surface.golden.json").is_file()
+    );
     assert!(run("--check").status.success());
+    let orig_closure = fs::read_to_string(out.join("spec-surface.golden.json")).unwrap();
+    fs::write(out.join("spec-surface.golden.json"), "{}").unwrap();
+    let stale_closure = run("--check");
+    assert_eq!(stale_closure.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&stale_closure.stderr)
+        .contains("spec-surface.golden.json is stale"));
+    fs::write(out.join("spec-surface.golden.json"), orig_closure).unwrap();
     fs::write(out.join("spec_span_map.json"), "{}").unwrap();
     let stale = run("--check");
     fs::remove_dir_all(&tmp).unwrap();
@@ -247,7 +264,7 @@ fn requires_on_safe_fn_restricts_behavior_but_never_excuses_ub() {
     .unwrap();
     assert!(
         split.spec_lean.contains(
-            "def fn0_safety (q : Query) : Prop :=\n  (((specInt (specArg q 0)) ≠ (0 : Int)) ∧ ((specInt (specArg q 0)) < (9 : Int)))"
+            "def fn0_safety (_q__anneal : Query) : Prop :=\n  (((specInt (specArg _q__anneal 0)) ≠ (0 : Int)) ∧ ((specInt (specArg _q__anneal 0)) < (9 : Int)))"
         ),
         "{}",
         split.spec_lean
@@ -264,17 +281,41 @@ fn effect_qualifiers_set_the_effect_mask() {
         let l = lower_one(&wrap(attr, "fn f()")).unwrap();
         l.spec_lean.lines().find(|l| l.contains("effects :=")).unwrap().trim().to_string()
     };
-    assert_eq!(mask("ensures(|_| true)"), "effects := { terminates := true, noUnwind := true }");
-    assert_eq!(mask("total"), "effects := { terminates := true, noUnwind := true }");
-    assert_eq!(mask("no_panic"), "effects := { terminates := true, noUnwind := true }");
-    assert_eq!(mask("no_unwind"), "effects := { terminates := true, noUnwind := true }");
-    assert_eq!(mask("terminates"), "effects := { terminates := true, noUnwind := true }");
-    assert_eq!(mask("may_diverge"), "effects := { terminates := false, noUnwind := true }");
-    assert_eq!(mask("may_unwind"), "effects := { terminates := true, noUnwind := false }");
-    assert_eq!(mask("may_panic"), "effects := { terminates := true, noUnwind := false }");
+    assert_eq!(
+        mask("ensures(|_| true)"),
+        "effects := { terminates := true, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("total"),
+        "effects := { terminates := true, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("no_panic"),
+        "effects := { terminates := true, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("no_unwind"),
+        "effects := { terminates := true, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("terminates"),
+        "effects := { terminates := true, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("may_diverge"),
+        "effects := { terminates := false, noUnwind := true, noAbort := true }"
+    );
+    assert_eq!(
+        mask("may_unwind"),
+        "effects := { terminates := true, noUnwind := false, noAbort := true }"
+    );
+    assert_eq!(
+        mask("may_panic"),
+        "effects := { terminates := true, noUnwind := false, noAbort := true }"
+    );
     assert_eq!(
         mask("may_diverge, may_unwind"),
-        "effects := { terminates := false, noUnwind := false }"
+        "effects := { terminates := false, noUnwind := false, noAbort := true }"
     );
     expect_error(&wrap("may_diverge, terminates", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
     expect_error(&wrap("may_diverge, total", "fn f()"), "E_ANNEAL_CONFLICTING_EFFECTS");
@@ -302,7 +343,7 @@ fn effect_qualifiers_set_the_effect_mask() {
             .find(|l| l.contains("effects :="))
             .unwrap()
             .trim(),
-        "effects := { terminates := true, noUnwind := false }"
+        "effects := { terminates := true, noUnwind := false, noAbort := true }"
     );
     assert_eq!(
         lower_one(&wrap("may_diverge", "fn spin() -> !"))
@@ -312,7 +353,7 @@ fn effect_qualifiers_set_the_effect_mask() {
             .find(|l| l.contains("effects :="))
             .unwrap()
             .trim(),
-        "effects := { terminates := false, noUnwind := true }"
+        "effects := { terminates := false, noUnwind := true, noAbort := true }"
     );
     lower_one(&wrap("safety_requires(false)", "unsafe fn unreachable() -> !")).unwrap();
 }
@@ -326,6 +367,7 @@ fn vacuous_ok_waives_inhabitation_and_requires_a_reason() {
     .unwrap();
     assert!(l.spec_lean.contains("-- vacuous_ok: intentionally empty domain"), "{}", l.spec_lean);
     assert!(l.spec_lean.contains("requireInhabited := false"), "{}", l.spec_lean);
+    assert!(l.spec_lean.contains(".waivedInhabitation fn0_id"), "{}", l.spec_lean);
     expect_error(
         "anneal::external_spec! { #[anneal::vacuous_ok(reason = \"\")] #[anneal::spec(total)] fn f(); }",
         "E_ANNEAL_VACUOUS_OK_REASON",
@@ -345,9 +387,9 @@ fn pure_helpers_lower_in_call_order_and_reject_recursion() {
     let inner = l.spec_lean.find("def pure_inner").unwrap();
     let outer = l.spec_lean.find("def pure_outer").unwrap();
     assert!(inner < outer, "{}", l.spec_lean);
-    assert!(l
-        .spec_lean
-        .contains("(Spec.pure_outer (specInt (specArg q 0)) (specInt (specArg q 1)))"));
+    assert!(l.spec_lean.contains(
+        "(Spec.pure_outer (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1)))"
+    ));
     expect_error(
         "anneal::external_spec! {
             #[anneal::pure] fn a(x: u8) -> bool { b(x) }
@@ -370,13 +412,15 @@ fn arithmetic_requires_an_explicit_meaning() {
         "fn f(a: usize, b: usize) -> usize",
     ))
     .unwrap();
-    assert!(l
-        .spec_lean
-        .contains("((specInt out.ret) = ((specInt (specArg q 0)) + (specInt (specArg q 1))))"));
+    assert!(l.spec_lean.contains(
+        "((specInt _ret__anneal) = ((specInt (specArg _q__anneal 0)) + (specInt (specArg _q__anneal 1))))"
+    ));
     let w = lower_one(&wrap("ensures(|r| r == wrapping_add(a, b))", "fn f(a: u8, b: u8) -> u8"))
         .unwrap();
     assert!(
-        w.spec_lean.contains("(Trusted.MirSemantics.intEmod ((specInt (specArg q 0)) + (specInt (specArg q 1))) 256)"),
+        w.spec_lean.contains(
+            "(Trusted.MirSemantics.intEmod ((specInt (specArg _q__anneal 0)) + (specInt (specArg _q__anneal 1))) 256)"
+        ),
         "{}",
         w.spec_lean
     );
@@ -384,13 +428,19 @@ fn arithmetic_requires_an_explicit_meaning() {
         .unwrap();
     assert!(
         s.spec_lean.contains(
-            "(Trusted.MirSemantics.intEmod ((specInt (specArg q 0)) - (specInt (specArg q 1)) + 128) 256 - 128)"
+            "(Trusted.MirSemantics.intEmod ((specInt (specArg _q__anneal 0)) - (specInt (specArg _q__anneal 1)) + 128) 256 - 128)"
         ),
         "{}",
         s.spec_lean
     );
     let o = lower_one(&wrap("requires(no_overflow_mul(a, b))", "fn f(a: u16, b: u16)")).unwrap();
-    assert!(o.spec_lean.contains("((0 : Int) ≤ (specInt (specArg q 0)) * (specInt (specArg q 1)) ∧ (specInt (specArg q 0)) * (specInt (specArg q 1)) < 65536)"), "{}", o.spec_lean);
+    assert!(
+        o.spec_lean.contains(
+            "((0 : Int) ≤ (specInt (specArg _q__anneal 0)) * (specInt (specArg _q__anneal 1)) ∧ (specInt (specArg _q__anneal 0)) * (specInt (specArg _q__anneal 1)) < 65536)"
+        ),
+        "{}",
+        o.spec_lean
+    );
 }
 
 #[test]
@@ -406,7 +456,7 @@ fn division_needs_a_nonzero_guard() {
     .unwrap();
     assert!(
         l.spec_lean.contains(
-            "(Trusted.MirSemantics.intTdiv (specInt (specArg q 0)) (specInt (specArg q 1)))"
+            "(Trusted.MirSemantics.intTdiv (specInt (specArg _q__anneal 0)) (specInt (specArg _q__anneal 1)))"
         ),
         "{}",
         l.spec_lean
@@ -462,10 +512,10 @@ fn if_expressions_lower_by_result_type() {
         "fn f(a: u8) -> u8",
     ))
     .unwrap();
-    let cond = "((specInt (specArg q 0)) > (0 : Int))";
+    let cond = "((specInt (specArg _q__anneal 0)) > (0 : Int))";
     let want = format!(
-        "(({cond} → ((specInt out.ret) = (specInt (specArg q 0)))) ∧ \
-         (¬ {cond} → ((specInt out.ret) = (1 : Int))))"
+        "(({cond} → ((specInt _ret__anneal) = (specInt (specArg _q__anneal 0)))) ∧ \
+         (¬ {cond} → ((specInt _ret__anneal) = (1 : Int))))"
     );
     assert!(l.spec_lean.contains(&want), "{}", l.spec_lean);
     // An `if` that chooses a value lowers to Lean's `if`, and an `else if`
@@ -477,8 +527,8 @@ fn if_expressions_lower_by_result_type() {
     .unwrap();
     assert!(
         l.spec_lean.contains(
-            "(if ((specInt (specArg q 0)) < (10 : Int)) then (specInt (specArg q 0)) else \
-             (if ((specInt (specArg q 0)) < (20 : Int)) then (10 : Int) else (20 : Int)))"
+            "(if ((specInt (specArg _q__anneal 0)) < (10 : Int)) then (specInt (specArg _q__anneal 0)) else \
+             (if ((specInt (specArg _q__anneal 0)) < (20 : Int)) then (10 : Int) else (20 : Int)))"
         ),
         "{}",
         l.spec_lean
@@ -488,7 +538,9 @@ fn if_expressions_lower_by_result_type() {
     let l =
         lower_one(&wrap("ensures(|r| r == if b { 1 } else { 0 })", "fn f(b: bool) -> u8")).unwrap();
     assert!(
-        l.spec_lean.contains("(if (specBool (specArg q 0) = true) then (1 : Int) else (0 : Int))"),
+        l.spec_lean.contains(
+            "(if (specBool (specArg _q__anneal 0) = true) then (1 : Int) else (0 : Int))"
+        ),
         "{}",
         l.spec_lean
     );
@@ -519,7 +571,7 @@ fn if_expressions_lower_by_result_type() {
     let l = lower_one(&wrap("max_steps = if n > 100 { n } else { 100 }", "fn f(n: u32)")).unwrap();
     assert!(
         l.spec_lean.contains(
-            "(if ((specInt (specArg q 0)) > (100 : Int)) then (specNat (specArg q 0)) else \
+            "(if ((specInt (specArg _q__anneal 0)) > (100 : Int)) then (specNat (specArg _q__anneal 0)) else \
              (100 : Nat))"
         ),
         "{}",
@@ -1105,14 +1157,14 @@ fn helper_parameters_cannot_capture_generated_names() {
          (((Trusted.MirSemantics.intTdiv «intTdiv» (2 : Int)) = \
          (Trusted.MirSemantics.intTmod «Val» (2 : Int))) ∧ \
          (Trusted.MirSemantics.Val.unit = Trusted.MirSemantics.Val.unit))",
-        "(Spec.pure_h (specInt (specArg q 0)))",
+        "(Spec.pure_h (specInt (specArg _q__anneal 0)))",
     ] {
         assert!(l.spec_lean.contains(want), "missing {want:?} in\n{}", l.spec_lean);
     }
     // A parameter named after the root of a qualified reference would capture
     // it (`True`, or `Trusted` in `Trusted.MirSemantics.intTdiv`), and the
     // `Spec.lean` policy rejects `_root_`.
-    for name in ["True", "False", "Int", "Trusted", "Spec", "Specs", "_root_"] {
+    for name in ["True", "False", "Int", "Trusted", "Spec", "Specs", "_root_", "p__anneal"] {
         let msg = expect_error(
             &format!(
                 "anneal::external_spec! {{
@@ -1167,16 +1219,16 @@ fn contract_signature_is_emitted_in_spec_lean() {
     let safe = lower_one(&wrap("total", "fn f(a: u8, b: bool) -> i128")).unwrap();
     assert!(
         safe.spec_lean.contains(
-            "signature := some { isUnsafe := false, params := [.int .i8 false, .bool], ret := .int .i128 true }"
+            "def fn0_sig : MirSignature :=\n  { isUnsafe := false, abi := .rust, params := [.int .i8 false, .bool], ret := .int .i128 true }"
         ),
         "{}",
         safe.spec_lean
     );
     let unsafe_never = lower_one(&wrap("may_diverge", "unsafe fn spin() -> !")).unwrap();
     assert!(
-        unsafe_never
-            .spec_lean
-            .contains("signature := some { isUnsafe := true, params := [], ret := .never }"),
+        unsafe_never.spec_lean.contains(
+            "def fn0_sig : MirSignature :=\n  { isUnsafe := true, abi := .rust, params := [], ret := .never }"
+        ),
         "{}",
         unsafe_never.spec_lean
     );
@@ -1337,25 +1389,35 @@ fn v2_modules_are_span_free_lean_modules() {
     };
     let m = lower_selected(CLAIMS_SPEC, &opts).unwrap();
     assert_eq!(m.module_path.as_deref(), Some("Specs/zerocopy/pair.lean"));
-    assert_eq!(m.outputs(), [("Specs/zerocopy/pair.lean", m.spec_lean.as_str())]);
+    assert_eq!(
+        m.outputs(),
+        [
+            ("Specs/zerocopy/pair.lean", m.spec_lean.as_str()),
+            ("spec-surface.golden.json", m.spec_closure.as_str()),
+        ]
+    );
     assert!(m.span_map.is_empty());
     for needle in [
-        "\nmodule\nprelude\npublic import Trusted.MirSemantics\n\n@[expose] public section\n\n\
+        "\nmodule\nprelude\npublic import Trusted.MirSemantics\npublic import Trusted.Framework.Bridge\n\n@[expose] public section\n\n\
          namespace Specs.«zerocopy».«pair»\n",
-        "(Specs.«zerocopy».«pair».pure_positive (specInt (specArg q 0)))",
+        "(Specs.«zerocopy».«pair».pure_positive (specInt (specArg _q__anneal 0)))",
         "(Specs.«zerocopy».«pair».pure_nonzero «x»)",
         "\nend Specs.«zerocopy».«pair»\n\nend\n",
     ] {
         assert!(m.spec_lean.contains(needle), "missing {needle:?} in\n{}", m.spec_lean);
     }
     assert!(!m.spec_lean.contains("Spec.pure_"), "{}", m.spec_lean);
-    // `max_steps` declarations that `Spec.lean` keeps private are public in a
-    // module, whose public `specs` refers to them.
+    // Both `Spec.lean` and `v2-module` emit public declarations so
+    // `spec-surface.golden.json` user declaration names match kernel exports.
     let steps = wrap("total, max_steps = 2", "fn f()");
-    assert!(lower_one(&steps).unwrap().spec_lean.contains("private noncomputable def"));
+    assert!(!lower_one(&steps).unwrap().spec_lean.contains("private"));
     let module =
         lower_selected(&steps, &Options { claim: Some("f".into()), ..opts.clone() }).unwrap();
-    assert!(module.spec_lean.contains("noncomputable def contractSpecs"), "{}", module.spec_lean);
+    assert!(
+        module.spec_lean.contains("noncomputable def specs : MirEnvelopeSpec"),
+        "{}",
+        module.spec_lean
+    );
     assert!(!module.spec_lean.contains("private"), "{}", module.spec_lean);
 
     // A derived claim that is not a valid module name (`open` is a Lean
@@ -1554,4 +1616,394 @@ fn cli_selects_lists_and_writes_v2_modules() {
     assert_eq!(run(&["--list-targets", "--out-dir", "x"]).status.code(), Some(2));
     assert_eq!(run(&["--crate-slug", "zerocopy", "--out-dir", "x"]).status.code(), Some(2));
     fs::remove_dir_all(&tmp).unwrap();
+}
+
+#[test]
+fn reserved_anneal_suffix_is_rejected_across_params_helpers_and_binders() {
+    expect_error(
+        &wrap("ensures(|r| r == x__anneal)", "fn f(x__anneal: u8) -> u8"),
+        "E_ANNEAL_RESERVED_PARAM_NAME",
+    );
+    expect_error(
+        &wrap("ensures(|r__anneal| r__anneal == x)", "fn f(x: u8) -> u8"),
+        "E_ANNEAL_RESERVED_PARAM_NAME",
+    );
+    expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure] fn h__anneal(x: u8) -> bool { x == 0u8 }
+            #[anneal::spec(requires(h__anneal(a)))] fn f(a: u8);
+        }",
+        "E_ANNEAL_RESERVED_HELPER_NAME",
+    );
+}
+
+#[test]
+fn scope_and_capture_json_synthesize_safe_callees_and_reject_unannotated_unsafe() {
+    let spec = "anneal::external_spec! { #[anneal::spec(total, ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
+    let crate_out =
+        lower_selected(spec, &Options { scope: Scope::Crate, ..Options::default() }).unwrap();
+    assert!(
+        crate_out.spec_lean.contains("gaps := defaultMirDownstreamGaps"),
+        "{}",
+        crate_out.spec_lean
+    );
+    let crate_closure: serde_json::Value = serde_json::from_str(&crate_out.spec_closure).unwrap();
+    assert_eq!(
+        crate_closure["envelope_summary"]["gaps"],
+        serde_json::json!([
+            "unverifiedDownstream(rustc_mir_opt)",
+            "unverifiedDownstream(llvm_codegen)",
+            "unverifiedDownstream(linker)",
+            "unverifiedDownstream(microarch_timing)",
+        ])
+    );
+
+    let capture_json = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::entry",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [
+                        {"kind": "int", "width": "i8", "signed": false},
+                        {"kind": "int", "width": "i8", "signed": false},
+                    ]
+                },
+                {
+                    "identity": "rust-path-v1::helper_safe",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [
+                        {"kind": "unit"},
+                        {"kind": "raw_ptr", "mutability": "shared", "pointee": {"kind": "bool"}},
+                    ]
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&capture_json).unwrap();
+    let with_callee = lower_selected(
+        spec,
+        &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() },
+    )
+    .unwrap();
+    assert!(with_callee
+        .spec_lean
+        .contains("def callee0_id : String :=\n  \"rust-path-v1::helper_safe\""));
+    assert!(with_callee
+        .spec_lean
+        .contains("effects := { terminates := false, noUnwind := false, noAbort := false }"));
+    assert!(with_callee.spec_lean.contains(".unbridgedSemantics \"mir_profile_v2\""));
+    assert!(with_callee.spec_lean.contains(".callerRawPtrAliasing \"mir_profile_v2\""));
+    let v2_closure: serde_json::Value = serde_json::from_str(&with_callee.spec_closure).unwrap();
+    assert_eq!(v2_closure["envelope_summary"]["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        v2_closure["non_normative_context"]["expanded_contracts"].as_array().unwrap().len(),
+        2
+    );
+
+    let bad_capture_json = serde_json::json!({
+        "bodies": [
+            {
+                "identity": "rust-path-v1::entry",
+                "is_unsafe": false,
+                "arg_count": 1,
+                "local_tys": [
+                    {"kind": "int", "width": "i8", "signed": false},
+                    {"kind": "int", "width": "i8", "signed": false},
+                ]
+            },
+            {
+                "identity": "rust-path-v1::unannotated_unsafe",
+                "is_unsafe": true,
+                "arg_count": 0,
+                "local_tys": [{"kind": "unit"}]
+            }
+        ]
+    })
+    .to_string();
+    let bad_cap = parse_capture_json(&bad_capture_json).unwrap();
+    assert_eq!(
+        lower_selected(spec, &Options { capture: Some(bad_cap), ..Options::default() })
+            .err()
+            .unwrap(),
+        ["E_ANNEAL_UNANNOTATED_UNSAFE_CALLEE"]
+    );
+}
+
+#[test]
+fn capture_json_matches_ty_has_raw_ptr_v2_and_lowers_all_rustc_capture_tys() {
+    let spec = "anneal::external_spec! { #[anneal::spec(total, ensures(|r| r == x))] fn entry(x: u8) -> u8; }";
+    let u8_ty = serde_json::json!({"kind": "int", "width": "i8", "signed": false});
+    let raw_ptr_u8 =
+        serde_json::json!({"kind": "raw_ptr", "mutability": "shared", "pointee": u8_ty});
+
+    // `box`, `struct`, and `rec_adt` containing a `raw_ptr` must all trigger
+    // `.callerRawPtrAliasing "mir_profile_v2"`, matching
+    // `Trusted.MirSemantics.tyHasRawPtrV2`.
+    let non_null_struct = serde_json::json!({
+        "kind": "struct",
+        "layout": {"id": 10, "size": 8, "align_log2": 3, "field_offsets": [0]},
+        "fields": [raw_ptr_u8],
+    });
+    let box_raw_ptr = serde_json::json!({"kind": "box", "pointee": raw_ptr_u8});
+    let rec_adt_raw_ptr = serde_json::json!({
+        "kind": "rec_adt",
+        "id": 11,
+        "defn": {
+            "kind": "struct",
+            "layout": {"id": 11, "size": 16, "align_log2": 3, "field_offsets": [0, 8]},
+            "fields": [
+                raw_ptr_u8,
+                {"kind": "option", "elem": {"kind": "box", "pointee": {"kind": "rec_self", "id": 11}}},
+            ]
+        }
+    });
+    for (label, local_ty) in [
+        ("struct", non_null_struct.clone()),
+        ("box", box_raw_ptr.clone()),
+        ("rec_adt", rec_adt_raw_ptr.clone()),
+    ] {
+        let cap_json = serde_json::json!({
+            "program": {
+                "scope": "crate",
+                "mir_profile_version": 2,
+                "bodies": [
+                    {
+                        "identity": "rust-path-v1::entry",
+                        "is_unsafe": false,
+                        "arg_count": 1,
+                        "local_tys": [u8_ty, u8_ty, local_ty],
+                    }
+                ]
+            }
+        })
+        .to_string();
+        let cap = parse_capture_json(&cap_json).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(cap.bodies[0].has_raw_ptr_local, "{label} should set has_raw_ptr_local");
+        let lowered = lower_selected(
+            spec,
+            &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() },
+        )
+        .unwrap();
+        assert!(
+            lowered.spec_lean.contains(".callerRawPtrAliasing \"mir_profile_v2\""),
+            "{label}: missing callerRawPtrAliasing in\n{}",
+            lowered.spec_lean
+        );
+    }
+
+    // `ref` and `slice` do NOT trigger `tyHasRawPtrV2`, and
+    // `FakeForPtrMetadata` temporaries do NOT trigger `bodyHasRawPtrLocalV2`.
+    let ref_to_raw =
+        serde_json::json!({"kind": "ref", "mutability": "shared", "pointee": raw_ptr_u8});
+    let slice_of_raw = serde_json::json!({"kind": "slice", "elem": raw_ptr_u8});
+    let fake_meta_cap = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::entry",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [
+                        u8_ty,
+                        u8_ty,
+                        ref_to_raw,
+                        slice_of_raw,
+                        {"kind": "ref", "mutability": "shared", "pointee": {"kind": "slice", "elem": u8_ty}},
+                        {"kind": "raw_ptr", "mutability": "shared", "pointee": {"kind": "slice", "elem": u8_ty}},
+                        {"kind": "int", "width": "isize", "signed": false},
+                    ],
+                    "blocks": [
+                        {
+                            "statements": [
+                                {
+                                    "kind": "assign",
+                                    "local": 5,
+                                    "value": {
+                                        "kind": "fake_address_of",
+                                        "place": {"local": 4, "projection": [{"kind": "deref"}]}
+                                    }
+                                },
+                                {
+                                    "kind": "assign",
+                                    "local": 6,
+                                    "value": {
+                                        "kind": "unary",
+                                        "op": "ptr_metadata",
+                                        "operand": {"kind": "copy", "local": 5}
+                                    }
+                                }
+                            ],
+                            "terminator": {"kind": "ret"}
+                        }
+                    ]
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&fake_meta_cap).unwrap();
+    assert!(!cap.bodies[0].has_raw_ptr_local);
+    let lowered = lower_selected(
+        spec,
+        &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() },
+    )
+    .unwrap();
+    assert!(
+        !lowered.spec_lean.contains("callerRawPtrAliasing"),
+        "unexpected callerRawPtrAliasing in\n{}",
+        lowered.spec_lean
+    );
+
+    // All 6 previously-omitted `rustc-capture` `Ty` variants (`enum`, `struct`,
+    // `vec`, `box`, `rec_adt`, `rec_self`) lower cleanly into `callee0_sig`.
+    let enum_ty = serde_json::json!({
+        "kind": "enum",
+        "id": 7,
+        "discr_width": "i8",
+        "discr_signed": false,
+        "tag_repr": {"kind": "scalar", "width": "i8", "signed": false},
+        "discriminants": ["0", "1"]
+    });
+    let zst_enum_ty = serde_json::json!({
+        "kind": "enum",
+        "id": 8,
+        "discr_width": "i8",
+        "discr_signed": false,
+        "tag_repr": {"kind": "zero_sized"},
+        "discriminants": ["0"]
+    });
+    let vec_ty = serde_json::json!({"kind": "vec", "elem": u8_ty});
+    let all_tys_cap = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::entry",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [u8_ty, u8_ty]
+                },
+                {
+                    "identity": "rust-path-v1::helper_v2",
+                    "is_unsafe": false,
+                    "arg_count": 6,
+                    "local_tys": [
+                        enum_ty,
+                        zst_enum_ty,
+                        non_null_struct,
+                        vec_ty,
+                        box_raw_ptr,
+                        rec_adt_raw_ptr,
+                        {"kind": "rec_self", "id": 11}
+                    ]
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&all_tys_cap).unwrap();
+    let lowered = lower_selected(
+        spec,
+        &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() },
+    )
+    .unwrap();
+    for needle in [
+        ".enum { id := 7, discrWidth := .i8, discrSigned := false, tagRepr := .scalar .i8 false, discriminants := [0, 1] }",
+        ".enum { id := 8, discrWidth := .i8, discrSigned := false, tagRepr := .zeroSized, discriminants := [0] }",
+        ".struct_ (StructLayout.mk 10 8 3 [0]) [.rawPtr .shared (.int .i8 false)]",
+        ".vec (.int .i8 false)",
+        ".box (.rawPtr .shared (.int .i8 false))",
+        ".recAdt 11 (.struct_ (StructLayout.mk 11 16 3 [0, 8]) [.rawPtr .shared (.int .i8 false), .option (.box (.recSelf 11))])",
+        ".recSelf 11",
+    ] {
+        assert!(
+            lowered.spec_lean.contains(needle),
+            "missing {needle:?} in\n{}",
+            lowered.spec_lean
+        );
+    }
+
+    // Annotated items whose captured signature contains an unrecognized `Ty`
+    // kind are not eagerly rejected (their `MirSignature` comes from the Rust
+    // `anneal::spec` item), while unannotated safe callees still fail closed.
+    let unknown_ty = serde_json::json!({"kind": "future_ty_kind"});
+    let annotated_unknown_cap = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::entry",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [unknown_ty, u8_ty]
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&annotated_unknown_cap).unwrap();
+    lower_selected(
+        spec,
+        &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() },
+    )
+    .unwrap();
+
+    let callee_unknown_cap = serde_json::json!({
+        "program": {
+            "scope": "crate",
+            "mir_profile_version": 2,
+            "bodies": [
+                {
+                    "identity": "rust-path-v1::entry",
+                    "is_unsafe": false,
+                    "arg_count": 1,
+                    "local_tys": [u8_ty, u8_ty]
+                },
+                {
+                    "identity": "rust-path-v1::unknown_safe_callee",
+                    "is_unsafe": false,
+                    "arg_count": 0,
+                    "local_tys": [unknown_ty]
+                }
+            ]
+        }
+    })
+    .to_string();
+    let cap = parse_capture_json(&callee_unknown_cap).unwrap();
+    assert_eq!(
+        lower_selected(
+            spec,
+            &Options { scope: Scope::Crate, capture: Some(cap), ..Options::default() }
+        )
+        .err()
+        .unwrap(),
+        ["E_ANNEAL_UNSUPPORTED_CAPTURE_TYPE"]
+    );
+
+    // Malformed `mir_profile_version` fails closed instead of defaulting to 1.
+    for bad_ver in [
+        serde_json::json!("2"),
+        serde_json::json!(true),
+        serde_json::json!(-1),
+        serde_json::json!(null),
+    ] {
+        let bad = serde_json::json!({
+            "program": {
+                "mir_profile_version": bad_ver,
+                "bodies": []
+            }
+        })
+        .to_string();
+        assert!(parse_capture_json(&bad).is_err(), "expected error for {bad_ver}");
+    }
 }

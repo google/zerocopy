@@ -402,7 +402,7 @@ impl ExprParser {
                 .help(
                     "a specification `if` is an expression, so it needs an `else` branch: \
                      `if c { a } else { b }`",
-                ))
+                ));
             }
         };
         self.pos += 1;
@@ -836,7 +836,7 @@ fn classify_meta(
                         span,
                         "`vacuous_ok` requires a non-empty `reason = \"...\"` without control \
                          or invisible characters",
-                    ))
+                    ));
                 }
             };
             Ok(Some(AnnealAttr::VacuousOk(reason)))
@@ -1021,6 +1021,7 @@ pub fn spec_fn(
 fn reserved_helper_name(name: &str) -> bool {
     name == "math"
         || name == "old"
+        || name.contains("__anneal")
         || name.starts_with("wrapping_")
         || name.starts_with("no_overflow_")
         || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1052,7 +1053,7 @@ fn pure_fn(sig: &syn::Signature, body: &syn::Block) -> Result<PureFn, Diagnostic
                 "E_ANNEAL_IMPURE_SPEC_EXPR",
                 body.span(),
                 "a `#[anneal::pure]` helper body must be a single expression",
-            ))
+            ));
         }
     };
     Ok(PureFn {

@@ -101,4 +101,8 @@ private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
 example : fn4_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
 example : fn4_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 6 items in `spec.rs`.
+example : specs.entries.length = 6 := rfl
+example : specs.claimShapes = [.forallSafety, .termination] := rfl
+
 end Spec.Check
