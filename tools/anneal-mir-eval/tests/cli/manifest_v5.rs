@@ -136,3 +136,62 @@ fn cli_manifest_v5_body_selection_and_unsafe_probe_opt_in() {
     assert_eq!(inc_unsafe.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&inc_unsafe.stdout).contains("COUNTEREXAMPLE"));
 }
+
+#[test]
+fn provenance_free_ptr_add_and_int_min_max_probe_boundaries() {
+    use anneal_mir_eval::{
+        Block, Body, IntTy, IntWidth, MemoryState, Operand, PanicStrategy, ProbeConfig, PtrVal,
+        ScalarVal, Scope, Terminator, Ty, Val, probe_body, ptr_add_in_mem,
+    };
+    let mem = MemoryState::default();
+    let raw = PtrVal { alloc_id: None, offset_bytes: 0x1000, width: IntWidth::I64 };
+    assert_eq!(ptr_add_in_mem(&mem, 4, raw, 0), Ok(raw));
+    assert_eq!(ptr_add_in_mem(&mem, 0, raw, 3), Ok(raw));
+    assert!(ptr_add_in_mem(&mem, 4, raw, 1).is_err());
+
+    let cases = [
+        ("i8_min", IntWidth::I8, true, i8::MIN as u8 as u128),
+        ("i32_min", IntWidth::I32, true, i32::MIN as u32 as u128),
+        ("i128_min", IntWidth::I128, true, i128::MIN as u128),
+        ("u8_max", IntWidth::I8, false, u8::MAX as u128),
+        ("u32_max", IntWidth::I32, false, u32::MAX as u128),
+    ];
+    let bodies: Vec<Body> = cases
+        .iter()
+        .map(|(name, w, signed, target)| Body {
+            arg_count: 1,
+            is_unsafe: false,
+            local_tys: vec![Ty::Unit, Ty::Int(IntTy { width: *w, signed: *signed })],
+            blocks: vec![
+                Block {
+                    statements: vec![],
+                    terminator: Terminator::SwitchInt {
+                        operand: Operand::Copy { local: 1, projection: vec![] },
+                        targets: vec![(*target, 2)],
+                        otherwise: 1,
+                    },
+                    cleanup: false,
+                },
+                Block { statements: vec![], terminator: Terminator::Ret, cleanup: false },
+                Block { statements: vec![], terminator: Terminator::Unreachable, cleanup: false },
+            ],
+            identity: format!("rust-path-v1::demo::{name}"),
+        })
+        .collect();
+    let prog = Program {
+        scope: Scope::Crate,
+        bodies,
+        entry_def_id: 0,
+        pointer_width_bits: 64,
+        overflow_checks: false,
+        panic: PanicStrategy::Unwind,
+        has_local_panic_handler: true,
+        mir_profile_version: 1,
+    };
+    let (cfg, pcfg) = (EvalConfig::default(), ProbeConfig::default());
+    for (idx, (name, w, signed, target)) in cases.iter().enumerate() {
+        let rep = probe_body(&prog, idx, &pcfg, &cfg);
+        let cx = rep.first_undefined.as_ref().unwrap_or_else(|| panic!("{name} missed: {rep:?}"));
+        assert_eq!(cx.args, vec![Val::Scalar(ScalarVal::new(*w, *signed, *target))], "{name}");
+    }
+}
