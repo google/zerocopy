@@ -91,3 +91,60 @@ pub fn apply_bless_patches(patches: &[BlessPatch]) -> TestResult {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(file_path: &Path, line_idx: usize, replacement: &str) -> BlessPatch {
+        BlessPatch { file_path: file_path.to_path_buf(), line_idx, replacement: replacement.into() }
+    }
+
+    #[test]
+    fn apply_bless_patches_validates_bounds_directives_and_known_bug_polarity() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let f = tmp.path().join("case.rs");
+        fs::write(&f, "//@ known_bug(#123, capture): \"old\"\nfn f() {}\n").expect("write");
+
+        let oob = apply_bless_patches(&[patch(&f, 2, "//@ pass")]).unwrap_err();
+        assert!(oob.contains("bless line index 2 out of bounds"), "{oob}");
+
+        let bad_target = apply_bless_patches(&[patch(&f, 1, "//@ pass")]).unwrap_err();
+        assert!(bad_target.contains("is not a `//@` directive"), "{bad_target}");
+
+        let bad_repl = apply_bless_patches(&[patch(&f, 0, "fn bad() {}")]).unwrap_err();
+        assert!(bad_repl.contains("is not a `//@` directive"), "{bad_repl}");
+
+        let kb_to_fail =
+            apply_bless_patches(&[patch(&f, 0, "//@ fail(capture): \"old\"")]).unwrap_err();
+        assert!(kb_to_fail.contains("polarity-lock refusal"), "{kb_to_fail}");
+
+        fs::write(&f, "//@ fail(capture): \"old\"\n").expect("write");
+        let fail_to_kb =
+            apply_bless_patches(&[patch(&f, 0, "//@ known_bug(#123, capture): \"old\"")])
+                .unwrap_err();
+        assert!(fail_to_kb.contains("polarity-lock refusal"), "{fail_to_kb}");
+
+        fs::write(&f, "//@ known_bug(#123, capture): \"old\"\n").expect("write");
+        apply_bless_patches(&[patch(&f, 0, "//@ known_bug(#123, spec): \"new\"")]).expect("kb");
+        assert_eq!(fs::read_to_string(&f).expect("read"), "//@ known_bug(#123, spec): \"new\"\n");
+    }
+
+    #[test]
+    fn apply_bless_patches_stages_transact_across_multiple_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fa = tmp.path().join("a.rs");
+        let fb = tmp.path().join("b.rs");
+        let orig_a = "//@ fail(capture): \"a_old\"\n";
+        fs::write(&fa, orig_a).expect("write a");
+        fs::write(&fb, "//@ fail(capture): \"b_old\"\n").expect("write b");
+
+        let err = apply_bless_patches(&[
+            patch(&fa, 0, "//@ fail(capture): \"a_new\""),
+            patch(&fb, 1, "//@ fail(capture): \"b_new\""),
+        ])
+        .unwrap_err();
+        assert!(err.contains("out of bounds"), "{err}");
+        assert_eq!(fs::read_to_string(&fa).expect("read a"), orig_a);
+    }
+}
