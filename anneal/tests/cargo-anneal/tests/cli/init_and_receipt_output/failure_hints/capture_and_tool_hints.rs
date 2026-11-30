@@ -158,10 +158,17 @@ fn run_ver(p: &Path, cap: &Path, args: &[&str], env_t: Option<&Path>) -> std::pr
 
 #[cfg(unix)]
 fn run_sh(p: &Path, name: &str, body: &str, extra: &[&str]) -> std::process::Output {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
     let cap = p.join(name);
-    fs::write(&cap, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&cap, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!("#!/bin/sh\n{body}\n");
+    let stage = Command::new("/bin/sh")
+        .arg("-ceu")
+        .arg("rm -f \"$2\" && printf '%s' \"$1\" > \"$2\" && chmod 0755 \"$2\"")
+        .arg("sh")
+        .arg(&script)
+        .arg(&cap)
+        .output()
+        .unwrap();
+    assert_result(&stage, 0, "", "");
     let mut args = vec!["--manifest-path", "ok/Cargo.toml", "--proof-dir", "ok/proof"];
     args.extend_from_slice(extra);
     run_ver(p, &cap, &args, None)
