@@ -188,3 +188,76 @@ fn cargo_shortcut_pins_resolved_cargo_home_for_metadata() {
         "{sym_rec}"
     );
 }
+#[cfg(unix)]
+#[test]
+fn cargo_shortcut_enforces_policies_and_disallowed_cargo_home_configs() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+    let d = tempfile::tempdir().unwrap();
+    let (wd, ch, called) = (d.path(), d.path().join("ch"), d.path().join("c"));
+    for s in ["anc/.cargo", "anc/pkg/src", "anc/pkg/proof", "anc/pkg/.cargo", "ch", "wb", "tc"] {
+        fs::create_dir_all(wd.join(s)).unwrap();
+    }
+    for (p, b) in [
+        ("anc/pkg/Cargo.toml", "[package]\nname=\"hp2\"\nversion=\"0.1.0\"\nedition=\"2024\"\n"),
+        ("anc/pkg/src/lib.rs", "pub fn zero() -> u64 { 0 }\n"),
+        ("anc/pkg/proof/Spec.lean", "-- stub\n"),
+        ("anc/.cargo/config", "[source.crates-io]\nreplace-with=\"v\"\n"),
+        ("anc/pkg/.cargo/config.toml", "[alias]\nb=\"build\"\n"),
+        ("ch/config", "[net]\nretry=1\n[registries.r]\nindex=\"u\"\n[registry]\ndefault=\"r\"\n"),
+        ("tc/rust-toolchain", ""),
+        ("ch-f", "f"),
+    ] {
+        fs::write(wd.join(p), b).unwrap();
+    }
+    let w = format!("#!/bin/sh\n: > \"{}\"\nexec \"{}\" \"$@\"\n", called.display(), env!("CARGO"));
+    fs::write(wd.join("wb/cargo"), w).unwrap();
+    fs::set_permissions(wd.join("wb/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    let cb = Path::new(env!("CARGO")).parent().unwrap().into();
+    let mut p = vec![wd.join("wb"), wd.join("cargo-home/bin"), cb];
+    if let Some(op) = env::var_os("PATH") {
+        p.extend(env::split_paths(&op));
+    }
+    let pe = env::join_paths(p).unwrap();
+    let run = |rt: Route, home: &Path, tmp: Option<&Path>, pat: Option<&str>| {
+        let mut c = command(rt, wd);
+        c.env("PATH", &pe).env("CARGO_HOME", home).env("TMPDIR", tmp.unwrap_or(wd));
+        c.args(["verify", "--format=json", "--manifest-path=anc/pkg/Cargo.toml"]);
+        c.args(["--proof-dir=anc/pkg/proof", "--capture=mc", "--sysroot=."]);
+        #[cfg(not(feature = "setup"))]
+        c.args(["--lean", "ml"]);
+        let o = c.output().unwrap();
+        assert_result(&o, if pat.is_some() { 1 } else { 2 }, "", "");
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        if let Some(s) = pat {
+            assert!(v["status"] == "unsupported" && v["phase"] == "cargo", "{v}");
+            assert!(v["detail"].as_str().unwrap_or("").contains(s) && !called.exists(), "{s}: {v}");
+        } else {
+            assert!(v["phase"] == "capture-tool" && called.exists(), "{v}");
+            fs::remove_file(&called).unwrap();
+        }
+    };
+    run(Route::Cargo, &ch, None, None);
+    fs::write(wd.join("anc/pkg/.cargo/config"), "[net]\nretry=1\n").unwrap();
+    run(Route::Direct, &ch, None, Some(".cargo/config: table [net]"));
+    run(Route::Cargo, &ch, None, Some(".cargo/config: table [net]"));
+    fs::remove_dir_all(wd.join("anc/pkg/.cargo")).unwrap();
+    run(Route::Direct, &ch, Some(&wd.join("tc")), Some("rust-toolchain"));
+    for (rel, body, pat) in [
+        ("anc/.cargo/config.toml", b"[env]\nX=\"1\"\n" as &[u8], "table [env]"),
+        ("ch/config", b"[target.'cfg(all())']\nrustflags=[]\n", "table [target]"),
+        ("ch/config", b"[patch.crates-io]\na=\"b\"\n", "table [patch]"),
+        ("ch/config", b"build.rustflags=[]\n", "top-level key build.rustflags"),
+        ("ch/config.toml", b"[net\n", "malformed header"),
+        ("ch/config.toml", b"\x00", "control character"),
+        ("ch/config.toml", b"\xff", "not UTF-8"),
+        ("anc/pkg/.cargo", b"f", "not a regular directory"),
+    ] {
+        let f = wd.join(rel);
+        fs::write(&f, body).unwrap();
+        run(Route::Direct, &ch, None, Some(pat));
+        fs::remove_file(&f).unwrap();
+    }
+    std::os::unix::fs::symlink("missing", ch.join("config.toml")).unwrap();
+    run(Route::Direct, &ch, None, Some("symlink"));
+    run(Route::Direct, &wd.join("ch-f"), None, Some("not a regular directory"));
+}
