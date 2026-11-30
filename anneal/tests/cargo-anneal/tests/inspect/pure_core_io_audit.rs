@@ -8,7 +8,7 @@
 
 //! Source scan proving that the pure `core` modules perform no OS I/O.
 //!
-//! This module holds the test. `lexer` holds the source preprocessing and
+//! This module holds the tests. `lexer` holds the source preprocessing and
 //! tokenizer, and `checker` holds the path check.
 
 use super::*;
@@ -100,4 +100,167 @@ fn enforce_pure_core_has_no_os_io() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn cfg_test_stripping_handles_strings_comments_chars_lifetimes_and_helpers() {
+    let sh = &["custom_shell"][..];
+    for case in [
+        "#[cfg(test)] fn h() { let _ = (r#\"}\"# , r##\"}\"##, br#\"}\"# , \"\\\\\", \"\\\"}\\\"\", '\"', '}', '\\\\', /* /* } */ */); let _ = std::fs::read; } fn ok() { use std::io::Error; }",
+        "#[cfg(test)] mod t { fn l<'a>() -> &'a str { \"#[cfg(test)] }\" } use std::process::exit; } use std::collections::BTreeMap;",
+        "#[cfg(test)] mod t { // }\n use std::env::var; }",
+        "#[cfg(test)] fn h() { /* /* */ } use std::fs::read; /* */ */ } fn ok() {}",
+        "#[cfg(test)] fn h() { let _ = r##\"a\"#}std::fs::read;\"b\"##; } fn ok() {}",
+        "#[cfg(test)] fn h() { let _ = br##\"a\"#}std::fs::read;\"b\"##; } fn ok() {}",
+        "#[cfg(test)] fn h() { let _ = ('\\n','}'); use std::fs::read; } fn ok() {}",
+    ] {
+        let s = strip_cfg_test_blocks(case);
+        assert!(check_pure_core_source(&s, "ok.rs", sh).is_ok(), "{case} -> {s}");
+    }
+    for bad in [
+        "#[cfg(test)] fn h() { let _ = (r##\"}\"##, br#\"}\"#, \"\\\\\", '\"', '}'); } fn p() { use crate::setup::x; }",
+        "#[cfg(test)] fn h() { let _ = br#\"\\\"#; } fn p() { use crate::setup::x; }",
+        "#[cfg(test)] fn h() { let _ = '\\\"'; } fn p() { use crate::setup::x; }",
+        "#[cfg(test)] fn h() { let _ = /* /* } */ */ 1; } fn p() { use crate::custom_shell::x; }",
+        "const S: &str = \"#[cfg(test)]\"; fn p() { use crate::setup::x; }",
+        "const R: &str = r#\"#[cfg(test)]\"#; fn p() { use crate::setup::x; }",
+        "/* #[cfg(test)] */ fn p() { use crate::setup::x; }",
+        "#[cfg(test)] mod t; fn p() { use crate::custom_shell::x; }",
+    ] {
+        let s = strip_cfg_test_blocks(bad);
+        assert!(check_pure_core_source(&s, "bad.rs", sh).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn tokenizer_handles_nested_comments_raw_bytes_chars_and_lifetimes() {
+    let sh = &[];
+    let clean = r###"
+        fn clean<'a>(x: &'a str) -> &'a str {
+            // use crate::setup::run;
+            let _ = (
+                r##"a"#use crate::setup::run;"b"##,
+                br##"a"#use crate::setup::run;"b"##,
+                "\"use crate::setup::run;\"",
+                '}',
+                '"',
+                '\\',
+                '\"',
+            );
+            /* /* */ use crate::setup::run; /* */ */
+            x
+        }
+        use std::{collections::BTreeMap, io::Error};
+    "###;
+    assert!(check_pure_core_source(&strip_cfg_test_blocks(clean), "ok.rs", sh).is_ok());
+
+    for bad in [
+        "fn f<'a>() { let _ = (r##\"}\"##, br#\"{\"#, \"\\\"}\\\"\", '\"', '{', '}', 'a: loop { break 'a; }); } use crate::setup::run;",
+        "fn f() { let _ = br#\"\\\"#; } use crate::setup::run;",
+        "fn f() { let _ = \"\\\" \"; } use crate::setup::run;",
+        "fn f() { let _ = \"\\\\\"; } use crate::setup::run;",
+        "fn f() { let _ = '\\\"'; } use crate::setup::run;",
+        "// benign line comment\nuse crate::setup::run;",
+        "use crate::{ /* /* } */ */ core::digest, setup::run };",
+    ] {
+        let s = strip_cfg_test_blocks(bad);
+        let err = check_pure_core_source(&s, "tok.rs", sh).unwrap_err();
+        assert!(err.contains("forbidden shell module `setup`"), "{err}");
+    }
+}
+
+#[test]
+fn checker_rejects_spaced_std_mods_std_io_tokens_and_extra_shell_mods() {
+    for m in ["fs", "process", "net", "env", "os", "time"] {
+        let src = format!("use std :: {m} :: x;");
+        let err = check_pure_core_source(&src, "m.rs", &[]).unwrap_err();
+        assert!(err.contains(&format!("forbidden `std::{m}` reference")), "{m}: {err}");
+    }
+    for io_sym in ["stdin", "stdout", "stderr", "Read", "Write"] {
+        let src = format!("use std :: io :: {io_sym};");
+        let err = check_pure_core_source(&src, "io.rs", &[]).unwrap_err();
+        assert!(
+            err.contains(&format!("forbidden `std::io::{io_sym}` reference")),
+            "{io_sym}: {err}"
+        );
+    }
+    for tok in [
+        "std::fs",
+        "std::process",
+        "std::net",
+        "std::env",
+        "std::os::",
+        "std::time::",
+        "std::io::stdin",
+        "std::io::stdout",
+        "std::io::stderr",
+        "std::io::Read",
+        "std::io::Write",
+        "libc::",
+        "exocrate::",
+        "clap::",
+        "tempfile::",
+        "walkdir::",
+        "unsafe ",
+        "unsafe{",
+    ] {
+        let src = format!("fn f() {{ {tok}x }}");
+        let err = check_pure_core_source(&src, "t.rs", &[]).unwrap_err();
+        assert!(err.contains(&format!("forbidden token `{tok}`")), "{tok}: {err}");
+    }
+    for m in [
+        "bundle",
+        "cli",
+        "diagnostics",
+        "init",
+        "inspect",
+        "olean_cache",
+        "sandbox",
+        "setup",
+        "stage",
+        "sys_util",
+        "target",
+        "toolchain",
+        "trusted_bundle",
+        "verify",
+        "custom_shell",
+    ] {
+        for pfx in ["crate", "super :: super"] {
+            let src = format!("use {pfx} :: {m} :: x;");
+            let err = check_pure_core_source(&src, "s.rs", &["custom_shell"]).unwrap_err();
+            assert!(err.contains(&format!("forbidden shell module `{m}`")), "{m}: {err}");
+        }
+    }
+}
+
+#[test]
+fn checker_rejects_deep_nested_braced_imports_and_collects_only_rs_files() {
+    let sh = &["custom_shell"];
+    let e1 = check_pure_core_source(
+        "use std::{collections::BTreeMap, fmt::Debug, io::{Result, stdin}};",
+        "g1.rs",
+        sh,
+    )
+    .unwrap_err();
+    assert!(e1.contains("forbidden `std::io::stdin`"), "{e1}");
+    let e2 = check_pure_core_source(
+        "use crate::{core::inspect::{schema, render}, setup::x};",
+        "g2.rs",
+        sh,
+    )
+    .unwrap_err();
+    assert!(e2.contains("forbidden shell module `setup`"), "{e2}");
+    let e3 =
+        check_pure_core_source("use crate::{self as _, custom_shell};", "g3.rs", sh).unwrap_err();
+    assert!(e3.contains("forbidden shell module `custom_shell`"), "{e3}");
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("a.rs"), b"").unwrap();
+    fs::write(dir.path().join("sub/b.rs"), b"").unwrap();
+    fs::write(dir.path().join("sub/note.txt"), b"").unwrap();
+    let mut found = Vec::new();
+    collect_rs_files(dir.path(), &mut found);
+    found.sort();
+    assert_eq!(found, vec![dir.path().join("a.rs"), dir.path().join("sub/b.rs")]);
 }
