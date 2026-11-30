@@ -10,15 +10,15 @@ those terms. -->
 
 > **Status: Target Architecture / In-Progress.**
 >
-> **Dual target-audit engines (`v4.34.1` and `v4.35.0+`):** `cargo-anneal`
-> runs the **Universal NDJSON Comparator** (`5-init`/`5a`/`5b`/`5-pin`/`5c`,
-> with `SpecPreflight` serving `"headers"`, `"spec-preflight"`,
-> `"resolve-imports"`, `"sysroot-consts"`, and `"target-consts"`) only when
-> `--allow-unpinned-lean` is passed and stock Lean `v4.35.0+` comparator
-> binaries (`leanexport`, `nanoda_bin`, `con-ron`, plus optional `con-leche`
-> and `lean4lean`) exist under `<sysroot>/bin/`. Pinned admission never adopts
-> these binaries (no `v4.35.0+` comparator digests are pinned yet), so the
-> pinned `v4.34.1` release always uses `loadExts := false`
+> **Dual target-audit engines (pinned `v4.35.0` replay and comparator):**
+> `cargo-anneal` runs the **Universal NDJSON Comparator**
+> (`5-init`/`5a`/`5b`/`5-pin`/`5c`, with `SpecPreflight` serving `"headers"`,
+> `"spec-preflight"`, `"resolve-imports"`, `"sysroot-consts"`, and
+> `"target-consts"`) only when `--allow-unpinned-lean` is passed and stock Lean
+> `v4.35.0+` comparator binaries (`leanexport`, `nanoda_bin`, `con-ron`, plus
+> optional `con-leche` and `lean4lean`) exist under `<sysroot>/bin/`. Pinned
+> admission never adopts these binaries (no comparator digests are pinned
+> yet), so the pinned `v4.35.0` release always uses `loadExts := false`
 > `TrustedBoundary.lean` replay. See
 > [elaborator containment](elaborator-containment-design.md) and
 > [trust model](../trust-model.md).

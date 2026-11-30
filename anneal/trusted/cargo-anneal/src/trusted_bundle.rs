@@ -24,7 +24,7 @@ use walkdir::WalkDir;
 /// Names the pinned SHA-256 manifest digest of all
 /// `<prefix>/lib/lean/{Init,Std,Lean}*` `.olean`, `.olean.server`,
 /// `.olean.private`, `.ir.sig`, and `.ir` artifacts in the pinned Lean
-/// 4.34.1 toolchain, computed over sorted `"{rel_path}:{sha256}\n"` lines.
+/// 4.35.0 toolchain, computed over sorted `"{rel_path}:{sha256}\n"` lines.
 ///
 /// Pinned `Checker::tool_admission` verifies this manifest before running
 /// `TrustedBoundary.lean` (so both `anneal-audit` Pass 1/2 and
@@ -33,7 +33,7 @@ use walkdir::WalkDir;
 /// additionally extracts the sorted `.sysrootFoundation` module list before
 /// compiling or loading `.vendorMiri` and `.sysrootFoundation` modules.
 pub const LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256: &str =
-    "9fdeeac45fb6b0b88a978729a67db26f2a71c108adf5366091cb533abea60e88";
+    "8b5ba347abb4df0b4c0113ced81ba23099de6a420051b9aa2d8d693134fbceb9";
 
 /// Lists the canonical repository-relative trusted source files embedded into
 /// `cargo-anneal` at build time into `$OUT_DIR/bundled_resources.rs`.

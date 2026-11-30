@@ -224,7 +224,7 @@ def discover_local_defaults(anneal_root: Path) -> dict[str, Path | None]:
     capture = next((p for p in capture_candidates if p.is_file()), None)
     home = Path.home()
     lean_candidates = [
-        home / ".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean",
+        home / ".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean",
     ]
     raw_xdg_cache = os.environ.get("XDG_CACHE_HOME", "")
     cache_home = Path(raw_xdg_cache) if raw_xdg_cache.strip() else home / ".cache"

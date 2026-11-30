@@ -191,7 +191,7 @@ impl ToolchainEnv {
 }
 
 /// Resolve the pinned Lean executable from environment overrides, installed
-/// toolchain cache dirs, or `~/.elan/toolchains/leanprover--lean4---v4.34.1`.
+/// toolchain cache dirs, or `~/.elan/toolchains/leanprover--lean4---v4.35.0`.
 pub fn default_lean_path() -> TestResult<PathBuf> {
     let get_env = |k: &str| std::env::var_os(k);
     resolve_lean_with_env(&get_env, None)
@@ -362,12 +362,12 @@ fn resolve_lean_with_env(
             }
         }
         let elan = home
-            .join(".elan/toolchains/leanprover--lean4---v4.34.1/bin/lean");
+            .join(".elan/toolchains/leanprover--lean4---v4.35.0/bin/lean");
         if elan.is_file() {
-            return canonical_file(&elan, "elan lean v4.34.1");
+            return canonical_file(&elan, "elan lean v4.35.0");
         }
     }
-    Err("cannot find pinned Lean 4.34.1 executable; set ANNEAL_LEAN or install via elan/setup".into())
+    Err("cannot find pinned Lean 4.35.0 executable; set ANNEAL_LEAN or install via elan/setup".into())
 }
 
 fn resolve_sysroot_with_env(

@@ -245,7 +245,9 @@ impl LeanAuditFixture {
     ///
     /// Copies `trusted/lean/lean-toolchain`,
     /// `trusted/lean/foundation-lock.json`,
-    /// `trusted/audit/TrustedBoundary.lean`, and (when `with_library_lock` is
+    /// `trusted/audit/TrustedBoundary.lean`,
+    /// `trusted/audit/SpecPreflight.lean` (which the NDJSON comparator
+    /// requires), and (when `with_library_lock` is
     /// `true`) `trusted/audit/library-lock.json`, then writes
     /// `trusted/lean/Trusted.lean` with `trusted_source` (or
     /// [`DEFAULT_VETTED_HEADER`] when `None`).
@@ -324,6 +326,7 @@ impl LeanAuditFixture {
             "trusted/lean/lean-toolchain",
             "trusted/lean/foundation-lock.json",
             "trusted/audit/TrustedBoundary.lean",
+            "trusted/audit/SpecPreflight.lean",
         ];
         if with_library_lock {
             locks.push("trusted/audit/library-lock.json");

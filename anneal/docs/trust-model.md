@@ -597,10 +597,9 @@ staging, and `ExecSeal` OS-sandboxing code
 in [`TrustedBoundary.lean`](../trusted/audit/TrustedBoundary.lean). In pinned
 mode, tool admission authenticates the `Init`/`Std`/`Lean` sysroot `.olean`,
 `.olean.server`, `.olean.private`, `.ir`, and `.ir.sig` companion manifest
-(`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`) and, on `x86_64` Linux, the Lean
-runtime shared libraries under `lib/` and `lib/lean/`
-(`LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`), while leaving shared libraries on
-uncatalogued triples unhashed (`lean --version` only), and the target checker
+(`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`) and, on each of the four pinned
+triples, the Lean runtime shared libraries under `lib/` and `lib/lean/`
+(`LOCKED_LEAN_RUNTIMES`), and the target checker
 additionally verifies the 4-tree recursive `Init`/`Std` source and binary
 digests in `library-lock.json` before resolving `Init.*`/`Std.*` imports (or
 dynamically discovers and records the `Init`/`Std` sysroot import closure when
@@ -803,7 +802,7 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    `ensure_sysroot_foundation`):** `trusted/audit` hashes
    `vendor/lean-miri/UPSTREAM_PIN.json` against `LOCKED_UPSTREAM_PIN_SHA256`,
    verifies its `commit` against `LOCKED_MIRI_COMMIT`, `build_lean_toolchain`
-   against Anneal's locked `leanprover/lean4:v4.34.1`, and `patched_files`
+   against Anneal's locked `leanprover/lean4:v4.35.0`, and `patched_files`
    against `LOCKED_PATCHED_MIRI_FILES`. It verifies all 616 vendored files
    (608 `.lean` files in `vendor_tree`, including `Miri.Input.NativeMathHost`,
    plus 8 auxiliary files in `vendor_aux_files`) and `UPSTREAM_PIN.json` itself
@@ -815,13 +814,11 @@ or `vendor/lean-miri/` are present), `anneal-audit` executes Pass 2
    legacy `null` `"**HASH**"` key on `upstream/rustc-source/Cargo.lock`).
    Before any vendor module is compiled, `anneal-audit` also authenticates the
    pinned Lean toolchain's `Init`/`Std`/`Lean` `.olean` and `.ir`/`.ir.sig`
-   companions against `LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`. Note that
-   upstream `proofs-rs/lean-miri` targets `leanprover/lean4:v4.35.0`
-   (`upstream_lean_toolchain`), whereas Anneal compiles and pins `.olean`
-   digests under its locked `leanprover/lean4:v4.34.1` (`build_lean_toolchain`):
-   upstream's `v4.35.0` test results therefore do not automatically carry over
-   to Anneal's `v4.34.1` build, and correspondence proofs validate
-   reference-model behavior under the `v4.34.1` toolchain.
+   companions against `LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`. Upstream
+   `proofs-rs/lean-miri` targets `leanprover/lean4:v4.35.0`
+   (`upstream_lean_toolchain`), the same release under which Anneal compiles
+   and pins `.olean` digests (`build_lean_toolchain`); correspondence proofs
+   validate reference-model behavior under that toolchain.
 2. **Digest-gated cache restore or OS-sandboxed cold compilation:** Every
    closure source file is staged and re-hashed against its pinned SHA-256
    digest before use. For each of the 160 modules in
@@ -1076,12 +1073,13 @@ To include these files in `trusted/`'s effective TCB without relocating them,
   verified by both the Nix toolchain build (`flake.nix`) and `anneal-audit`.
 - **`LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256`**
   (`trusted/cargo-anneal/src/trusted_bundle.rs`, re-exported by
-  `toolchain.rs`) **and `LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`**
+  `toolchain.rs`) **and `LOCKED_LEAN_RUNTIMES`**
   (`trusted/cargo-anneal/src/toolchain.rs`): Pins one SHA-256 digest over the
   sorted `"{rel_path}:{sha256}"` lines of every `{Init,Std,Lean}*` `.olean`,
   `.olean.server`, `.olean.private`, `.ir.sig`, and `.ir` file in the pinned
-  toolchain's `lib/lean/`, and (on `x86_64` Linux) pins the 34 runtime shared
-  libraries and linker scripts under `lib/` and `lib/lean/`, verified by
+  toolchain's `lib/lean/`, and, per pinned triple, every runtime shared
+  library and linker script under `lib/` and `lib/lean/` (35 on each Linux
+  triple, 11 on each macOS triple), verified by
   `Checker::tool_admission()` before invoking `TrustedBoundary.lean`
   (protecting both `anneal-audit` and pinned `cargo-anneal verify`) and reused
   by Pass 2 before compiling or loading `.vendorMiri` and `.sysrootFoundation`

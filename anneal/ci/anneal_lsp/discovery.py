@@ -24,10 +24,10 @@ from typing import Any
 
 
 _DEFAULT_LOCKED_LEAN_SHA256 = (
-    "79fb1d26fa5a39385d59fdc48a711a14b0710ca6480271acce99b4d177cea085",
-    "1b370cfcbf44e80d1b004ab1b1ab9a4c73951f9f7c242140bcff9bc577576554",
-    "998f0cc2a5a754cc66df1f33b85e1447528737ff15012db35d8c501754b02f1e",
-    "e8baaa71855a616dc351028f3ad2200051b0671f423a1696a100e809302d5550",
+    "72d674b469a5732f69b4d6408c215040c227cc25b4c6b7c7826c16fe19e088b3",
+    "d1d9c26a539f54fe839d2aa7760bf1ac1dd76a30b26e2c9684bebf2900038fcf",
+    "3f04956c5cef436a26fd88956effdb6767d8beb0174012c19989764bd74a4f3b",
+    "bf8d54e4714cc4b03d3f6bb34c83b7202b87e49c8bfcbff6895c085bb90ceb38",
 )
 
 
@@ -84,7 +84,7 @@ def _load_pinned_toolchain() -> str:
             return txt
     except (OSError, UnicodeDecodeError):
         pass
-    return "leanprover/lean4:v4.34.1"
+    return "leanprover/lean4:v4.35.0"
 
 
 PINNED_TOOLCHAIN = _load_pinned_toolchain()

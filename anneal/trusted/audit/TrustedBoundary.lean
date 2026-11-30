@@ -33,8 +33,8 @@ import Lean.Compiler.LCNF.Simp.ConstantFold
 
 Provides offline repository Pass 1 (`"preflight"`, `"audit"`), Pass 2
 `lean-miri` correspondence (`"vendor-headers"`, `"correspondence-preflight"`,
-`"correspondence-audit"`), and transitional legacy `v4.34.1` `"target-export"` /
-`"target-audit"`.
+`"correspondence-audit"`), and pinned `"target-export"` / `"target-audit"`
+replay.
 
 When `cargo-anneal verify` runs on Lean `v4.35.0+` with
 `--allow-unpinned-lean` and the bundled comparator binaries, it does NOT
@@ -49,12 +49,12 @@ and `"target-consts"`, which import the admitted sysroot and the compiled
 pure-Rust Universal NDJSON Comparator
 (`trusted/cargo-anneal/src/ndjson_comparator.rs`) backed by `nanoda_bin` and
 `con-ron`, so no Lean process produces the verdict. Every other run,
-including every pinned Lean `v4.34.1` run, uses the `"target-export"` /
+including every pinned Lean `v4.35.0` run, uses the `"target-export"` /
 `"target-audit"` blocks below.
 
-Pinned to Lean 4.34.1, commit
-`leanprover/lean4@5045d0056413266e57c625dcd7c365b10e377c52`. `anneal-audit`
-(`trusted/audit/`) and legacy `v4.34.1` `cargo-anneal verify` invoke this file
+Pinned to Lean 4.35.0, commit
+`leanprover/lean4@eb6cafb7290e8bd5f2937522d8d804f58f02bafc`. `anneal-audit`
+(`trusted/audit/`) and pinned `cargo-anneal verify` invoke this file
 across ten JSON IPC modes (`run` and `main`):
 
 - **`"headers"` (target import discovery before elaboration):**
@@ -4533,7 +4533,7 @@ private unsafe structure CachedMetaMemo where
 /-- Recompute `Name.hash` from validated children and fail closed on any
 raw-`UInt64` bit mismatch against the stored computed field.
 
-The formulas mirror pinned Lean 4.34.1 `Init/Prelude.lean` (`Name.hash`). We
+The formulas mirror pinned Lean 4.35.0 `Init/Prelude.lean` (`Name.hash`). We
 compare raw `UInt64` words rather than performing a structural pattern-match
 rebuild because Lean's compiler can optimize non-recursive match-and-reconstruct
 branches into constructor reuse (returning the original heap pointer and

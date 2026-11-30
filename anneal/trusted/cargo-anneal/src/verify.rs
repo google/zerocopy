@@ -5251,7 +5251,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         json!({
             "sha256_locked": [
                 "Lean executable in foundation-lock.json",
-                "Lean runtime shared libraries in LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS",
+                "Lean runtime shared libraries in LOCKED_LEAN_RUNTIMES",
                 "foundation-lock.json modules",
                 "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
                 "imported library-lock.json modules",

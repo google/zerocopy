@@ -122,35 +122,20 @@ fn canonicalizes_symlinked_temporary_directory_source_bindings() {
 }
 
 fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
-    let expected_identity = if cfg!(target_os = "linux") {
-        json!({
-            "sha256_locked": [
-                "Lean executable in foundation-lock.json",
-                "Lean runtime shared libraries in LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS",
-                "foundation-lock.json modules",
-                "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
-                "imported library-lock.json modules"
-            ],
-            "sha256_recorded": ["capture executable as capture_binary_sha256"],
-            "unhashed": [
-                "Rust compiler and sysroot, identified by their reported commit"
-            ]
-        })
-    } else {
-        json!({
-            "sha256_locked": [
-                "Lean executable in foundation-lock.json",
-                "foundation-lock.json modules",
-                "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
-                "imported library-lock.json modules"
-            ],
-            "sha256_recorded": ["capture executable as capture_binary_sha256"],
-            "unhashed": [
-                "Lean shared libraries, identified by lean --version",
-                "Rust compiler and sysroot, identified by their reported commit"
-            ]
-        })
-    };
+    // Every pinned triple has a `LOCKED_LEAN_RUNTIMES` catalog.
+    let expected_identity = json!({
+        "sha256_locked": [
+            "Lean executable in foundation-lock.json",
+            "Lean runtime shared libraries in LOCKED_LEAN_RUNTIMES",
+            "foundation-lock.json modules",
+            "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
+            "imported library-lock.json modules"
+        ],
+        "sha256_recorded": ["capture executable as capture_binary_sha256"],
+        "unhashed": [
+            "Rust compiler and sysroot, identified by their reported commit"
+        ]
+    });
     assert_eq!(ok.toolchain_identity, expected_identity);
 
     // Pinned Profile v1 receipts carry only the exact decoupled sentinel.
@@ -172,7 +157,7 @@ fn check_provenance_and_toolchain(ok: &anneal_testkit::VerifySuccessReceipt) {
     assert_eq!(prov["schema_version"], 1);
     assert_eq!(prov["upstream_repository"], "https://github.com/proofs-rs/lean-miri.git");
     assert_eq!(prov["upstream_commit"], "c92d1d9754c9dd585b6b9d6949ae67e5e4665d6a");
-    assert_eq!(prov["build_lean_toolchain"], "leanprover/lean4:v4.34.1");
+    assert_eq!(prov["build_lean_toolchain"], cargo_anneal::TOOLCHAIN);
     assert_eq!(
         prov["sysroot_foundation_manifest_sha256"],
         cargo_anneal::LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256
@@ -841,7 +826,7 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     assert_eq!(unpinned_ok.toolchain_identity["sha256_locked"], json!([]));
     assert!(unpinned_ok.assumptions.iter().any(|a| a == "faithful pinned compiler capture"));
     let u = unpinned_ok.unpinned_lean.as_ref().unwrap();
-    assert_eq!(u["expected_toolchain"], "leanprover/lean4:v4.34.1");
+    assert_eq!(u["expected_toolchain"], cargo_anneal::TOOLCHAIN);
     assert_eq!(u["lean_binary_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(u["sysroot_modules_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(u["foundation_modules"].as_array().unwrap().len(), 6);

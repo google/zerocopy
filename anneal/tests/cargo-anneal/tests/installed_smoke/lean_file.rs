@@ -121,7 +121,7 @@ fn resolve_packaged_lean_source(
 
 pub(super) fn lean_case(case: &mut CaseDirectory, root: &Path, jobs: usize) -> TestResult {
     let lean = root.join("lean/bin/lean");
-    version(case, &lean, "Lean (version 4.34.1")?;
+    version(case, &lean, "Lean (version 4.35.0")?;
     case.copy(&root.join("share/anneal/trusted/lean"), "trusted/lean")?;
     case.copy(&root.join("share/anneal/theory"), "theory")?;
 

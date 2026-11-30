@@ -3249,46 +3249,90 @@ exit 4
         let base = fs::canonicalize(dir.path()).unwrap();
 
         // Unpinned mode: `Init.Data.Nat.Bitwise.Basic` is outside the 6-module
-        // foundation closure; `def Nat.land` must be rejected.
+        // foundation closure; `def Nat.land` must be rejected. On a toolchain
+        // bundling the NDJSON comparator (Lean `v4.35.0+`), the comparator
+        // rejects it instead of `TrustedBoundary.lean`, with its own message.
         let mut unpinned = Checker::new(&repo_root(), Some(&lean)).unwrap();
         unpinned.set_allow_unpinned_lean(true);
         let land_req = nat_shadow_false_proof_request(&base.join("unpinned-land"), "land", 1, 1, 1);
         let unpinned_err = unpinned.run_target(&land_req).unwrap_err();
         assert_eq!(unpinned_err.code, 1, "{unpinned_err}");
-        assert!(unpinned_err.message.contains("reserved kernel namespace Nat"), "{unpinned_err}");
+        assert!(
+            unpinned_err.message.contains("reserved kernel namespace Nat")
+                || unpinned_err.message.contains("pinned Init primitive `Nat.land`"),
+            "{unpinned_err}"
+        );
 
         // Even a `theorem Nat.land`, fabricated `theorem Nat.fake.eq_def`,
         // newly reserved `Int8.*`, or non-model `Trusted.*` (public or
-        // private) declaration must be rejected.
-        for (label, extra_decl, expected_substr) in [
+        // private) declaration must be rejected. Each proof uses its
+        // declaration: the comparator inspects only the theorem's export cone,
+        // while `TrustedBoundary.lean` inspects every proof-module constant.
+        const NAT_ROOT: &str = "under reserved kernel/sysroot root `Nat`";
+        const TRUSTED_ROOT: &str = "in reserved Trusted namespace outside model modules";
+        for (label, extra_decl, used, expected_substr, comparator_substr) in [
             (
                 "thm-land",
                 "theorem Nat.land (_ _ : Nat) : True := trivial",
+                "Nat.land",
                 "reserved kernel namespace Nat",
+                "pinned Init primitive `Nat.land`",
             ),
             (
                 "fake-eq-def",
                 "theorem Nat.fake.eq_def : True := trivial",
+                "Nat.fake.eq_def",
                 "reserved kernel namespace Nat",
+                NAT_ROOT,
             ),
-            ("int8-reserved", "def Int8.fake : Nat := 0", "reserved kernel namespace Int8"),
-            ("trusted-pub", "def Trusted.fake : Nat := 0", "in Trusted namespace"),
-            ("trusted-priv", "private def Trusted.privFake : Nat := 0", "in Trusted namespace"),
-            ("trusted-thm-fake", "theorem Trusted.fake : True := trivial", "in Trusted namespace"),
+            (
+                "int8-reserved",
+                "def Int8.fake : Nat := 0",
+                "Int8.fake",
+                "reserved kernel namespace Int8",
+                "under reserved kernel/sysroot root `Int8`",
+            ),
+            (
+                "trusted-pub",
+                "def Trusted.fake : Nat := 0",
+                "Trusted.fake",
+                "in Trusted namespace",
+                TRUSTED_ROOT,
+            ),
+            (
+                "trusted-priv",
+                "private def Trusted.privFake : Nat := 0",
+                "Trusted.privFake",
+                "in Trusted namespace",
+                TRUSTED_ROOT,
+            ),
+            (
+                "trusted-thm-fake",
+                "theorem Trusted.fake : True := trivial",
+                "Trusted.fake",
+                "in Trusted namespace",
+                TRUSTED_ROOT,
+            ),
             (
                 "trusted-eq-spoof",
                 "theorem Trusted.MirSemantics.UnitTheorem.spoof : True := trivial",
+                "Trusted.MirSemantics.UnitTheorem.spoof",
                 "in Trusted namespace",
+                TRUSTED_ROOT,
             ),
             (
                 "trusted-priv-thm",
                 "private theorem Trusted.privThm : True := trivial",
+                "Trusted.privThm",
                 "in Trusted namespace",
+                TRUSTED_ROOT,
             ),
             (
                 "trusted-def-sub",
                 "def Trusted.MirSemantics.UnitTheorem.spoof : Nat := 0",
+                "Trusted.MirSemantics.UnitTheorem.spoof",
                 "in Trusted namespace",
+                TRUSTED_ROOT,
             ),
         ] {
             let req = write_target_request(
@@ -3324,7 +3368,8 @@ exit 4
                         TargetRole::Proof,
                         &format!(
                             "prelude\nimport Expected\n{extra_decl}\n\
-                             theorem Proof.verify : Expected.claim := trivial\n"
+                             theorem Proof.verify : Expected.claim := by\n  \
+                             have _ := @{used}\n  exact trivial\n"
                         ),
                     ),
                 ],
@@ -3332,8 +3377,8 @@ exit 4
             let err = unpinned.run_target(&req).unwrap_err();
             assert_eq!(err.code, 1, "{label}: {err}");
             assert!(
-                err.message.contains(expected_substr),
-                "{label}: expected {expected_substr:?} in {err}"
+                err.message.contains(expected_substr) || err.message.contains(comparator_substr),
+                "{label}: expected {expected_substr:?} or {comparator_substr:?} in {err}"
             );
         }
 
@@ -4057,7 +4102,7 @@ mod tests {
         }
     }
 
-    /// Resolve an explicitly configured, pinned Lean 4.34.1 binary from
+    /// Resolve an explicitly configured, pinned Lean 4.35.0 binary from
     /// `(ANNEAL_LEAN, ANNEAL_TEST_INSTALL_ROOT)`.
     ///
     /// Returns `None` when neither variable is set (or both are empty),

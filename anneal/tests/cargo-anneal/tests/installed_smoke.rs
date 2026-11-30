@@ -555,7 +555,7 @@ fn audit_case(name: &str, case: &mut CaseDirectory, root: &Path) -> TestResult {
     let lean = root.join("lean/bin/lean");
     version(case, &auditor, "anneal-audit")?;
     if name != "audit-missing-lean" {
-        version(case, &lean, "Lean (version 4.34.1")?;
+        version(case, &lean, "Lean (version 4.35.0")?;
     }
     case.copy(
         &root.join("share/anneal/trusted/lean/lean-toolchain"),

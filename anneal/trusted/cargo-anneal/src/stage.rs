@@ -1127,45 +1127,37 @@ fn logical_lib_symlinks_stay_within(logical_lib: &Path, canon_lib: &Path) -> boo
     saw_symlink
 }
 
-/// Require a canonical pinned `x86_64` Linux Lean executable to reside under
-/// `<prefix>/bin/<name>` so its ELF `$ORIGIN/..` `DT_RUNPATH` resolves to a
+/// Require a canonical pinned Lean executable to reside under
+/// `<prefix>/bin/<name>` so its `$ORIGIN/..` (ELF `DT_RUNPATH`) or
+/// `@executable_path/..` (Mach-O `LC_RPATH`) library search path resolves to a
 /// known sysroot prefix rather than an arbitrary sibling directory.
 fn require_pinned_lean_bin_prefix(canon_lean: &Path) -> Result<&Path, Failure> {
     let Some(bin_dir) = canon_lean.parent() else {
         return Err(Failure::new(
             2,
             "toolchain",
-            format!(
-                "pinned x86_64 Linux Lean binary {} must reside under <prefix>/bin/",
-                canon_lean.display()
-            ),
+            format!("pinned Lean binary {} must reside under <prefix>/bin/", canon_lean.display()),
         ));
     };
     if bin_dir.file_name() != Some(OsStr::new("bin")) {
         return Err(Failure::new(
             2,
             "toolchain",
-            format!(
-                "pinned x86_64 Linux Lean binary {} must reside under <prefix>/bin/",
-                canon_lean.display()
-            ),
+            format!("pinned Lean binary {} must reside under <prefix>/bin/", canon_lean.display()),
         ));
     }
     bin_dir.parent().ok_or_else(|| {
         Failure::new(
             2,
             "toolchain",
-            format!(
-                "pinned x86_64 Linux Lean binary {} must reside under <prefix>/bin/",
-                canon_lean.display()
-            ),
+            format!("pinned Lean binary {} must reside under <prefix>/bin/", canon_lean.display()),
         )
     })
 }
 
 /// Verify Lean runtime shared libraries for `prefix` and, when `exec_lean`
 /// canonicalizes outside `prefix`, also for `exec_lean`'s `$ORIGIN/..`
-/// directory. Fails closed if a pinned `x86_64` Linux executable is not under
+/// directory. Fails closed if a pinned executable is not under
 /// `<dir>/bin/<name>`.
 fn verify_pinned_exec_and_prefix_runtime_libs(
     prefix: &Path,
@@ -1192,7 +1184,7 @@ fn verify_pinned_exec_and_prefix_runtime_libs(
     Ok(true)
 }
 
-/// Executes Lean 4.34.1 compilation and `TrustedBoundary.lean` inspection
+/// Executes Lean 4.35.0 compilation and `TrustedBoundary.lean` inspection
 /// inside a private `0o700` staging directory with optional OS containment
 /// (`ExecSeal`).
 pub struct Checker {
@@ -1957,14 +1949,11 @@ impl Checker {
     /// Authenticating the sysroot `{Init,Std,Lean}*` `.olean`, `.olean.server`,
     /// `.olean.private`, `.ir`, and `.ir.sig` manifest here covers the compiled
     /// `.olean*` and IR artifacts loaded by the standalone inspector
-    /// (`TrustedBoundary.lean`) before any inspector mode executes. For
-    /// `x86_64-unknown-linux-gnu`, pinned admission also authenticates Lean's
-    /// runtime shared libraries and linker scripts under `<prefix>/lib` and
-    /// `<prefix>/lib/lean` against `LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS`
-    /// (both before probing and after `--print-prefix`). Lean shared
-    /// libraries on uncatalogued triples remain unhashed and identified only
-    /// by `lean --version`, so their integrity rests on the uncompromised
-    /// execution environment that `THREAT_MODEL.md` assumes. Library
+    /// (`TrustedBoundary.lean`) before any inspector mode executes. On every
+    /// pinned triple, pinned admission also authenticates Lean's runtime
+    /// shared libraries and linker scripts under `<prefix>/lib` and
+    /// `<prefix>/lib/lean` against that distribution's `LOCKED_LEAN_RUNTIMES`
+    /// catalog (both before probing and after `--print-prefix`). Library
     /// source/`.ir` digests are checked later, when target imports reach them.
     #[doc(hidden)]
     pub fn tool_admission(&mut self) -> Result<&mut AdmittedToolchain, Failure> {
@@ -2048,6 +2037,19 @@ impl Checker {
                 format!("Lean binary SHA-256 differs from lock: {lean_sha}"),
             ));
         }
+        // `LOCKED_LEAN_RUNTIMES` catalogs every `foundation-lock.json`
+        // distribution, so an uncatalogued binary would mean the two locks
+        // have drifted apart. Fail closed before spawning `--version` or
+        // `--print-prefix` with unverified shared libraries. Unit tests inside
+        // this crate admit synthetic `lean` stubs, which no catalog names.
+        #[cfg(not(test))]
+        if crate::toolchain::locked_lean_runtime(&lean_sha).is_none() {
+            return Err(Failure::new(
+                2,
+                "toolchain",
+                format!("pinned Lean binary {lean_sha} has no runtime shared-library catalog"),
+            ));
+        }
 
         let foundation_modules: BTreeSet<String> = parsed_lock.modules.keys().cloned().collect();
         #[cfg(test)]
@@ -2077,15 +2079,14 @@ impl Checker {
             // running `--version` or `--print-prefix` even in unsandboxed
             // pinned mode (e.g., `anneal-audit` Pass 1 or
             // `--allow-unsandboxed-elaboration`), failing closed if the pinned
-            // `x86_64` Linux binary does not reside under `<prefix>/bin/`.
-            let pre_exec_libs_verified = if lean_sha
-                .eq_ignore_ascii_case(crate::toolchain::LOCKED_LEAN_X86_64_LINUX_SHA256)
-            {
-                let self_prefix = require_pinned_lean_bin_prefix(&canon_self_lean)?;
-                crate::toolchain::verify_sysroot_runtime_libs_for_sha(self_prefix, &lean_sha)?
-            } else {
-                false
-            };
+            // binary does not reside under `<prefix>/bin/`.
+            let pre_exec_libs_verified =
+                if crate::toolchain::locked_lean_runtime(&lean_sha).is_some() {
+                    let self_prefix = require_pinned_lean_bin_prefix(&canon_self_lean)?;
+                    crate::toolchain::verify_sysroot_runtime_libs_for_sha(self_prefix, &lean_sha)?
+                } else {
+                    false
+                };
             let actual_version =
                 self.process("version", &["--version".to_string()])?.trim().to_string();
             let Some(expected_lean_sha) = parsed_lock.distributions.get(&actual_version) else {
@@ -2182,6 +2183,16 @@ impl Checker {
                         format!(
                             "resolved Lean binary {} SHA-256 differs from lock: {exec_sha}",
                             exec_lean.display()
+                        ),
+                    ));
+                }
+                #[cfg(not(test))]
+                if crate::toolchain::locked_lean_runtime(&exec_sha).is_none() {
+                    return Err(Failure::new(
+                        2,
+                        "toolchain",
+                        format!(
+                            "pinned Lean binary {exec_sha} has no runtime shared-library catalog"
                         ),
                     ));
                 }
@@ -2285,6 +2296,19 @@ impl Checker {
                     post_libs_verified,
                 )
             };
+
+        // `LOCKED_LEAN_RUNTIMES` catalogs every `foundation-lock.json`
+        // distribution, so unverified runtime libraries would mean the two
+        // locks have drifted apart. Unit tests also admit synthetic `lean`
+        // stubs, which no catalog names.
+        #[cfg(not(test))]
+        if !runtime_libs_verified {
+            return Err(Failure::new(
+                2,
+                "toolchain",
+                format!("pinned Lean binary {lean_sha} has no runtime shared-library catalog"),
+            ));
+        }
 
         let library_lock_path = self.root.join("trusted/audit/library-lock.json");
         let library_lock = if fs::symlink_metadata(&library_lock_path).is_ok() {
