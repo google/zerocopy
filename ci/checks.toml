@@ -20,6 +20,7 @@ trusted_engine_shas = [
   "629e371f0c7c4ad4e3a3c98f09b12104f314150e",
   "3bf5441e62bc4b8ec113020e87a6a4b139dca150",
   "2f8b27b6581bcde414b0fd0a4dcd1eee3686a547",
+  "edabd09c1c9ebf07709380e6c44f4d35fd7d00b8",
 ]
 
 [tcb]
