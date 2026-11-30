@@ -5282,7 +5282,7 @@ theorem canary_step_v2_write_deref_projected_and_slice_readonly_ub :
     --    `.undefined` (and succeeds on `.mut`).
     resolvePlaceDestV2 [.unit, .ref .mut pairStructTy] ptrLocs sharedMem
         { localId := 1, projection := [.deref, .field 1 u8Ty] } u8Ty =
-      .ok (.derefProjected pairStructTy ⟨2, 0⟩ u8Ty 1 p1) ∧
+      .ok (.derefProjected true pairStructTy ⟨2, 0⟩ u8Ty 1 p1) ∧
     writePlaceV2 [.unit, .ref .mut pairStructTy] ptrLocs sharedMem
         { localId := 1, projection := [.deref, .field 1 u8Ty] } u8Ty u8Val =
       .error .undefined ∧
@@ -5293,7 +5293,7 @@ theorem canary_step_v2_write_deref_projected_and_slice_readonly_ub :
     --    `.undefined` (and succeeds on `.mut`).
     resolvePlaceDestV2 [.unit, .ref .mut arrTy] ptrLocs sharedMem
         { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty =
-      .ok (.derefProjected arrTy ⟨2, 0⟩ u8Ty 1 p1) ∧
+      .ok (.derefProjected true arrTy ⟨2, 0⟩ u8Ty 1 p1) ∧
     writePlaceV2 [.unit, .ref .mut arrTy] ptrLocs sharedMem
         { localId := 1, projection := [.deref, .constantIndex 1 2 false] } u8Ty u8Val =
       .error .undefined ∧
@@ -5361,7 +5361,7 @@ theorem positive_step_v2_write_deref_projected_and_slice_readonly_zst :
     --    succeeds.
     resolvePlaceDestV2 [.unit, .ref .mut mixedStructTy] ptrLocs shared1Mem
         { localId := 1, projection := [.deref, .field 1 .unit] } .unit =
-      .ok (.derefProjected mixedStructTy ⟨1, 0⟩ .unit 1 p1) ∧
+      .ok (.derefProjected true mixedStructTy ⟨1, 0⟩ .unit 1 p1) ∧
     writePlaceV2 [.unit, .ref .mut mixedStructTy] ptrLocs shared1Mem
         { localId := 1, projection := [.deref, .field 1 .unit] } .unit .unit =
       .ok (ptrLocs, shared1Mem) ∧
@@ -5369,14 +5369,14 @@ theorem positive_step_v2_write_deref_projected_and_slice_readonly_zst :
     --    succeeds.
     resolvePlaceDestV2 [.unit, .ref .mut zstStructTy] ptrLocs shared0Mem
         { localId := 1, projection := [.deref, .field 0 .unit] } .unit =
-      .ok (.derefProjected zstStructTy ⟨0, 0⟩ .unit 0 p1) ∧
+      .ok (.derefProjected true zstStructTy ⟨0, 0⟩ .unit 0 p1) ∧
     writePlaceV2 [.unit, .ref .mut zstStructTy] ptrLocs shared0Mem
         { localId := 1, projection := [.deref, .field 0 .unit] } .unit .unit =
       .ok (ptrLocs, shared0Mem) ∧
     -- 3. `.derefProjected` ZST array element in 0-byte `.shared` succeeds.
     resolvePlaceDestV2 [.unit, .ref .mut zstArrTy] ptrLocs shared0Mem
         { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit =
-      .ok (.derefProjected zstArrTy ⟨0, 0⟩ .unit 0 p1) ∧
+      .ok (.derefProjected true zstArrTy ⟨0, 0⟩ .unit 0 p1) ∧
     writePlaceV2 [.unit, .ref .mut zstArrTy] ptrLocs shared0Mem
         { localId := 1, projection := [.deref, .constantIndex 1 2 false] } .unit .unit =
       .ok (ptrLocs, shared0Mem) ∧
@@ -5398,4 +5398,110 @@ theorem positive_step_v2_write_deref_projected_and_slice_readonly_zst :
       .ok (slice1Locs, shared1Mem) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guard `step_v2_project_deref_no_prov_nonzero_off`: reading a ZST sub-field
+`(*p).1` (`()`, at `subOff = 4 > 0`) through a provenance-free non-null aligned
+raw pointer faults with `.undefined`. -/
+theorem refute_step_v2_project_deref_no_prov_nonzero_off :
+    let u32UnitStruct : MirTy := .struct_ ⟨100, 4, 2, [0, 4]⟩ [.int .i32 false, .unit]
+    readPlaceV2
+        [.unit, .rawPtr .shared u32UnitStruct]
+        [.immediate none, .immediate (some (.ptr ⟨none, 4, .isize⟩))]
+        MemoryState.empty
+        false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_project_deref_alloc_nonzero_off`: reading a ZST sub-field
+`(*p).1` (`()`, at `subOff = 4 > 0`) through a dead raw pointer faults with
+`.undefined` via Stage-2 `projectDerefPlaceV2`. -/
+theorem refute_step_v2_project_deref_alloc_nonzero_off :
+    let u32UnitStruct : MirTy := .struct_ ⟨100, 4, 2, [0, 4]⟩ [.int .i32 false, .unit]
+    let deadAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 2
+      mutability := .shared
+      bytes := [.init 0 none, .init 0 none, .init 0 none, .init 0 none]
+      live := false
+    }
+    readPlaceV2
+        [.unit, .rawPtr .shared u32UnitStruct]
+        [.immediate none, .immediate (some (.ptr ⟨some 1, 0, .isize⟩))]
+        { allocations := [deadAlloc], nextAllocId := 2 }
+        false
+        { localId := 1, projection := [.deref, .field 1 .unit] } =
+      .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_place_addr_raw_proj`: `placeAddrV2` with `viaRef = false`
+(`&raw const (*p).0`) allows a zero-offset field projection through a dead,
+shared, misaligned, undersized raw pointer. -/
+theorem refute_step_v2_place_addr_raw_proj :
+    let badAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 0
+      mutability := .shared
+      bytes := [.init 0 none]
+      live := false
+    }
+    let mem : MemoryState := { allocations := [badAlloc], nextAllocId := 2 }
+    let locals : List LocalSlot := [.immediate (some (.ptr ⟨some 1, 1, .isize⟩))]
+    placeAddrV2
+        [.rawPtr .shared (.tuple [.int .i32 false, .bool])]
+        locals
+        mem
+        false
+        0
+        [.deref, .field 0 (.int .i32 false)] =
+      .ok (.int .i32 false, .shared, ⟨some 1, 1, .isize⟩, locals, mem) :=
+  rfl
+
+/-- Guard `step_v2_write_deref_proj_no_prov_non_zst`: storing a non-ZST value
+to `.derefProjected false` through a provenance-free non-null aligned pointer
+at `subOff = 0` faults with `.undefined`. -/
+theorem refute_step_v2_write_deref_proj_no_prov_non_zst :
+    writePlaceDestV2 [] MemoryState.empty
+        (.derefProjected false (.tuple [.int .i32 false, .bool]) ⟨8, 2⟩
+          .bool 0 ⟨none, 4, .isize⟩)
+        .bool (.bool true) =
+      .error .undefined :=
+  rfl
+
+/-- Guard `step_v2_write_deref_proj_raw_zst`: storing a ZST value to
+`.derefProjected false` at `subOff = 0` succeeds even when the base pointer
+targets a dead, shared, undersized allocation. -/
+theorem refute_step_v2_write_deref_proj_raw_zst :
+    let deadAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 2
+      mutability := .shared
+      bytes := [.init 0 none]
+      live := false
+    }
+    let mem : MemoryState := { allocations := [deadAlloc], nextAllocId := 2 }
+    writePlaceDestV2 [] mem
+        (.derefProjected false (.tuple [.int .i32 false, .unit]) ⟨8, 2⟩
+          .unit 0 ⟨some 1, 0, .isize⟩)
+        .unit .unit =
+      .ok ([], mem) :=
+  rfl
+
+/-- Guard `step_v2_write_deref_proj_misaligned`: storing a sub-field through
+`.derefProjected false` on a misaligned `*mut (u32, bool)` faults with
+`.undefined` even though the leaf `bool` has alignment 1. -/
+theorem refute_step_v2_write_deref_proj_misaligned :
+    let mutAlloc : Allocation := {
+      allocId := 1
+      alignLog2 := 2
+      mutability := .mut
+      bytes := List.replicate 8 (.init 0 none)
+      live := true
+    }
+    let mem : MemoryState := { allocations := [mutAlloc], nextAllocId := 2 }
+    writePlaceDestV2 [] mem
+        (.derefProjected false (.tuple [.int .i32 false, .bool]) ⟨8, 2⟩
+          .bool 4 ⟨some 1, 1, .isize⟩)
+        .bool (.bool true) =
+      .error .undefined :=
+  rfl
 end GuardMutation

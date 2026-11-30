@@ -1589,12 +1589,56 @@ noncomputable def readDerefSliceV2 (locals : List LocalSlot)
     | .ok (some _) => .error .unsupported
   | _ => .error .unsupported
 
+/-- Check Stage-1 deref and Stage-2 in-bounds projection offset `subOff` for
+a sized pointee `ptLay` at pointer `pv`, returning the provenance allocation (if
+any) and projected byte address `pv.offsetBytes.toNat + subOff`.
+
+- When `isRef = true` (`&T` / `&mut T`), dereferencing checks non-null, base
+  alignment to `ptLay.alignLog2`, and whole-pointee liveness and bounds
+  (`ptLay.size`).
+- When `isRef = false` (`*const T` / `*mut T`), Stage-1 deref performs no
+  alignment, liveness, or whole-pointee bounds check; Stage-2 projection
+  (`PlaceTy::offset_with_meta`, `OffsetMode::InBounds`) checks `a.live` and
+  `isInBounds a pv.offsetBytes.toNat subOff` iff `subOff > 0` (provenance-free
+  pointers with `subOff > 0` fault with `.undefined`), plus
+  `subOff < isizeMaxBytes` and `addr < 2^64`. -/
+noncomputable def projectDerefPlaceV2 (mem : MemoryState) (isRef : Bool)
+    (ptLay : LayoutData) (subOff : Nat) (pv : PtrVal) :
+    Except FaultKind (Option (AllocId × Allocation) × Nat) :=
+  let addr := pv.offsetBytes.toNat + subOff
+  if !Nat.blt addr (Nat.pow 2 64) || !Nat.blt subOff isizeMaxBytes then
+    .error .undefined
+  else
+    match pv.allocId with
+    | none =>
+      if isRef &&
+          (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0) then
+        .error .undefined
+      else if Nat.blt 0 subOff then
+        .error .undefined
+      else
+        .ok (none, addr)
+    | some aid =>
+      match findAllocation aid mem.allocations with
+      | none => .error .undefined
+      | some a =>
+        if isRef &&
+            (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+              !isAligned a pv.offsetBytes.toNat ptLay.alignLog2) then
+          .error .undefined
+        else if Nat.blt 0 subOff &&
+            (!a.live || !isInBounds a pv.offsetBytes.toNat subOff) then
+          .error .undefined
+        else
+          .ok (some (aid, a), addr)
+
 /-- Read a dereferenced projected place (`*p` followed by `.constantIndex` /
 `.field` projections) in Profile v2, including slice element places
 `(*p)[i].rest` (`readDerefSliceV2`). Both references (`isRef = true`) and raw
-pointers (`isRef = false`) require base-pointer alignment to `pt`; references
-additionally require the whole enclosing pointee `pt` to be live and in bounds,
-while raw pointers check liveness/bounds on the projected leaf access. -/
+pointers (`isRef = false`) check Stage-1/2 projection validity via
+`projectDerefPlaceV2` and require base-pointer alignment to `ptLay.alignLog2`
+before reading the leaf via `loadIndirectV2`. -/
 noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
     (mem : MemoryState) (isRef : Bool) (pt : MirTy) (slot : LocalSlot)
     (rest : List ProjectionElem) :
@@ -1631,7 +1675,8 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
                 if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
                     (isRef && (!a.live ||
                       !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
-                    (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
+                    (!isRef && (Nat.blt 0 leafLay.size || Nat.blt pv.offsetBytes.toNat off) &&
+                      (!a.live || !isInBounds a pv.offsetBytes.toNat (off - pv.offsetBytes.toNat))) ||
                     !Nat.blt off (Nat.pow 2 64) then
                   .error .undefined
                 else
@@ -1642,36 +1687,28 @@ noncomputable def readDerefProjectedV2 (locals : List LocalSlot)
           match layoutOfTyV2 leafTy with
           | none => .error .unsupported
           | some leafLay =>
-            match pv.allocId with
-            | none =>
-              let addr := pv.offsetBytes.toNat + subOff
+            match projectDerefPlaceV2 mem isRef ptLay subOff pv with
+            | .error k => .error k
+            | .ok (none, addr) =>
               -- Base alignment to `ptLay.alignLog2` also guarantees leaf
               -- alignment for every non-packed `projectMemoryLayoutV2` offset.
               let badBaseAlign :=
                 !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0
-              let badRefBase :=
-                isRef && (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size)
               let badLeaf :=
-                !Nat.blt addr (Nat.pow 2 64) || Nat.beq addr 0 || Nat.blt 0 leafLay.size
-              if badBaseAlign || badRefBase || badLeaf then
+                Nat.beq addr 0 || Nat.blt 0 leafLay.size
+              if badBaseAlign || badLeaf then
                 .error .undefined
               else
                 match decodeValV2 profileV2TargetEndian leafTy [] with
                 | .error k => .error k
                 | .ok optVal => .ok (leafTy, optVal, locals, mem)
-            | some aid =>
-              match findAllocation aid mem.allocations with
-              | none => .error .undefined
-              | some a =>
-                if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
-                    (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
-                    (!isRef && Nat.blt 0 leafLay.size && !a.live) ||
-                    !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) then
-                  .error .undefined
-                else
-                  match loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
-                  | .error k => .error k
-                  | .ok optVal => .ok (leafTy, optVal, locals, mem)
+            | .ok (some (aid, a), addr) =>
+              if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
+                .error .undefined
+              else
+                match loadIndirectV2 mem leafTy ⟨aid, addr⟩ with
+                | .error k => .error k
+                | .ok optVal => .ok (leafTy, optVal, locals, mem)
       | .ok (some _) => .error .unsupported
 
 /-- Per-field initialization of a tuple held directly in a local slot:
@@ -2174,15 +2211,17 @@ noncomputable def evalPtrToPtrCastV2 (srcTy : MirTy) (srcVal : Val)
 that the base admits, the leaf pointer, and the updated locals and memory:
 - `.deref :: rest` dereferences a reference (when `viaRef`) or a raw pointer
   (otherwise); the other pointer kind is unsupported, as for `[.deref]` in
-  `evalRefRvalueV2` and `evalAddressOfRvalueV2`. A sized pointee
-  must be live, in bounds, and aligned (as for reads in
-  `readDerefProjectedV2`), and the leaf is at
-  `projectMemoryLayoutV2 pt rest`. A slice pointee addresses an element
-  place (`sliceElemAddrV2`).
+  `evalRefRvalueV2` and `evalAddressOfRvalueV2`. A sized pointee delegates
+  Stage-1/2 deref projection checks to `projectDerefPlaceV2` (requiring
+  liveness, whole-pointee bounds, and alignment when `viaRef = true`, and
+  checking `subOff > 0` in-bounds projection only when `viaRef = false`), and
+  the leaf is at `projectMemoryLayoutV2 pt rest`. A slice pointee addresses an
+  element place (`sliceElemAddrV2`).
 - Any other projection list addresses a field or element of the local, which
   is first moved to memory (`promoteLocalToMemory`, as `rustc`'s
   `force_allocation` does for a place whose address is taken).
-A provenance-free pointer base is unsupported. -/
+A provenance-free pointer base is accepted only at zero projection offset for
+raw borrows (`subOff > 0` faults with `.undefined`). -/
 noncomputable def placeAddrV2 (bodyLocals : List MirTy)
     (locals : List LocalSlot) (mem : MemoryState) (viaRef : Bool)
     (localId : LocalId) :
@@ -2242,19 +2281,14 @@ noncomputable def placeAddrV2 (bodyLocals : List MirTy)
                       .ok (leafTy, srcMut, ⟨some aid, UInt64.ofNat off, .isize⟩,
                         locals, mem)
             | some ptLay, .ok (leafTy, subOff) =>
-              match p.allocId with
-              | none => .error .unsupported
-              | some aid =>
-                match findAllocation aid mem.allocations with
-                | none => .error .undefined
-                | some a =>
-                  if !a.live || !isInBounds a p.offsetBytes.toNat ptLay.size ||
-                      !isAligned a p.offsetBytes.toNat ptLay.alignLog2 then
-                    .error .undefined
-                  else
-                    .ok (leafTy, srcMut,
-                      ⟨some aid, UInt64.ofNat (p.offsetBytes.toNat + subOff),
-                        .isize⟩, locals, mem)
+              match projectDerefPlaceV2 mem viaRef ptLay subOff p with
+              | .error k => .error k
+              | .ok (none, addr) =>
+                .ok (leafTy, srcMut,
+                  ⟨none, UInt64.ofNat addr, .isize⟩, locals, mem)
+              | .ok (some (aid, _), addr) =>
+                .ok (leafTy, srcMut,
+                  ⟨some aid, UInt64.ofNat addr, .isize⟩, locals, mem)
         | .ok (some _) => .error .unsupported
     | _, _ => .error .unsupported
   | projs =>
@@ -3173,7 +3207,7 @@ inductive PlaceDestV2 where
       (projs : List ProjectionElem)
   | indirectProj (leafTy : MirTy) (mplace : MemPlace) (subOff : Nat)
   | deref (pointee : MirTy) (lay : LayoutData) (pv : PtrVal)
-  | derefProjected (pointee : MirTy) (ptLay : LayoutData)
+  | derefProjected (isRef : Bool) (pointee : MirTy) (ptLay : LayoutData)
       (leafTy : MirTy) (subOff : Nat) (pv : PtrVal)
   | derefSlice (leafTy : MirTy) (aid : AllocId) (off : Nat)
 
@@ -3292,7 +3326,8 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
                   | .error k => .error k
                   | .ok none => .error .undefined
                   | .ok (some (.ptr pv)) =>
-                    .ok (.derefProjected pt ptLay leafTy subOff pv)
+                    let isRef := match ptrTy with | .ref _ _ => true | _ => false
+                    .ok (.derefProjected isRef pt ptLay leafTy subOff pv)
                   | .ok (some _) => .error .unsupported
           | _ => .error .unsupported
         | _, _ => .error .unsupported
@@ -3320,8 +3355,8 @@ noncomputable def resolvePlaceDestV2 (bodyLocals : List MirTy)
 /-- Store `val` of type `dstTy` at the destination `dest` resolved by
 `resolvePlaceDestV2`, against the current `locals` and `mem`. Supports
 unprojected locals, dereference stores `(*ptr) = val`, and projected
-field/`ConstantIndex` places (requiring provenance-backed live aligned
-in-bounds storage).
+field/`ConstantIndex` places (validating Stage-1/2 deref projections via
+`projectDerefPlaceV2` and delegating leaf writes to `storeIndirectV2`).
 
 A deref store uses the same access rules as `readPlaceV2`, implemented by
 `storeIndirectV2` → `writeBytes`. Non-empty writes also require a `.mut`
@@ -3401,29 +3436,25 @@ noncomputable def writePlaceDestV2 (locals : List LocalSlot)
       match storeIndirectV2 mem leafTy ⟨mplace.allocId, mplace.offset + subOff⟩ val with
       | .ok mem1 => .ok (locals, mem1)
       | .error k => .error k
-    | .derefProjected _pt ptLay leafTy subOff pv =>
-      match pv.allocId with
-      | none =>
-        if Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+    | .derefProjected isRef _pt ptLay leafTy subOff pv =>
+      match projectDerefPlaceV2 mem isRef ptLay subOff pv with
+      | .error k => .error k
+      | .ok (none, addr) =>
+        if Nat.beq pv.offsetBytes.toNat 0 || !Nat.blt addr (Nat.pow 2 64) ||
             !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0 then
           .error .undefined
         else
           match encodeValV2 profileV2TargetEndian leafTy val with
           | .error k => .error k
           | .ok [] => .ok (locals, mem)
-          | .ok (_ :: _) => .error .unsupported
-      | some aid =>
-        match findAllocation aid mem.allocations with
-        | none => .error .undefined
-        | some a =>
-          if !a.live ||
-              !isInBounds a pv.offsetBytes.toNat ptLay.size ||
-              !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
-            .error .undefined
-          else
-            match storeIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ val with
-            | .ok mem1 => .ok (locals, mem1)
-            | .error k => .error k
+          | .ok (_ :: _) => .error .undefined
+      | .ok (some (aid, a), addr) =>
+        if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then
+          .error .undefined
+        else
+          match storeIndirectV2 mem leafTy ⟨aid, addr⟩ val with
+          | .ok mem1 => .ok (locals, mem1)
+          | .error k => .error k
     | .derefSlice leafTy aid off =>
       match findAllocation aid mem.allocations with
       | none => .error .undefined
@@ -3688,7 +3719,7 @@ noncomputable def destCopySpanV2 (locals : List LocalSlot) (dest : PlaceDestV2)
       .memRange mplace.allocId (mplace.offset + subOff) lay.size)
   | .deref _ lay pv =>
     pv.allocId.map (fun aid => .memRange aid pv.offsetBytes.toNat lay.size)
-  | .derefProjected _ _ leafTy subOff pv =>
+  | .derefProjected _ _ _ leafTy subOff pv =>
     match pv.allocId, layoutOfTyV2 leafTy with
     | some aid, some lay =>
       some (.memRange aid (pv.offsetBytes.toNat + subOff) lay.size)

@@ -4005,4 +4005,577 @@ theorem writePlaceDestV2_local_bool_witness (m : MirSemantics.MemoryState) :
     MirSemantics.setElem?]
   rfl
 
+/-! ## Section 9: Projected Deref, Raw Address-Of, and `lean-miri` Postmortem
+
+### Correspondence Gap Postmortem
+
+Three soundness/precision bugs in `Trusted.MirSemantics.Step` escaped earlier
+versions of `Anneal.MirCorrespondence`:
+
+1. **Missed UB in `readDerefProjectedV2` for ZST fields at `0 < subOff`:**
+   `readDerefProjectedV2` relied solely on `loadIndirectV2` -> `readBytes` for
+   bounds checks, skipping `0 < subOff` allocation liveness and bounds checks
+   whenever `leafLay.size = 0`.
+2. **False UB in `placeAddrV2` (`isRef = false`) on `&raw const/mut (*p).f`:**
+   `placeAddrV2` unconditionally enforced `a.live`, `isInBounds ... ptLay.size`,
+   and `isAligned ... ptLay.alignLog2` even when `isRef = false`, rejecting
+   valid raw re-tagging / address-of projections over partially initialized or
+   read-only/unaligned base pointers.
+3. **False UB in `writePlaceDestV2 .derefProjected`:**
+   `PlaceDestV2.derefProjected` did not record `isRef`, rejected `none`
+   provenance unless `ptLay.size = 0`, and unconditionally required `a.live`,
+   `a.mutability = .mut`, and `isInBounds ... ptLay.size` regardless of
+   `leafLay.size` and `subOff`.
+
+**Root cause of the correspondence gap:**
+- **Proof-scope gap:** Section 8 only bridged unprojected `readBytes`,
+  `writeBytes`, `loadIndirectV2`, `storeIndirectV2`, and `evalRefRvalueV2`
+  (`isRef = true`) to `Miri`; `readDerefProjectedV2`, `placeAddrV2`
+  (`isRef = false`), and `writePlaceDestV2 .derefProjected` were outside the
+  correspondence theorems.
+- **Zero-size access vs. projection offset conflation:**
+  `Miri.Memory.checkAndDerefPtr` skips provenance resolution, liveness, and
+  bounds checks only on the final `size = 0` memory access
+  (`zero_sized_check_skips_resolution`), whereas Rust/Miri place projection
+  still runs `Miri.Interpreter.ptrOffsetInbounds` (`checkPtrAccessSigned` with
+  `.inboundsPointerArithmetic`) whenever `0 < subOff`.
+
+Below we factor the correspondence across all four boundary quadrants
+`(subOff = 0 ∨ 0 < subOff) × (leafLay.size = 0 ∨ 0 < leafLay.size)` and
+`isRef ∈ {false, true}` directly against `Miri.Interpreter.ptrOffsetInbounds`,
+`Miri.Memory.checkPtrAccess`, `Miri.Memory.checkPtrAlign`, and
+`MirSemantics.{readBytes, writeBytes}`.
+-/
+
+private theorem nat_blt_lt_iff (a b : Nat) : Nat.blt a b = true ↔ a < b :=
+  nat_ble_true_iff (a + 1) b
+
+/-- Exact characterization of `projectDerefPlaceV2` for raw pointers
+(`isRef = false`): checks `addr < 2^64` and `subOff < isizeMaxBytes`, skips
+liveness and bounds when `subOff = 0`, and requires a live allocation in bounds
+for `subOff` when `0 < subOff`. -/
+theorem projectDerefPlaceV2_raw_spec (mem : MirSemantics.MemoryState)
+    (ptLay : MirSemantics.LayoutData) (subOff : Nat) (pv : PtrVal) :
+    projectDerefPlaceV2 mem false ptLay subOff pv =
+      (if !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) ||
+          !Nat.blt subOff isizeMaxBytes then
+        .error .undefined
+      else
+        match pv.allocId with
+        | none =>
+          if Nat.blt 0 subOff then .error .undefined
+          else .ok (none, pv.offsetBytes.toNat + subOff)
+        | some aid =>
+          match findAllocation aid mem.allocations with
+          | none => .error .undefined
+          | some a =>
+            if Nat.blt 0 subOff && (!a.live || !isInBounds a pv.offsetBytes.toNat subOff) then
+              .error .undefined
+            else
+              .ok (some (aid, a), pv.offsetBytes.toNat + subOff)) := by
+  dsimp only [projectDerefPlaceV2]
+  cases h_addr : Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) with
+  | false => rfl
+  | true =>
+    cases h_isize : Nat.blt subOff isizeMaxBytes with
+    | false => rfl
+    | true =>
+      cases h_id : pv.allocId with
+      | none => rfl
+      | some aid =>
+        cases h_fa : findAllocation aid mem.allocations with
+        | none => rfl
+        | some a => rfl
+
+/-- Regression guard for Bug #1 (ZST reads at `0 < subOff`):
+`readDerefProjectedV2` rejects any ZST (`leafLay.size = 0`) projected
+dereference with `0 < subOff` unless `pv` carries provenance to a live
+allocation in bounds for `subOff` (matching `ptrOffsetInbounds` on `subOff`),
+closing both provenance-free dangling raw pointers and dead/OOB allocations. -/
+theorem readDerefProjectedV2_zst_nonzero_offset_requires_inbounds_alloc
+    (locals : List LocalSlot) (mem : MirSemantics.MemoryState)
+    (isRef : Bool) (pt : MirTy) (ptLay : MirSemantics.LayoutData)
+    (leafTy : MirTy) (leafLay : MirSemantics.LayoutData)
+    (subOff : Nat) (pv : PtrVal) (rest : List ProjectionElem)
+    (h_sized : isUnsizedTy pt = false)
+    (h_pt_lay : layoutOfTyV2 pt = some ptLay)
+    (h_proj : projectMemoryLayoutV2 pt rest = .ok (leafTy, subOff))
+    (h_leaf_lay : layoutOfTyV2 leafTy = some leafLay)
+    (h_pos : 0 < subOff)
+    (res : MirTy × Option Val × List LocalSlot × MirSemantics.MemoryState)
+    (h_ok : readDerefProjectedV2 locals mem isRef pt (.immediate (some (.ptr pv))) rest = .ok res) :
+    subOff < isizeMaxBytes ∧
+    pv.offsetBytes.toNat + subOff < Nat.pow 2 64 ∧
+    ∃ aid a,
+      pv.allocId = some aid ∧
+      findAllocation aid mem.allocations = some a ∧
+      a.live = true ∧
+      isInBounds a pv.offsetBytes.toNat subOff = true := by
+  dsimp only [readDerefProjectedV2] at h_ok
+  rw [h_sized, ite_neg_eq (fun h => by cases h)] at h_ok
+  rw [h_pt_lay] at h_ok
+  dsimp only at h_ok
+  rw [h_proj] at h_ok
+  dsimp only at h_ok
+  rw [h_leaf_lay] at h_ok
+  dsimp only [projectDerefPlaceV2] at h_ok
+  cases h_addr : Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) with
+  | false => rw [h_addr] at h_ok; cases h_ok
+  | true =>
+    cases h_isize : Nat.blt subOff isizeMaxBytes with
+    | false => rw [h_addr, h_isize] at h_ok; cases h_ok
+    | true =>
+      have h_sub_lt : subOff < isizeMaxBytes := nat_blt_true_lt h_isize
+      have h_addr_lt : pv.offsetBytes.toNat + subOff < Nat.pow 2 64 :=
+        nat_blt_true_lt h_addr
+      have h_pos_b : Nat.blt 0 subOff = true := (nat_blt_lt_iff 0 subOff).2 h_pos
+      rw [h_addr, h_isize, Bool.not_true, Bool.false_or,
+        ite_neg_eq (fun h => by cases h)] at h_ok
+      cases h_id : pv.allocId with
+      | none =>
+        rw [h_id, h_pos_b] at h_ok
+        dsimp only at h_ok
+        cases isRef with
+        | false =>
+          rw [Bool.false_and, ite_neg_eq (fun h => by cases h)] at h_ok
+          cases h_ok
+        | true =>
+          cases h_b : (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||
+              !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0) with
+          | false => rw [h_b] at h_ok; cases h_ok
+          | true => rw [h_b] at h_ok; cases h_ok
+      | some aid =>
+        rw [h_id] at h_ok
+        dsimp only at h_ok
+        cases h_fa : findAllocation aid mem.allocations with
+        | none =>
+          rw [h_fa] at h_ok
+          cases h_ok
+        | some a =>
+          rw [h_fa, h_pos_b] at h_ok
+          dsimp only at h_ok
+          cases h_live : a.live with
+          | false =>
+            rw [h_live] at h_ok
+            cases isRef with
+            | false =>
+              rw [Bool.false_and, ite_neg_eq (fun h => by cases h)] at h_ok
+              cases h_ok
+            | true =>
+              cases h_ok
+          | true =>
+            rw [h_live] at h_ok
+            cases h_ib : isInBounds a pv.offsetBytes.toNat subOff with
+            | false =>
+              rw [h_ib] at h_ok
+              cases isRef with
+              | false =>
+                rw [Bool.false_and, ite_neg_eq (fun h => by cases h)] at h_ok
+                cases h_ok
+              | true =>
+                cases h_r : (!true || !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+                    !isAligned a pv.offsetBytes.toNat ptLay.alignLog2) with
+                | false => rw [h_r] at h_ok; cases h_ok
+                | true => rw [h_r] at h_ok; cases h_ok
+            | true =>
+              exact ⟨h_sub_lt, h_addr_lt, aid, a, rfl, h_fa, h_live, h_ib⟩
+
+/-- Four-quadrant characterization of `readDerefProjectedV2` on raw
+dereference-projected reads (`isRef = false`, `pv.allocId = some aid`):
+both `0 < subOff` (via `ptrOffsetInbounds`) and `0 < leafLay.size` (via
+`loadIndirectV2` -> `readBytes` / `checkPtrAccess`) enforce allocation
+liveness and bounds, while `subOff = 0, leafLay.size = 0` skips both (checking
+only alignment, matching `Miri.Memory.checkPtrAlign` +
+`Miri.Memory.checkPtrAccess ... 0`). -/
+theorem readDerefProjectedV2_raw_some_four_quadrants
+    (locals : List LocalSlot) (mem : MirSemantics.MemoryState)
+    (pt : MirTy) (ptLay : MirSemantics.LayoutData) (leafTy : MirTy)
+    (leafLay : MirSemantics.LayoutData) (subOff : Nat) (pv : PtrVal)
+    (rest : List ProjectionElem) (aid : MirAst.AllocId)
+    (a : MirSemantics.Allocation)
+    (h_sized : isUnsizedTy pt = false)
+    (h_pt_lay : layoutOfTyV2 pt = some ptLay)
+    (h_proj : projectMemoryLayoutV2 pt rest = .ok (leafTy, subOff))
+    (h_leaf_lay : layoutOfTyV2 leafTy = some leafLay)
+    (h_id : pv.allocId = some aid)
+    (h_fa : findAllocation aid mem.allocations = some a)
+    (res : MirTy × Option Val × List LocalSlot × MirSemantics.MemoryState)
+    (h_ok : readDerefProjectedV2 locals mem false pt (.immediate (some (.ptr pv))) rest = .ok res) :
+    subOff < isizeMaxBytes ∧
+    pv.offsetBytes.toNat + subOff < Nat.pow 2 64 ∧
+    isAligned a pv.offsetBytes.toNat ptLay.alignLog2 = true ∧
+    (0 < subOff →
+      a.live = true ∧ isInBounds a pv.offsetBytes.toNat subOff = true) ∧
+    (0 < leafLay.size →
+      a.live = true ∧
+      isInBounds a (pv.offsetBytes.toNat + subOff) leafLay.size = true) := by
+  dsimp only [readDerefProjectedV2] at h_ok
+  rw [h_sized, ite_neg_eq (fun h => by cases h)] at h_ok
+  rw [h_pt_lay] at h_ok
+  dsimp only at h_ok
+  rw [h_proj] at h_ok
+  dsimp only at h_ok
+  rw [h_leaf_lay] at h_ok
+  dsimp only [projectDerefPlaceV2] at h_ok
+  cases h_addr : Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) with
+  | false => rw [h_addr] at h_ok; cases h_ok
+  | true =>
+    cases h_isize : Nat.blt subOff isizeMaxBytes with
+    | false => rw [h_addr, h_isize] at h_ok; cases h_ok
+    | true =>
+      rw [h_addr, h_isize, Bool.not_true, Bool.false_or,
+        ite_neg_eq (fun h => by cases h), h_id] at h_ok
+      dsimp only at h_ok
+      rw [h_fa] at h_ok
+      dsimp only at h_ok
+      rw [Bool.false_and, ite_neg_eq (fun h => by cases h)] at h_ok
+      cases h_sub_guard :
+          (Nat.blt 0 subOff &&
+            (!a.live || !isInBounds a pv.offsetBytes.toNat subOff)) with
+      | true => rw [h_sub_guard] at h_ok; cases h_ok
+      | false =>
+        rw [h_sub_guard, ite_neg_eq (fun h => by cases h)] at h_ok
+        dsimp only at h_ok
+        cases h_al : isAligned a pv.offsetBytes.toNat ptLay.alignLog2 with
+        | false => rw [h_al] at h_ok; cases h_ok
+        | true =>
+          rw [h_al, Bool.not_true, ite_neg_eq (fun h => by cases h)] at h_ok
+          cases h_load : loadIndirectV2 mem leafTy
+              ⟨aid, pv.offsetBytes.toNat + subOff⟩ with
+          | error k => rw [h_load] at h_ok; cases h_ok
+          | ok optVal =>
+            have h_sub_post :
+                0 < subOff →
+                  a.live = true ∧
+                  isInBounds a pv.offsetBytes.toNat subOff = true := by
+              intro h_pos
+              have h_pos_b := (nat_blt_lt_iff 0 subOff).2 h_pos
+              rw [h_pos_b, Bool.true_and] at h_sub_guard
+              cases h_lv : a.live with
+              | false => rw [h_lv] at h_sub_guard; cases h_sub_guard
+              | true =>
+                rw [h_lv] at h_sub_guard
+                cases h_ib : isInBounds a pv.offsetBytes.toNat subOff with
+                | false => rw [h_ib] at h_sub_guard; cases h_sub_guard
+                | true => exact ⟨rfl, rfl⟩
+            have h_leaf_post :
+                0 < leafLay.size →
+                  a.live = true ∧
+                  isInBounds a (pv.offsetBytes.toNat + subOff) leafLay.size = true := by
+              intro h_lpos
+              have ⟨lay', bs, h_lay', h_rb, _, _, _, _⟩ :=
+                loadIndirectV2_requires_alloc_and_alignment mem leafTy
+                  ⟨aid, pv.offsetBytes.toNat + subOff⟩ optVal h_load
+              rw [h_leaf_lay] at h_lay'
+              injection h_lay' with h_leq
+              subst h_leq
+              have ⟨a', h_fa', _, _, h_rpos⟩ :=
+                readBytes_requires_alloc_and_alignment mem
+                  ⟨aid, pv.offsetBytes.toNat + subOff⟩ leafLay.size leafLay.alignLog2
+                  bs h_rb
+              have ⟨h_live', h_ib', _⟩ := h_rpos h_lpos
+              rw [h_fa] at h_fa'
+              injection h_fa' with h_eq
+              subst h_eq
+              exact ⟨h_live', h_ib'⟩
+            exact ⟨nat_blt_true_lt h_isize, nat_blt_true_lt h_addr, rfl,
+              h_sub_post, h_leaf_post⟩
+
+/-- Regression guard for Bug #2 (`&raw const/mut (*p).field` in `placeAddrV2`):
+when `subOff = 0`, `placeAddrV2` succeeds without requiring allocation liveness,
+whole-pointee bounds, mutability, or alignment (matching
+`Miri.Interpreter.ptrOffsetInbounds ... 0`); when `0 < subOff`, it enforces only
+`0 < subOff` allocation liveness + in-bounds for `subOff` (`ptrOffsetInbounds`),
+never `ptLay.size`, `isAligned`, or `a.mutability`. -/
+theorem placeAddrV2_raw_deref_proj_spec
+    (bodyLocals : List MirTy) (locals : List LocalSlot)
+    (mem : MirSemantics.MemoryState) (lid : MirAst.LocalId)
+    (ptMut : MirAst.Mutability) (pt leafTy : MirTy)
+    (ptLay : MirSemantics.LayoutData)
+    (subOff : Nat) (pv : PtrVal) (rest : List ProjectionElem)
+    (h_bty : MirSemantics.getElem? bodyLocals lid = some (.rawPtr ptMut pt))
+    (h_slot : MirSemantics.getElem? locals lid = some (.immediate (some (.ptr pv))))
+    (h_sized : isUnsizedTy pt = false)
+    (h_pt_lay : layoutOfTyV2 pt = some ptLay)
+    (h_proj : projectMemoryLayoutV2 pt rest = .ok (leafTy, subOff))
+    (h_addr : pv.offsetBytes.toNat + subOff < Nat.pow 2 64)
+    (h_sub : subOff < isizeMaxBytes) :
+    (subOff = 0 →
+      ∀ aid a,
+        pv.allocId = some aid →
+        findAllocation aid mem.allocations = some a →
+        placeAddrV2 bodyLocals locals mem false lid (.deref :: rest) =
+          .ok (leafTy, ptMut, { pv with width := .isize }, locals, mem)) ∧
+    (0 < subOff →
+      ((∃ res,
+        placeAddrV2 bodyLocals locals mem false lid (.deref :: rest) = .ok res) ↔
+      ∃ aid a,
+        pv.allocId = some aid ∧
+        findAllocation aid mem.allocations = some a ∧
+        a.live = true ∧
+        isInBounds a pv.offsetBytes.toNat subOff = true)) := by
+  have h_addr_b : Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) = true :=
+    (nat_blt_lt_iff _ _).2 h_addr
+  have h_sub_b : Nat.blt subOff isizeMaxBytes = true :=
+    (nat_blt_lt_iff _ _).2 h_sub
+  constructor
+  · intro h_zero aid a h_id h_fa
+    subst h_zero
+    dsimp only [placeAddrV2]
+    rw [h_bty, h_slot]
+    dsimp only
+    rw [h_sized, ite_neg_eq (fun h => by cases h)]
+    rw [h_pt_lay, h_proj]
+    dsimp only
+    rw [projectDerefPlaceV2_raw_spec, h_addr_b, h_sub_b, Bool.not_true,
+      Bool.false_or, ite_neg_eq (fun h => by cases h), h_id]
+    dsimp only
+    rw [h_fa]
+    dsimp only
+    rw [show Nat.blt 0 0 = false from rfl, Bool.false_and,
+      ite_neg_eq (fun h => by cases h)]
+    dsimp only
+    have h_pv : UInt64.ofNat (pv.offsetBytes.toNat + 0) = pv.offsetBytes := by
+      rw [Nat.add_zero]
+      exact u64_eq_of_toNat_eq (u64_ofNat_toNat_of_lt (u64_toNat_lt_pow64 _))
+    rw [h_pv, ← h_id]
+  · intro h_pos
+    have h_pos_b : Nat.blt 0 subOff = true := (nat_blt_lt_iff 0 subOff).2 h_pos
+    constructor
+    · intro h_res
+      let ⟨res, h_ok⟩ := h_res
+      dsimp only [placeAddrV2] at h_ok
+      rw [h_bty, h_slot] at h_ok
+      dsimp only at h_ok
+      rw [h_sized, ite_neg_eq (fun h => by cases h)] at h_ok
+      rw [h_pt_lay, h_proj] at h_ok
+      dsimp only at h_ok
+      rw [projectDerefPlaceV2_raw_spec, h_addr_b, h_sub_b, Bool.not_true,
+        Bool.false_or, ite_neg_eq (fun h => by cases h)] at h_ok
+      cases h_id : pv.allocId with
+      | none =>
+        rw [h_id, h_pos_b] at h_ok
+        dsimp only at h_ok
+        cases h_ok
+      | some aid =>
+        rw [h_id] at h_ok
+        dsimp only at h_ok
+        cases h_fa : findAllocation aid mem.allocations with
+        | none => rw [h_fa] at h_ok; cases h_ok
+        | some a =>
+          rw [h_fa, h_pos_b] at h_ok
+          dsimp only at h_ok
+          cases h_lv : a.live with
+          | false => rw [h_lv] at h_ok; cases h_ok
+          | true =>
+            rw [h_lv] at h_ok
+            cases h_ib : isInBounds a pv.offsetBytes.toNat subOff with
+            | false => rw [h_ib] at h_ok; cases h_ok
+            | true => exact ⟨aid, a, rfl, h_fa, h_lv, h_ib⟩
+    · intro h_wit
+      let ⟨aid, a, h_id, h_fa, h_lv, h_ib⟩ := h_wit
+      refine ⟨(leafTy, ptMut, ⟨some aid, UInt64.ofNat (pv.offsetBytes.toNat + subOff), .isize⟩,
+        locals, mem), ?_⟩
+      dsimp only [placeAddrV2]
+      rw [h_bty, h_slot]
+      dsimp only
+      rw [h_sized, ite_neg_eq (fun h => by cases h)]
+      rw [h_pt_lay, h_proj]
+      dsimp only
+      rw [projectDerefPlaceV2_raw_spec, h_addr_b, h_sub_b, Bool.not_true,
+        Bool.false_or, ite_neg_eq (fun h => by cases h), h_id]
+      dsimp only
+      rw [h_fa]
+      dsimp only
+      rw [h_pos_b, h_lv, h_ib]
+      rfl
+
+/-- Regression guard for Bug #3 (`writePlaceDestV2 .derefProjected`):
+raw (`isRef = false`) projected dereference writes on a ZST (`leafLay.size = 0`)
+at `subOff = 0` succeed even when `a.live = false` or `a.mutability = .shared`
+(matching `writeBytes_zero_size`), while `0 < subOff` requires live allocation
+bounds for `subOff` (`ptrOffsetInbounds`) without requiring
+`a.mutability = .mut` or `ptLay.size`; and non-ZST (`0 < leafLay.size`) checks
+`a.mutability = .mut`, liveness, and leaf bounds via `storeIndirectV2` and
+`writeBytes`. -/
+theorem writePlaceDestV2_derefProjected_raw_zst_zero_offset_ok
+    (locals : List LocalSlot) (mem : MirSemantics.MemoryState)
+    (pt leafTy : MirTy) (ptLay leafLay : MirSemantics.LayoutData)
+    (pv : PtrVal) (val : Val) (aid : MirAst.AllocId)
+    (a : MirSemantics.Allocation)
+    (h_ptLay : ptLay.size ≠ 0)
+    (h_leafLay : layoutOfTyV2 leafTy = some leafLay)
+    (h_zst : leafLay.size = 0)
+    (h_leaf_al : isAligned a pv.offsetBytes.toNat leafLay.alignLog2 = true)
+    (h_chk : checkValV2 val leafTy = true)
+    (h_id : pv.allocId = some aid)
+    (h_fa : findAllocation aid mem.allocations = some a)
+    (h_al : isAligned a pv.offsetBytes.toNat ptLay.alignLog2 = true)
+    (h_enc : encodeValV2 profileV2TargetEndian leafTy val = .ok []) :
+    writePlaceDestV2 locals mem
+        (.derefProjected false pt ptLay leafTy 0 pv) leafTy val =
+      .ok (locals, mem) := by
+  have _ := h_ptLay
+  have _ := h_zst
+  dsimp only [writePlaceDestV2]
+  rw [h_chk, Bool.not_true, ite_neg_eq (fun h => by cases h)]
+  have h_addr_b : Nat.blt (pv.offsetBytes.toNat + 0) (Nat.pow 2 64) = true :=
+    (nat_blt_lt_iff _ _).2 (by rw [Nat.add_zero]; exact u64_toNat_lt_pow64 _)
+  have h_sub_b : Nat.blt 0 isizeMaxBytes = true :=
+    (nat_blt_lt_iff 0 isizeMaxBytes).2 (by decide)
+  rw [projectDerefPlaceV2_raw_spec, h_addr_b, h_sub_b, Bool.not_true,
+    Bool.false_or, ite_neg_eq (fun h => by cases h), h_id]
+  dsimp only
+  rw [h_fa]
+  dsimp only
+  rw [show Nat.blt 0 0 = false from rfl, Bool.false_and,
+    ite_neg_eq (fun h => by cases h)]
+  dsimp only
+  rw [h_al, Bool.not_true, ite_neg_eq (fun h => by cases h)]
+  dsimp only [storeIndirectV2]
+  rw [h_leafLay, h_enc]
+  dsimp only
+  rw [Nat.add_zero]
+  rw [writeBytes_zero_size mem ⟨aid, pv.offsetBytes.toNat⟩
+    leafLay.alignLog2 a h_fa h_leaf_al]
+
+/-- Four-quadrant necessity theorem for `writePlaceDestV2` on
+`.derefProjected false`: when a raw projected dereference write succeeds,
+`0 < subOff` implies live allocation bounds for `subOff` (`ptrOffsetInbounds`),
+and `0 < bs.length` implies `a.live = true`, `a.mutability = .mut`, and
+in-bounds leaf bytes at `pv.offsetBytes.toNat + subOff`. -/
+theorem writePlaceDestV2_derefProjected_raw_some_requires
+    (locals : List LocalSlot) (mem mem' : MirSemantics.MemoryState)
+    (pt leafTy : MirTy) (ptLay : MirSemantics.LayoutData)
+    (subOff : Nat) (pv : PtrVal) (val : Val) (aid : MirAst.AllocId)
+    (a : MirSemantics.Allocation) (locals' : List LocalSlot)
+    (h_id : pv.allocId = some aid)
+    (h_fa : findAllocation aid mem.allocations = some a)
+    (h_ok : writePlaceDestV2 locals mem
+        (.derefProjected false pt ptLay leafTy subOff pv) leafTy val =
+      .ok (locals', mem')) :
+    subOff < isizeMaxBytes ∧
+    pv.offsetBytes.toNat + subOff < Nat.pow 2 64 ∧
+    isAligned a pv.offsetBytes.toNat ptLay.alignLog2 = true ∧
+    (0 < subOff →
+      a.live = true ∧ isInBounds a pv.offsetBytes.toNat subOff = true) ∧
+    ∃ bs,
+      encodeValV2 profileV2TargetEndian leafTy val = .ok bs ∧
+      (0 < bs.length →
+        a.live = true ∧
+        a.mutability = .mut ∧
+        isInBounds a (pv.offsetBytes.toNat + subOff) bs.length = true) := by
+  dsimp only [writePlaceDestV2] at h_ok
+  cases h_chk : checkValV2 val leafTy with
+  | false => rw [h_chk] at h_ok; cases h_ok
+  | true =>
+    rw [h_chk, Bool.not_true, ite_neg_eq (fun h => by cases h)] at h_ok
+    dsimp only [projectDerefPlaceV2] at h_ok
+    cases h_addr : Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) with
+    | false => rw [h_addr] at h_ok; cases h_ok
+    | true =>
+      cases h_isize : Nat.blt subOff isizeMaxBytes with
+      | false => rw [h_addr, h_isize] at h_ok; cases h_ok
+      | true =>
+        rw [h_addr, h_isize, Bool.not_true, Bool.false_or,
+          ite_neg_eq (fun h => by cases h), h_id] at h_ok
+        dsimp only at h_ok
+        rw [h_fa] at h_ok
+        dsimp only at h_ok
+        rw [Bool.false_and, ite_neg_eq (fun h => by cases h)] at h_ok
+        cases h_sg :
+            (Nat.blt 0 subOff &&
+              (!a.live || !isInBounds a pv.offsetBytes.toNat subOff)) with
+        | true => rw [h_sg] at h_ok; cases h_ok
+        | false =>
+          rw [h_sg, ite_neg_eq (fun h => by cases h)] at h_ok
+          dsimp only at h_ok
+          cases h_al : isAligned a pv.offsetBytes.toNat ptLay.alignLog2 with
+          | false => rw [h_al] at h_ok; cases h_ok
+          | true =>
+            rw [h_al, Bool.not_true, ite_neg_eq (fun h => by cases h)] at h_ok
+            cases h_st : storeIndirectV2 mem leafTy
+                ⟨aid, pv.offsetBytes.toNat + subOff⟩ val with
+            | error k => rw [h_st] at h_ok; cases h_ok
+            | ok mem1 =>
+              have h_sub_post :
+                  0 < subOff →
+                    a.live = true ∧
+                    isInBounds a pv.offsetBytes.toNat subOff = true := by
+                intro h_pos
+                rw [(nat_blt_lt_iff 0 subOff).2 h_pos, Bool.true_and] at h_sg
+                cases h_lv : a.live with
+                | false => rw [h_lv] at h_sg; cases h_sg
+                | true =>
+                  rw [h_lv] at h_sg
+                  cases h_ib : isInBounds a pv.offsetBytes.toNat subOff with
+                  | false => rw [h_ib] at h_sg; cases h_sg
+                  | true => exact ⟨rfl, rfl⟩
+              have h_leaf_post :
+                  ∃ bs,
+                    encodeValV2 profileV2TargetEndian leafTy val = .ok bs ∧
+                    (0 < bs.length →
+                      a.live = true ∧
+                      a.mutability = .mut ∧
+                      isInBounds a (pv.offsetBytes.toNat + subOff) bs.length = true) := by
+                have ⟨lay', bs, _, h_enc, h_wb, _, _, _⟩ :=
+                  storeIndirectV2_requires_alloc_and_alignment mem mem1 leafTy
+                    ⟨aid, pv.offsetBytes.toNat + subOff⟩ val h_st
+                refine ⟨bs, h_enc, fun h_bs_pos => ?_⟩
+                have ⟨a', h_fa', _, _, h_wpos⟩ :=
+                  writeBytes_requires_alloc_and_alignment mem mem1
+                    ⟨aid, pv.offsetBytes.toNat + subOff⟩ lay'.alignLog2 bs h_wb
+                have h_ne : bs ≠ [] := fun h_nil => by
+                  rw [h_nil] at h_bs_pos
+                  exact Nat.not_lt_zero 0 h_bs_pos
+                have ⟨h_lv', h_ib', h_mut'⟩ := h_wpos h_ne
+                rw [h_fa] at h_fa'
+                injection h_fa' with h_eq
+                subst h_eq
+                exact ⟨h_lv', h_mut', h_ib'⟩
+              exact ⟨nat_blt_true_lt h_isize, nat_blt_true_lt h_addr, rfl,
+                h_sub_post, h_leaf_post⟩
+
+/-- Non-vacuity witnesses for all three fixed `Step.lean` bugs:
+1. ZST field read at `subOff = 4` faults `.error .undefined` on a dead base
+   pointer, whereas ZST field read at `subOff = 0` succeeds on an aligned ptr.
+2. `placeAddrV2 false` (`&raw (*p).f`) succeeds at `subOff = 0` on a
+   dead/shared/unaligned allocation and at `subOff = 4` on a shared allocation
+   of size `4` even when `ptLay.size = 8`.
+3. `writePlaceDestV2` on `.derefProjected false` succeeds for a ZST field at
+   `subOff = 0` on a dead/shared base allocation when `ptLay.size = 8`. -/
+theorem step_derefProjected_three_bug_witnesses :
+    let deadAlloc : MirSemantics.Allocation := {
+      allocId := 1, alignLog2 := 2, mutability := .shared,
+      bytes := List.replicate 8 (.init 0 none), live := false
+    }
+    let liveShortShared : MirSemantics.Allocation := {
+      allocId := 2, alignLog2 := 0, mutability := .shared,
+      bytes := List.replicate 4 (.init 0 none), live := true
+    }
+    let mem : MirSemantics.MemoryState := {
+      nextAllocId := 3, allocations := [deadAlloc, liveShortShared]
+    }
+    let pt1 : MirTy := .struct_ ⟨0, 8, 2, [0, 4]⟩ [.int .i32 true, .unit]
+    let pt0 : MirTy := .struct_ ⟨1, 4, 2, [0, 0]⟩ [.unit, .int .i32 true]
+    let ptLay : MirSemantics.LayoutData := ⟨8, 2⟩
+    let pvDead : PtrVal := ⟨some 1, 0, .isize⟩
+    let pvShort : PtrVal := ⟨some 2, 0, .isize⟩
+    readDerefProjectedV2 [] mem false pt1 (.immediate (some (.ptr pvDead)))
+        [.field 1 .unit] =
+      .error .undefined ∧
+    readDerefProjectedV2 [] mem false pt0 (.immediate (some (.ptr pvDead)))
+        [.field 0 .unit] =
+      .ok (.unit, some .unit, [], mem) ∧
+    (∃ res,
+      placeAddrV2 [.rawPtr .shared pt0] [.immediate (some (.ptr ⟨some 2, 1, .isize⟩))]
+        mem false 0 [.deref, .field 0 .unit] = .ok res) ∧
+    (∃ res,
+      placeAddrV2 [.rawPtr .shared pt1] [.immediate (some (.ptr pvShort))]
+        mem false 0 [.deref, .field 1 .unit] = .ok res) ∧
+    writePlaceDestV2 [] mem
+        (.derefProjected false pt1 ptLay .unit 0 pvDead) .unit .unit =
+      .ok ([], mem) :=
+  ⟨rfl, rfl, ⟨_, rfl⟩, ⟨_, rfl⟩, rfl⟩
+
 end Anneal.MirCorrespondence

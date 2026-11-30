@@ -628,7 +628,7 @@ private theorem pair_tag_correct (q : Query)
                 placeStaticTyV2, evalRvalueV2, evalOperandToSlotV2, readPlaceV2]
               rw [ite_bool_false]; rotate_left; rfl
               rw [ite_bool_true]; rotate_left; rfl
-              dsimp only [readDerefProjectedV2]
+              dsimp only [readDerefProjectedV2, projectDerefPlaceV2]
               rw [ite_bool_false]; rotate_left; rfl
               rw [layoutOfTyV2_pair]
               dsimp only
@@ -636,11 +636,19 @@ private theorem pair_tag_correct (q : Query)
               dsimp only
               rw [show layoutOfTyV2 (MirTy.int IntWidth.i8 false) = some ⟨1, 0⟩ from rfl]
               dsimp only
+              rw [ite_bool_false]; rotate_left; (rw [hOffLt]; rfl)
               rw [hPId]
               dsimp only
               rw [hFind]
               dsimp only
-              rw [ite_bool_false]; rotate_left; (rw [hLive, hInB, hAl, hOffLt]; rfl)
+              rw [ite_bool_false]; rotate_left; (rw [hLive, hInB, hAl]; rfl)
+              rw [ite_bool_false]; rotate_left
+              · have hIn4 : isInBounds a pv.offsetBytes.toNat 4 = true :=
+                  Nat.ble_eq.mpr (Nat.le_trans
+                    (Nat.add_le_add_left (by decide : 4 ≤ 8) _) hLe8)
+                rw [hLive, hIn4]; rfl
+              dsimp only
+              rw [ite_bool_false]; rotate_left; (rw [hAl]; rfl)
               rw [hLoad]
               dsimp only
               rw [ite_bool_false]; rotate_left; decide
@@ -1101,7 +1109,7 @@ private theorem digest_byte_correct (q : Query)
                   rw [ite_bool_true]; rotate_left; rfl
                   rw [ite_bool_true]; rotate_left; rfl
                   rw [toNat_ofNat_lt hk256]
-                  dsimp only [readDerefProjectedV2]
+                  dsimp only [readDerefProjectedV2, projectDerefPlaceV2]
                   rw [ite_bool_false]; rotate_left; rfl
                   rw [layoutOfTyV2_digest]
                   dsimp only
@@ -1109,12 +1117,22 @@ private theorem digest_byte_correct (q : Query)
                   dsimp only
                   rw [show layoutOfTyV2 (MirTy.int IntWidth.i8 false) = some ⟨1, 0⟩ from rfl]
                   dsimp only
+                  have hSubMax : Nat.blt (bits.toNat % 4) isizeMaxBytes = true :=
+                    Nat.blt_eq.mpr (Nat.lt_trans hk (by decide : 4 < isizeMaxBytes))
+                  rw [ite_bool_false]; rotate_left; (rw [hOffLtk, hSubMax]; rfl)
                   rw [hPId]
                   dsimp only
                   rw [hFind]
                   dsimp only
                   rw [ite_bool_false]; rotate_left
-                  · rw [hLive, hInB, isAligned_zero, hOffLtk]; rfl
+                  · rw [hLive, hInB, isAligned_zero]; rfl
+                  have hInSub : isInBounds a pv.offsetBytes.toNat (bits.toNat % 4) = true :=
+                    Nat.ble_eq.mpr (Nat.le_trans
+                      (Nat.add_le_add_left (Nat.le_of_lt hk) _) hLe4)
+                  rw [ite_bool_false]; rotate_left
+                  · rw [hLive, hInSub, show (!true || !true) = false from rfl, Bool.and_false]
+                  dsimp only
+                  rw [ite_bool_false]; rotate_left; (rw [isAligned_zero]; rfl)
                   rw [hLoad]
                   dsimp only
                   rw [ite_bool_false]; rotate_left; decide
@@ -1810,15 +1828,18 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
           List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
         List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
         resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+        placeAddrV2, projectDerefPlaceV2]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
         .ok (.array (.int .i8 false) 4, 0) from rfl]
       dsimp only
+      rw [ite_bool_false]; rotate_left
+      · rw [Nat.blt_eq.mpr (by rw [Nat.add_zero]; exact pa.offsetBytes.toBitVec.isLt)]; rfl
       rw [hPaId]; dsimp only
       rw [hFindA]; dsimp only
       rw [ite_bool_false]; rotate_left; (rw [hLiveA, hInBA, pb_isAligned_zero]; rfl)
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
@@ -1835,15 +1856,18 @@ private theorem digest_eq_correct (q : Query) (hValid : ValidEntryArgsV2 Capture
           List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
         List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
         resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+        placeAddrV2, projectDerefPlaceV2]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
         .ok (.array (.int .i8 false) 4, 0) from rfl]
       dsimp only
+      rw [ite_bool_false]; rotate_left
+      · rw [Nat.blt_eq.mpr (by rw [Nat.add_zero]; exact pb.offsetBytes.toBitVec.isLt)]; rfl
       rw [hPbId]; dsimp only
       rw [hFindB]; dsimp only
       rw [ite_bool_false]; rotate_left; (rw [hLiveB, hInBB, pb_isAligned_zero]; rfl)
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
@@ -2023,15 +2047,18 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
           List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
         List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
         resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+        placeAddrV2, projectDerefPlaceV2]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
         .ok (.array (.int .i8 false) 4, 0) from rfl]
       dsimp only
+      rw [ite_bool_false]; rotate_left
+      · rw [Nat.blt_eq.mpr (by rw [Nat.add_zero]; exact pa.offsetBytes.toBitVec.isLt)]; rfl
       rw [hPaId]; dsimp only
       rw [hFindA]; dsimp only
       rw [ite_bool_false]; rotate_left; (rw [hLiveA, hInBA, pb_isAligned_zero]; rfl)
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
@@ -2048,15 +2075,18 @@ private theorem digests_differ_correct (q : Query) (hValid : ValidEntryArgsV2 Ca
           List.nil_append, entryProgForBody, Captured.program, Captured.body_4,
         List.append, Trusted.MirSemantics.getElem?, evalStatementV2, resolvePlaceDestV2,
         resolveIndexProjsV2, consResolvedProjV2, placeStaticTyV2, evalRvalueV2, evalRefRvalueV2,
-        placeAddrV2]
+        placeAddrV2, projectDerefPlaceV2]
       rw [ite_bool_false]; rotate_left; rfl
       rw [pb_layoutOfTyV2_digest]
       rw [show projectMemoryLayoutV2 pb_digestTy [.field 0 (.array (.int .i8 false) 4)] =
         .ok (.array (.int .i8 false) 4, 0) from rfl]
       dsimp only
+      rw [ite_bool_false]; rotate_left
+      · rw [Nat.blt_eq.mpr (by rw [Nat.add_zero]; exact pb.offsetBytes.toBitVec.isLt)]; rfl
       rw [hPbId]; dsimp only
       rw [hFindB]; dsimp only
       rw [ite_bool_false]; rotate_left; (rw [hLiveB, hInBB, pb_isAligned_zero]; rfl)
+      rw [ite_bool_false]; rotate_left; rfl
       dsimp only
       rw [ite_bool_false]; rotate_left; rfl
       rw [ite_bool_false]; rotate_left; decide
