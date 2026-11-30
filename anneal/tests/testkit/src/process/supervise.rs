@@ -162,3 +162,79 @@ pub(super) fn supervise_child(
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+
+    use super::*;
+
+    fn spawn_pgroup(script: &str, arg: &str) -> Child {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", script, "sh", arg])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        cmd.spawn().unwrap()
+    }
+
+    fn waitpid_echild(pgid: libc::pid_t) {
+        let mut st: libc::c_int = 0;
+        // SAFETY: `st` is valid stack storage; `pgid` targets our children.
+        let rc = unsafe { libc::waitpid(-pgid, &mut st, libc::WNOHANG) };
+        let err = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!((rc, err), (-1, Some(libc::ECHILD)), "pgid={pgid}");
+    }
+
+    #[test]
+    fn supervise_child_handles_exit_codes_timeout_and_echild_reap() {
+        let tmp = tempfile::tempdir().unwrap();
+        for code in [0, 7] {
+            let c = spawn_pgroup("exit \"$1\"", &code.to_string());
+            let pgid = c.id() as libc::pid_t;
+            match supervise_child(c, Duration::from_secs(5), tmp.path()).unwrap() {
+                Termination::Exited(st) => assert_eq!(st.code(), Some(code)),
+                other => panic!("expected Exited({code}), got {other:?}"),
+            }
+            waitpid_echild(pgid);
+            reap_pgid_blocking(pgid).unwrap();
+            reap_or_kill_pgid_after_exit(pgid, tmp.path()).unwrap();
+        }
+
+        let slow = spawn_pgroup("sleep 2", "");
+        let slow_pgid = slow.id() as libc::pid_t;
+        let res = supervise_child(slow, Duration::from_millis(60), tmp.path()).unwrap();
+        match res {
+            Termination::TimedOut(st) => assert!(!st.success()),
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+        waitpid_echild(slow_pgid);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn supervise_child_kills_and_reaps_orphaned_grandchild_on_exit() {
+        ensure_child_subreaper().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("gc.pid");
+        let script = "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > \"$1\"";
+        let child = spawn_pgroup(script, pid_file.to_str().unwrap());
+        let pgid = child.id() as libc::pid_t;
+        let started = std::time::Instant::now();
+        match supervise_child(child, Duration::from_secs(5), tmp.path()).unwrap() {
+            Termination::Exited(st) => assert!(st.success()),
+            other => panic!("expected Exited(0), got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        waitpid_echild(pgid);
+        let gc_pid: libc::pid_t = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        // SAFETY: signal 0 probes existence of `gc_pid` without signaling.
+        let rc = unsafe { libc::kill(gc_pid, 0) };
+        let err = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!((rc, err), (-1, Some(libc::ESRCH)), "orphan {gc_pid} survived");
+    }
+}
