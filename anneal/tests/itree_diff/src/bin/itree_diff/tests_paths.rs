@@ -227,3 +227,52 @@ fn cli_rejects_colliding_telemetry_output_paths_without_clobbering() {
     assert!(env_corpus_args.corpus_dir.is_none());
     assert!(validate_distinct_cli_paths(&env_corpus_args, Some(seed_dir.as_path())).is_err());
 }
+
+#[test]
+fn cli_rejects_cache_nesting_symlinks_skips_provenance_and_write_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let j = |n: &str| tmp.path().join(n);
+    let (root, ed, cd) = (resolve_anneal_root(None).unwrap(), j("e"), j("c"));
+    fs::create_dir_all(&ed).unwrap();
+    let (rs, es, cs) = (root.to_str().unwrap(), ed.to_str().unwrap(), cd.to_str().unwrap());
+    let cli = |ex: &[&str], r: &str| {
+        CliArgs::parse_from(
+            ["itree-diff", "--anneal-root", r, "--no-miri", "--no-lean"]
+                .into_iter()
+                .chain(ex.iter().copied()),
+        )
+    };
+    let f = |a| assert_eq!(run_with_discover_cfg(a, |_| unreachable!(), false), ExitCode::from(2));
+    f(cli(&["--corpus-dir", es, "--cache-dir", ed.join("s").to_str().unwrap()], rs));
+    f(cli(&["--fuzz", "0"], rs));
+    f(cli(&["--corpus-dir", es, "--known-bugs-out", j("n").to_str().unwrap()], rs));
+    f(cli(&["--filter", "never_matches_curated_case"], rs));
+    f(cli(&["--fuzz", "1"], j("m").to_str().unwrap()));
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(&cd).unwrap();
+        let l = j("l");
+        std::os::unix::fs::symlink(&cd, &l).unwrap();
+        let w = l.to_str().unwrap();
+        f(cli(&["--fuzz", "1", "--shrink", "--witness-dir", w, "--cache-dir", cs], rs));
+    }
+    let (rp, dp) = (j("r"), j("d"));
+    let nc = cli(&["--fuzz", "1", "--mode", "strict", "--json-report", rp.to_str().unwrap()], rs);
+    let mut det = cli(&["--fuzz", "1", "--repo", "a/b", "--branch", "d", "--env-profile", "p"], rs);
+    det.semantics_detail_out = Some(dp.clone());
+    assert_eq!(run_with_discover_cfg(nc, |_| unreachable!(), false), ExitCode::SUCCESS);
+    assert_eq!(run_with_discover_cfg(det, TelemetryContext::discover, false), ExitCode::SUCCESS);
+    let rd = |p: &PathBuf| fs::read_to_string(p).unwrap();
+    let mut rep: DifferentialReport = serde_json::from_str(&rd(&rp)).unwrap();
+    let d: serde_json::Value = serde_json::from_str(rd(&dp).trim()).unwrap();
+    assert!(rep.counts.total == 1 && rep.lean_mode == LeanTraceMode::StrictVerbatim);
+    assert!(d["repo"] == "a/b" && d["branch"] == "d" && d["environment_profile"] == "p");
+    let (p, mut a) = (Some(tmp.path().to_path_buf()), cli(&[], rs));
+    for (jr, sd, kb) in [(p.clone(), None, None), (None, p.clone(), None), (None, None, p)] {
+        let c = Some(TelemetryContext::discover(&root));
+        (a.json_report, a.semantics_detail_out, a.known_bugs_out) = (jr, sd, kb);
+        assert_eq!(write_outputs_and_exit_code(&a, &rep, c, None, None), ExitCode::from(2));
+    }
+    rep.counts.total = 0;
+    assert_eq!(write_outputs_and_exit_code(&a, &rep, None, None, None), ExitCode::from(2));
+}
