@@ -214,3 +214,62 @@ pub(super) fn fake_ptr_metadata_local_rejects_index_projection_uses() {
         trace.outcome
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_body_v2_program_populates_all_fields() {
+        let prog = single_body_v2_program(baseline_fake_ptr_metadata_body(None));
+        assert_eq!((prog.scope, prog.panic), (Scope::Crate, PanicStrategy::Unwind));
+        assert_eq!(prog.bodies.len(), 1);
+        assert_eq!(prog.bodies[0].identity, "test::fake_ptr_meta_index");
+        assert_eq!(prog.entry_def_id, 0);
+        assert_eq!((prog.pointer_width_bits, prog.mir_profile_version), (64, 2));
+        assert!(!prog.overflow_checks && !prog.has_local_panic_handler);
+    }
+
+    #[test]
+    fn baseline_fake_ptr_metadata_body_blocks_and_local_predicate() {
+        let u8_ty = Ty::Int(IntTy { width: IntWidth::I8, signed: false });
+        let usize_ty = Ty::Int(IntTy { width: IntWidth::Isize, signed: false });
+        let slice_ty = Ty::Slice { elem: Box::new(u8_ty.clone()) };
+        let body = baseline_fake_ptr_metadata_body(None);
+        assert_eq!((body.arg_count, body.is_unsafe, body.blocks.len()), (1, false, 1));
+        assert_eq!(
+            body.local_tys,
+            vec![
+                usize_ty,
+                Ty::Ref { mutability: Mutability::Shared, pointee: Box::new(slice_ty.clone()) },
+                Ty::RawPtr { mutability: Mutability::Shared, pointee: Box::new(slice_ty) },
+                u8_ty,
+            ]
+        );
+        let b0 = &body.blocks[0];
+        assert!(!b0.cleanup && b0.terminator == Terminator::Ret);
+        let p = Place { local: 1, projection: vec![ProjectionElem::Deref] };
+        let s0 = Statement::Assign {
+            local: 2,
+            projection: vec![],
+            value: Rvalue::FakeAddressOf { place: p },
+        };
+        let s1 = Statement::Assign {
+            local: 0,
+            projection: vec![],
+            value: Rvalue::Unary {
+                op: UnOp::PtrMetadata,
+                operand: Operand::Copy { local: 2, projection: vec![] },
+            },
+        };
+        assert_eq!(b0.statements, [s0, s1]);
+        assert!(is_fake_ptr_metadata_local_v2(&body, 2));
+        assert!(!is_fake_ptr_metadata_local_v2(&body, 0));
+        assert!(!is_fake_ptr_metadata_local_v2(&body, 1));
+
+        let b = Block { statements: vec![], terminator: Terminator::Unreachable, cleanup: true };
+        let w = baseline_fake_ptr_metadata_body(Some(b));
+        assert_eq!(w.blocks.len(), 2);
+        assert!(w.blocks[1].terminator == Terminator::Unreachable && w.blocks[1].cleanup);
+    }
+}
