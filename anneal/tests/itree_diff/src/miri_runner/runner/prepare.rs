@@ -161,3 +161,92 @@ impl MiriRunner {
         Ok(Self { label, target: identity.target, miri_bin, cargo_bin, rust_sysroot, miri_sysroot })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let map: std::collections::BTreeMap<String, OsString> =
+            pairs.iter().map(|(k, v)| ((*k).to_string(), OsString::from(v))).collect();
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn probe_respects_disable_flag_and_filters_empty_sysroot_override() {
+        let cache = tempfile::tempdir().unwrap();
+        let dis = MiriRunner::probe_with_env(
+            cache.path(),
+            None,
+            env_map(&[
+                ("ANNEAL_ITREE_DISABLE_MIRI", "1"),
+                ("ANNEAL_ITREE_MIRI_SYSROOT", "/nonexistent/miri-sysroot"),
+                ("ANNEAL_ITREE_MIRI_BIN", "/nonexistent/miri"),
+            ]),
+        );
+        let MiriAvailability::Unavailable { reason } = dis else {
+            panic!("expected Unavailable: {dis:?}")
+        };
+        assert_eq!(reason, "disabled via ANNEAL_ITREE_DISABLE_MIRI=1");
+        let not_dis = MiriRunner::probe_with_env(
+            cache.path(),
+            None,
+            env_map(&[
+                ("ANNEAL_ITREE_DISABLE_MIRI", "0"),
+                ("ANNEAL_ITREE_MIRI_SYSROOT", "/nonexistent/miri-sysroot"),
+            ]),
+        );
+        assert!(matches!(not_dis, MiriAvailability::InvalidConfig { .. }), "{not_dis:?}");
+        let empty_sr = MiriRunner::probe_with_env(
+            cache.path(),
+            None,
+            env_map(&[("ANNEAL_ITREE_MIRI_SYSROOT", "")]),
+        );
+        assert!(matches!(empty_sr, MiriAvailability::Unavailable { .. }), "{empty_sr:?}");
+    }
+
+    #[test]
+    fn explicit_miri_sysroot_and_identity_errors_fail_closed_as_invalid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let missing_sr = dir.path().join("missing-sysroot");
+        let res_missing = MiriRunner::probe_with_env(
+            &cache,
+            None,
+            env_map(&[("ANNEAL_ITREE_MIRI_SYSROOT", missing_sr.to_str().unwrap())]),
+        );
+        assert!(matches!(res_missing, MiriAvailability::InvalidConfig { .. }), "{res_missing:?}");
+
+        let valid_sr = dir.path().join("valid-sysroot");
+        fs::create_dir_all(valid_sr.join("lib/rustlib")).unwrap();
+        let res_no_bin = MiriRunner::probe_with_env(
+            &cache,
+            None,
+            env_map(&[("ANNEAL_ITREE_MIRI_SYSROOT", valid_sr.to_str().unwrap())]),
+        );
+        let MiriAvailability::InvalidConfig { reason } = res_no_bin else {
+            panic!("expected InvalidConfig, got {res_no_bin:?}");
+        };
+        assert!(
+            reason.contains(
+                "ANNEAL_ITREE_MIRI_SYSROOT was set, but no Miri binary could be resolved"
+            ),
+            "unexpected: {reason}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let active = dir.path().join("active-sysroot");
+            let bin_dir = active.join("bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let miri_stub = bin_dir.join("miri");
+            fs::write(&miri_stub, format!("#!/bin/sh\nprintf '%s\\n' \"{}\"\n", active.display()))
+                .unwrap();
+            fs::set_permissions(&miri_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let res_id = MiriRunner::probe_with_env(&cache, Some(&active), env_map(&[]));
+            assert!(matches!(res_id, MiriAvailability::InvalidConfig { .. }), "{res_id:?}");
+        }
+    }
+}
