@@ -119,3 +119,58 @@ pub fn run_probe_supervised_with_env_and_timeout(
         Termination::LaunchFailed(err) => Err(err),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_bare_name_path_lookup_and_env_isolation_guards() {
+        assert!(is_bare_executable_name(Path::new("rustc")));
+        for non_bare in ["./rustc", "/bin/sh", r"sub\rustc", ".", ""] {
+            assert!(!is_bare_executable_name(Path::new(non_bare)), "{non_bare}");
+        }
+
+        let get_env = |k: &str| match k {
+            "RUSTUP_TOOLCHAIN" => Some(OsString::from("nightly-test")),
+            k if k == DYLIB_PATH_ENV_VAR => Some(OsString::from("/amb/lib")),
+            "PATH" => Some(OsString::from("")),
+            _ => None,
+        };
+        let miss = run_probe_supervised_with_env_and_timeout(
+            Path::new("definitely-missing-probe-bin"),
+            &[],
+            None,
+            false,
+            5,
+            get_env,
+        )
+        .unwrap_err();
+        assert!(miss.contains("not found on PATH"), "{miss}");
+
+        let script = r#"printf "%s|%s" "${RUSTUP_TOOLCHAIN:-}" "${LD_LIBRARY_PATH:-}${DYLD_LIBRARY_PATH:-}""#;
+        let scrubbed = run_probe_supervised_with_env_and_timeout(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            Some(OsStr::new("/custom/lib")),
+            false,
+            5,
+            get_env,
+        )
+        .unwrap();
+        assert!(scrubbed.status.success());
+        assert_eq!(String::from_utf8_lossy(&scrubbed.stdout), "|/custom/lib");
+
+        let forwarded = run_probe_supervised_with_env_and_timeout(
+            Path::new("/bin/sh"),
+            &["-c", script],
+            None,
+            true,
+            5,
+            get_env,
+        )
+        .unwrap();
+        assert!(forwarded.status.success());
+        assert_eq!(String::from_utf8_lossy(&forwarded.stdout), "nightly-test|/amb/lib");
+    }
+}
