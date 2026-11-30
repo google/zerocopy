@@ -133,3 +133,97 @@ fn format_eval_arg(val: &TraceVal) -> Result<String, String> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outcome::{IntKind, OrderingVal};
+
+    #[test]
+    fn format_eval_arg_handles_all_supported_variants_and_rejects_aggregates() {
+        assert_eq!(
+            format_eval_arg(&TraceVal::Scalar { kind: IntKind::U32, bits: 42 }).unwrap(),
+            "u32:42"
+        );
+        assert_eq!(
+            format_eval_arg(&TraceVal::Scalar { kind: IntKind::I8, bits: 0xff }).unwrap(),
+            "i8:-1"
+        );
+        assert_eq!(format_eval_arg(&TraceVal::Bool { value: true }).unwrap(), "bool:true");
+        assert_eq!(format_eval_arg(&TraceVal::Bool { value: false }).unwrap(), "bool:false");
+        assert_eq!(format_eval_arg(&TraceVal::Char { scalar: 0x41 }).unwrap(), "char:U+0041");
+        for (ord, expected) in [
+            (OrderingVal::Less, "ordering:less"),
+            (OrderingVal::Equal, "ordering:equal"),
+            (OrderingVal::Greater, "ordering:greater"),
+        ] {
+            assert_eq!(format_eval_arg(&TraceVal::Ordering { value: ord }).unwrap(), expected);
+        }
+        assert_eq!(format_eval_arg(&TraceVal::Unit).unwrap(), "unit:()");
+        let enum_val = TraceVal::Enum {
+            type_name: "E".into(),
+            variant_name: "V".into(),
+            variant_index: 3,
+            discriminant: 7,
+            tag_bytes: Some(1),
+        };
+        assert_eq!(format_eval_arg(&enum_val).unwrap(), "variant:3");
+
+        for bad in [
+            TraceVal::Tuple { fields: vec![] },
+            TraceVal::PaddedBytes { type_name: "S".into(), bytes: vec![Some(1)] },
+        ] {
+            let err = format_eval_arg(&bad).unwrap_err();
+            assert!(err.starts_with("unsupported anneal-mir-eval CLI argument shape:"), "{err}");
+        }
+    }
+
+    #[test]
+    fn eval_captured_short_circuits_unsupported_args_and_invokes_cli() {
+        let missing_bin = Path::new("/nonexistent/anneal-mir-eval-missing-probe");
+        let missing_adapter = MirEvalAdapter { binary: missing_bin.to_path_buf() };
+
+        // Unsupported args short-circuit before spawning `self.binary`.
+        for bad in [
+            TraceVal::Tuple { fields: vec![] },
+            TraceVal::PaddedBytes { type_name: "S".into(), bytes: vec![Some(0)] },
+        ] {
+            let res = missing_adapter.eval_captured(Path::new("/no/cap.json"), 1, 10, &[bad]);
+            assert_eq!(res.authority, "anneal-mir-eval");
+            assert_eq!(res.tool_error, None);
+            assert!(matches!(res.outcome, TerminalOutcome::CaptureRefused { .. }));
+        }
+
+        let spawn_err = missing_adapter.eval_captured(Path::new("/no/cap.json"), 1, 10, &[]);
+        assert_eq!(spawn_err.authority, "anneal-mir-eval");
+        assert!(spawn_err.tool_error.as_deref().is_some_and(|e| e.contains("spawn")));
+
+        #[cfg(unix)]
+        {
+            use std::{fs, os::unix::fs::PermissionsExt};
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("mock-mir-eval");
+            let cap = dir.path().join("capture.json");
+            let script = format!(
+                "#!/bin/sh\n\
+                 [ \"$*\" = \"eval {} --body 7 --fuel 99 --json --arg bool:true --arg char:U+0041\" ] \
+                 || {{ printf 'unexpected args: %s\\n' \"$*\" >&2; exit 5; }}\n\
+                 printf '{{\"outcome\":{{\"kind\":\"returned\",\"value\":{{\"kind\":\"returned\",\"ret\":{{\"kind\":\"unit\"}}}}}}}}\\n'\n",
+                cap.display(),
+            );
+            fs::write(&bin, script).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let adapter = MirEvalAdapter { binary: bin };
+            let ok = adapter.eval_captured(
+                &cap,
+                7,
+                99,
+                &[TraceVal::Bool { value: true }, TraceVal::Char { scalar: 0x41 }],
+            );
+            assert_eq!(ok.authority, "anneal-mir-eval");
+            assert_eq!(ok.tool_error, None);
+            assert!(matches!(ok.outcome, TerminalOutcome::Returned { ret: TraceVal::Unit, .. }));
+        }
+    }
+}
