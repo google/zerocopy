@@ -651,13 +651,7 @@ fn rejects_wrapping_add_proof_with_overflow_checks() {
     assert!(lean.contains(OVERFLOW_ADD_ASSERT), "{lean}");
 }
 
-/// Verifies fixed-size arrays `[T; N]`, `Repeat`, `ConstantIndex`, `Unsize`
-/// (`&[u8; 3] -> &[u8]`), `.rodata` array constants, projected
-/// `Rvalue::Discriminant` (`discriminant(*a)`), `int::to_le_bytes`, and
-/// `<[u8; 4] as PartialEq>::eq` under `UnitTheoremV2` (`["propext"]`, zero
-/// taint), plus four functional spec mismatch rejections.
-#[test]
-fn verifies_profile_v2_arrays_and_rejects_unsound_specs() {
+fn stage_arrays_case(spec: &str) -> (TempDir, Value) {
     let dir = TempDir::new().unwrap();
     let rust_dir = dir.path().join("rust");
     let lean_dir = dir.path().join("lean");
@@ -665,7 +659,7 @@ fn verifies_profile_v2_arrays_and_rejects_unsound_specs() {
     fs::create_dir_all(&lean_dir).unwrap();
 
     fs::write(rust_dir.join("lib.rs"), ARRAYS_LIB).unwrap();
-    fs::write(lean_dir.join("Spec.lean"), ARRAYS_SPEC).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), spec).unwrap();
     fs::write(lean_dir.join("Proof.lean"), ARRAYS_PROOF).unwrap();
 
     let request = json!({
@@ -698,7 +692,17 @@ fn verifies_profile_v2_arrays_and_rejects_unsound_specs() {
             ]
         }
     });
+    (dir, request)
+}
 
+/// Verifies fixed-size arrays `[T; N]`, `Repeat`, `ConstantIndex`, `Unsize`
+/// (`&[u8; 3] -> &[u8]`), `.rodata` array constants, projected
+/// `Rvalue::Discriminant` (`discriminant(*a)`), `int::to_le_bytes`, and
+/// `<[u8; 4] as PartialEq>::eq` under `UnitTheoremV2` (`["propext"]`, zero
+/// taint).
+#[test]
+fn verifies_profile_v2_arrays() {
+    let (dir, request) = stage_arrays_case(ARRAYS_SPEC);
     let ok = run_request(dir.path(), "arrays-ok", &request);
     ok.expect_ok("selected_unit_verified");
     ok.expect_profile_v2_assumptions();
@@ -707,43 +711,51 @@ fn verifies_profile_v2_arrays_and_rejects_unsound_specs() {
     )
     .unwrap();
     assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+}
 
-    // Negative 1: wrong byte order in `pack_le_rev` spec.
+/// Wrong byte order in `pack_le_rev` spec must fail closed.
+#[test]
+fn rejects_profile_v2_arrays_wrong_le_order() {
     let bad_pack = ARRAYS_SPEC.replace(
         "⟨.array [.scalar ⟨.i8, false, hi⟩, .scalar ⟨.i8, false, lo⟩], q.callerMem⟩",
         "⟨.array [.scalar ⟨.i8, false, lo⟩, .scalar ⟨.i8, false, hi⟩], q.callerMem⟩",
     );
     assert_ne!(bad_pack, ARRAYS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_pack).unwrap();
+    let (dir, request) = stage_arrays_case(&bad_pack);
     run_request(dir.path(), "arrays-wrong-le-order", &request).expect_proof_failed();
+}
 
-    // Negative 2: wrong slice length in `repeat_unsize_len` spec.
+/// Wrong slice length in `repeat_unsize_len` spec must fail closed.
+#[test]
+fn rejects_profile_v2_arrays_wrong_repeat_len() {
     let bad_len = ARRAYS_SPEC.replace(
         "⟨.scalar ⟨.isize, false, BitVec.ofNat 128 3⟩, q.callerMem⟩",
         "⟨.scalar ⟨.isize, false, BitVec.ofNat 128 4⟩, q.callerMem⟩",
     );
     assert_ne!(bad_len, ARRAYS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_len).unwrap();
+    let (dir, request) = stage_arrays_case(&bad_len);
     run_request(dir.path(), "arrays-wrong-repeat-len", &request).expect_proof_failed();
+}
 
-    // Negative 3: inverted boolean result in `tag_eq` spec.
+/// Inverted boolean result in `tag_eq` spec must fail closed.
+#[test]
+fn rejects_profile_v2_arrays_wrong_tag_eq() {
     let bad_tag = ARRAYS_SPEC.replace(
         "⟨.bool (Nat.beq ba.toNat bb.toNat), q.callerMem⟩",
         "⟨.bool (!(Nat.beq ba.toNat bb.toNat)), q.callerMem⟩",
     );
     assert_ne!(bad_tag, ARRAYS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_tag).unwrap();
+    let (dir, request) = stage_arrays_case(&bad_tag);
     run_request(dir.path(), "arrays-wrong-tag-eq", &request).expect_proof_failed();
+}
 
-    // Negative 4: wrong `.rodata` pattern byte in `matches_pattern` spec.
-    let bad_pat = ARRAYS_SPEC.replace(
-        "Nat.beq b3.toNat 4",
-        "Nat.beq b3.toNat 5",
-    );
+/// Wrong `.rodata` pattern byte in `matches_pattern` spec must fail closed.
+#[test]
+fn rejects_profile_v2_arrays_wrong_rodata_pattern() {
+    let bad_pat = ARRAYS_SPEC.replace("Nat.beq b3.toNat 4", "Nat.beq b3.toNat 5");
     assert_ne!(bad_pat, ARRAYS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_pat).unwrap();
-    run_request(dir.path(), "arrays-wrong-rodata-pattern", &request)
-        .expect_proof_failed();
+    let (dir, request) = stage_arrays_case(&bad_pat);
+    run_request(dir.path(), "arrays-wrong-rodata-pattern", &request).expect_proof_failed();
 }
 
 fn structs_request(rust_dir: &Path, lean_dir: &Path, crate_name: &str, scope: Value) -> Value {
@@ -771,31 +783,31 @@ fn structs_request(rust_dir: &Path, lean_dir: &Path, crate_name: &str, scope: Va
     })
 }
 
-/// Verifies concrete structs (`StructLayout` with `rustc`'s reordered field
-/// offsets, `Rvalue::Aggregate` construction, and field reads through
-/// references), chained dynamic `PlaceElem::Index` (`(*_1).0[_3]`), and
-/// multi-frame intra-crate calls through the provided `PartialEq::ne`
-/// (`<Digest as PartialEq>::ne` calling the derived `eq`, which calls
-/// `<[u8; 4] as PartialEq>::eq`) under `CrateTheoremV2` in `--scope crate`
-/// (which also admits the `Struct` items), and a no-drop-glue
-/// `TerminatorKind::Drop` in the monomorphized `first::<u8>` under
-/// `UnitTheoremV2`. Negative cases reject specs with the declaration-order
-/// field offset or an inverted `ne` result, and capture refuses a struct with
-/// a custom `Drop` impl and a generic struct.
-#[test]
-fn verifies_profile_v2_structs_index_calls_and_drop() {
+fn stage_structs_case(lib_src: &str, spec: &str) -> (TempDir, Value) {
     let dir = TempDir::new().unwrap();
     let rust_dir = dir.path().join("rust");
     let lean_dir = dir.path().join("lean");
     fs::create_dir_all(&rust_dir).unwrap();
     fs::create_dir_all(&lean_dir).unwrap();
 
-    fs::write(rust_dir.join("lib.rs"), STRUCTS_LIB).unwrap();
-    fs::write(lean_dir.join("Spec.lean"), STRUCTS_SPEC).unwrap();
+    fs::write(rust_dir.join("lib.rs"), lib_src).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), spec).unwrap();
     fs::write(lean_dir.join("Proof.lean"), STRUCTS_PROOF).unwrap();
     let request =
         structs_request(&rust_dir, &lean_dir, "profile_v2_structs", json!({"kind": "crate"}));
+    (dir, request)
+}
 
+/// Verifies concrete structs (`StructLayout` with `rustc`'s reordered field
+/// offsets, `Rvalue::Aggregate` construction, and field reads through
+/// references), chained dynamic `PlaceElem::Index` (`(*_1).0[_3]`), and
+/// multi-frame intra-crate calls through the provided `PartialEq::ne`
+/// (`<Digest as PartialEq>::ne` calling the derived `eq`, which calls
+/// `<[u8; 4] as PartialEq>::eq`) under `CrateTheoremV2` in `--scope crate`
+/// (which also admits the `Struct` items).
+#[test]
+fn verifies_profile_v2_structs_index_and_calls() {
+    let (dir, request) = stage_structs_case(STRUCTS_LIB, STRUCTS_SPEC);
     let ok = run_request(dir.path(), "structs-ok", &request);
     ok.expect_ok("crate_verified");
     let capture_json: Value = serde_json::from_slice(
@@ -803,40 +815,53 @@ fn verifies_profile_v2_structs_index_calls_and_drop() {
     )
     .unwrap();
     assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+}
 
-    // Negative 1: `Pair.tag` read at its declaration-order offset 0 instead
-    // of the offset 4 that `rustc` assigns after reordering the fields.
+/// Reading `Pair.tag` at its declaration-order offset 0 instead of the offset 4
+/// that `rustc` assigns after reordering the fields must fail closed.
+#[test]
+fn rejects_profile_v2_structs_declaration_order_offset() {
     let bad_offset = STRUCTS_SPEC.replace("pv.offsetBytes.toNat + 4", "pv.offsetBytes.toNat + 0");
     assert_ne!(bad_offset, STRUCTS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_offset).unwrap();
-    run_request(dir.path(), "structs-declaration-order-offset", &request)
-        .expect_proof_failed();
+    let (dir, request) = stage_structs_case(STRUCTS_LIB, &bad_offset);
+    run_request(dir.path(), "structs-declaration-order-offset", &request).expect_proof_failed();
+}
 
-    // Negative 2: `digests_differ` claimed to return the `eq` result.
+/// Claiming `digests_differ` returns the `eq` result must fail closed.
+#[test]
+fn rejects_profile_v2_structs_inverted_ne() {
     let bad_ne = STRUCTS_SPEC.replace("(!(arrayBytesEq a b))", "(arrayBytesEq a b)");
     assert_ne!(bad_ne, STRUCTS_SPEC);
-    fs::write(lean_dir.join("Spec.lean"), bad_ne).unwrap();
+    let (dir, request) = stage_structs_case(STRUCTS_LIB, &bad_ne);
     run_request(dir.path(), "structs-inverted-ne", &request).expect_proof_failed();
-    fs::write(lean_dir.join("Spec.lean"), STRUCTS_SPEC).unwrap();
+}
 
-    // Negative 3: a struct with a custom `Drop` impl is refused in crate
-    // scope.
-    fs::write(
-        rust_dir.join("lib.rs"),
+/// Capture refuses a struct with a custom `Drop` impl and a generic struct in
+/// crate scope.
+#[test]
+fn refuses_profile_v2_structs_custom_drop_and_generic() {
+    let (dir, request) = stage_structs_case(
         "pub struct Guard(pub u8);\n\
          impl Drop for Guard {\n    fn drop(&mut self) {}\n}\n",
-    )
-    .unwrap();
+        STRUCTS_SPEC,
+    );
     run_request(dir.path(), "structs-custom-drop-refused", &request)
         .expect_capture_refused("Guard");
 
-    // Negative 4: a generic struct is refused in crate scope.
-    fs::write(rust_dir.join("lib.rs"), "pub struct Wrap<T>(pub T);\n").unwrap();
-    run_request(dir.path(), "structs-generic-refused", &request)
-        .expect_capture_refused("Wrap");
+    fs::write(dir.path().join("rust/lib.rs"), "pub struct Wrap<T>(pub T);\n").unwrap();
+    run_request(dir.path(), "structs-generic-refused", &request).expect_capture_refused("Wrap");
+}
 
-    // Drop: the generic `first` keeps `drop(_2)`, which reaches the captured
-    // `first::<u8>` as a no-drop-glue `Drop`.
+/// Verifies a no-drop-glue `TerminatorKind::Drop` in the monomorphized
+/// `first::<u8>` under `UnitTheoremV2`.
+#[test]
+fn verifies_profile_v2_no_drop_glue_drop() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
     fs::write(rust_dir.join("lib.rs"), DROP_LIB).unwrap();
     fs::write(lean_dir.join("Spec.lean"), DROP_SPEC).unwrap();
     fs::write(lean_dir.join("Proof.lean"), DROP_PROOF).unwrap();

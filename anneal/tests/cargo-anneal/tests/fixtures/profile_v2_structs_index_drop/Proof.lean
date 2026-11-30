@@ -16,6 +16,7 @@ import Anneal.MirWp
 import Anneal.MirWp.V2Memory
 import Anneal.MirWp.V2ReturnMem
 import Anneal.MirWp.V2StepShield
+import Anneal.NatBitwise
 
 namespace Proof
 
@@ -670,18 +671,8 @@ local notation "digestTy" => MirTy.struct_ (StructLayout.mk 1530084049 4 0 [0]) 
 
 private theorem layoutOfTyV2_digest : layoutOfTyV2 digestTy = some ⟨4, 0⟩ := by rfl
 
-private theorem land_three_lo : ∀ n : Nat, n < 128 → Nat.land n 3 = n % 4 := by decide
-
-private theorem land_three_hi :
-    ∀ n : Nat, n < 128 → Nat.land (128 + n) 3 = (128 + n) % 4 := by decide
-
-private theorem land_three_eq_mod_four (n : Nat) (h : n < 256) : Nat.land n 3 = n % 4 := by
-  cases Nat.lt_or_ge n 128 with
-  | inl hLo => exact land_three_lo n hLo
-  | inr hHi =>
-    let ⟨k, hk⟩ := Nat.exists_eq_add_of_le hHi
-    subst hk
-    exact land_three_hi k (Nat.lt_of_add_lt_add_left (h : 128 + k < 128 + 128))
+private theorem land_three_eq_mod_four (n : Nat) (_h : n < 256) : Nat.land n 3 = n % 4 :=
+  Anneal.NatBitwise.land_two_pow_sub_one_eq_mod n 2
 
 private theorem lt_four_cases {k : Nat} (hk : k < 4) : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by
   cases k with
