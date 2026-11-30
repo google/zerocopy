@@ -27,6 +27,16 @@ filter = 'binary(differential_oracle)'
 threads-required = 2
 slow-timeout = { period = "90s", terminate-after = 4 }
 
+# Cold-compiling `Trusted.*` and the bundled `Anneal.MirWp` theory inside
+# an isolated `TempFixture` (without a shared `.olean` cache) spawns
+# parallel Lean workers and can exceed 240s on contended runners. Listed
+# ahead of `binary(boundary_audit)` below so first-match precedence
+# applies the 360s timeout and 4-slot throttle.
+[[profile.default.overrides]]
+filter = 'binary(boundary_audit) & test(/pass2_module_isolation::correspondence/)'
+threads-required = 4
+slow-timeout = { period = "90s", terminate-after = 4 }
+
 [[profile.default.overrides]]
 filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections/) | test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)'
 threads-required = 2
