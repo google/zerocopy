@@ -181,3 +181,56 @@ pub fn run_in_simulated_nix_store(
             .run(&inv, staged.work_dir(), &log_dir, staged.root_dir())
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_store_config_default_sets_clean_path() {
+        let cfg = SimulatedStoreConfig::default();
+        assert!(cfg.extra_ro_binds.is_empty());
+        assert_eq!(cfg.environment, vec![("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_in_simulated_nix_store_rejects_invalid_and_escaping_paths() {
+        use std::{os::unix::fs::symlink, time::Duration};
+
+        if !Path::new("/usr/bin/bwrap").is_file() {
+            return;
+        }
+        let outside_tmp = tempfile::tempdir().unwrap();
+        let outside = outside_tmp.path().join("outside_bin");
+        fs::write(&outside, "#!/bin/sh\n").unwrap();
+
+        let mut ws = WorkspaceBuilder::new("anneal-store-sim-", Duration::from_secs(5)).unwrap();
+        ws.add_store_package("pkg", true, |pkg| {
+            let bin = pkg.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            symlink(&outside, bin.join("tool")).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        let staged = ws.stage().unwrap();
+        let cfg = SimulatedStoreConfig::default();
+        let err_has = |exe: &Path, pat: &str| {
+            let err = run_in_simulated_nix_store(&staged, exe, &[], &cfg).unwrap_err();
+            assert!(err.contains(pat), "expected `{pat}` in `{err}`");
+        };
+
+        err_has(Path::new("/nix/store"), "simulated /nix/store executable path must be clean:");
+        err_has(
+            Path::new("/nix/store/../escape"),
+            "simulated /nix/store executable path must be clean:",
+        );
+        err_has(
+            Path::new("/nix/store/missing-pkg/bin/tool"),
+            "canonicalize staged store executable",
+        );
+        err_has(Path::new("/nix/store/pkg/bin/tool"), "staged store executable escapes store_dir:");
+        err_has(&staged.work_dir().join("missing_host_bin"), "canonicalize target executable");
+        staged.finish_with_options(Ok(()), false, None).unwrap();
+    }
+}
