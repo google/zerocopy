@@ -110,3 +110,154 @@ pub(super) fn check_unclaimable_preflight() -> (TempDir, PathBuf) {
     assert!(!project.path().join("absent-target").exists());
     (project, directory)
 }
+
+fn run_pre(
+    route: Route,
+    dir: &std::path::Path,
+    art: impl AsRef<std::ffi::OsStr>,
+    extra: &[&str],
+) -> std::process::Output {
+    let mut c = command(route, dir);
+    for k in ["CARGO_TERM_COLOR", "CLICOLOR_FORCE", "FORCE_COLOR"] {
+        c.env_remove(k);
+    }
+    c.env("TMPDIR", dir.join("missing-tmp"))
+        .args(["verify", "--request"])
+        .arg(dir.join("missing-request"))
+        .arg("--artifacts")
+        .arg(art)
+        .args(extra);
+    #[cfg(not(feature = "setup"))]
+    c.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+    c.output().unwrap()
+}
+
+fn chk_fail(out: &std::process::Output, rc: i32, phase: &str, pat: &str) -> serde_json::Value {
+    assert_eq!(out.status.code(), Some(rc), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["schema_version"] == 3 && v["status"] == "tool_failed" && v["phase"] == phase);
+    assert!(v["detail"].as_str().unwrap().contains(pat), "{pat} not in {v}");
+    assert!(v.get("artifacts").is_none(), "{v}");
+    v
+}
+
+#[test]
+fn preflight_edge_paths_normalization_and_unix_symlinks() {
+    let p = tempfile::tempdir().unwrap();
+    let d = p.path();
+    let (ed, ef, tmp) = (d.join("ed"), d.join("ef"), d.join("missing-tmp"));
+    fs::create_dir(&ed).unwrap();
+    fs::write(ed.join("keep"), b"ev").unwrap();
+    fs::write(&ef, b"fl").unwrap();
+    let eo = run_pre(Route::Direct, d, "", &["--format", "json"]);
+    assert_eq!((eo.status.code(), eo.stdout.is_empty()), (Some(2), true));
+    assert!(String::from_utf8_lossy(&eo.stderr).contains("a value is required for '--artifacts"));
+    for (art, pat, hint) in [
+        ("/", "already exists", Some("--overwrite-artifacts")),
+        ("ed", "already exists", Some("--overwrite-artifacts")),
+        ("ed///", "already exists", None),
+        ("ed/..", "already exists", None),
+        (".", "already exists", None),
+        ("mp/..", "must end in a new directory name", None),
+        ("mp///out", "artifact destination parent mp:", None),
+    ] {
+        for route in [Route::Direct, Route::Cargo] {
+            let out = run_pre(route, d, art, &["--format", "auto"]);
+            assert!(out.stderr.is_empty(), "{out:?}");
+            let v = chk_fail(&out, 2, "retention", pat);
+            if let Some(h) = hint {
+                assert!(v["hint"].as_str().unwrap().contains(h), "{v}");
+            }
+            assert!(!tmp.exists() && !d.join("mp").exists());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let (sd, sf, dn) = (d.join("sd"), d.join("sf"), d.join("dn"));
+        symlink(&ed, &sd).unwrap();
+        symlink(&ef, &sf).unwrap();
+        symlink(d.join("no-such"), &dn).unwrap();
+        let (sfo, dno) = (sf.join("out"), dn.join("out"));
+        let (j, jo) = (["--format", "json"], ["--format", "json", "--overwrite-artifacts"]);
+        for (art, ex, pat) in [
+            (sd.as_path(), &j[..], "already exists"),
+            (std::path::Path::new("sd///"), &j[..], "already exists"),
+            (sd.as_path(), &jo[..], "is a symlink"),
+            (sf.as_path(), &j[..], "already exists"),
+            (sfo.as_path(), &j[..], "is not a directory"),
+            (dno.as_path(), &j[..], "artifact destination parent"),
+        ] {
+            chk_fail(&run_pre(Route::Direct, d, art, ex), 2, "retention", pat);
+        }
+    }
+    assert!(fs::read(ed.join("keep")).unwrap() == b"ev" && fs::read(&ef).unwrap() == b"fl");
+}
+
+#[test]
+fn preflight_receipt_out_precedence_and_overwrite_guard() {
+    let p = tempfile::tempdir().unwrap();
+    let d = p.path();
+    let (sub, ro) = (d.join("sub"), d.join("rcpt.json"));
+    let ed = sub.join("ed");
+    fs::create_dir_all(&ed).unwrap();
+    fs::write(ed.join("keep"), b"ev").unwrap();
+    let (ros, eds) = (ro.to_str().unwrap(), ed.to_str().unwrap());
+    let (nd, al) = (d.join("no-dir/r.json"), ed.join("r.json"));
+    for (art, rpath, pat) in [
+        ("ed", nd.to_str().unwrap(), "cannot canonicalize receipt parent"),
+        ("mp/out", eds, "must be a regular file"),
+        ("ed", al.to_str().unwrap(), "must not alias or reside inside"),
+    ] {
+        let a = ["--format", "json", "--receipt-out", rpath];
+        chk_fail(&run_pre(Route::Direct, &sub, art, &a), 2, "receipt-out", pat);
+    }
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        fs::write(&ro, b"{\"stale\":true}").unwrap();
+        let bad = OsString::from_vec(b"bad-\xff".to_vec());
+        let a = ["--format", "json", "--receipt-out", ros];
+        chk_fail(&run_pre(Route::Direct, &sub, &bad, &a), 2, "retention", "must be UTF-8");
+        assert_eq!(fs::read(&ro).unwrap(), b"{\"stale\":true}");
+    }
+    let oa = ["--format", "json", "--overwrite-artifacts", "--receipt-out", ros];
+    for (art, pat) in [
+        ("ed", "which cargo-anneal does not produce"),
+        ("ed/..", "must end in a directory name"),
+        (".", "must end in a directory name"),
+    ] {
+        fs::write(&ro, b"{\"stale\":true}").unwrap();
+        let v = chk_fail(&run_pre(Route::Direct, &sub, art, &oa), 2, "retention", pat);
+        let disk = fs::read(&ro).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&disk).unwrap(), v);
+    }
+    assert!(!sub.join("missing-tmp").exists() && fs::read(ed.join("keep")).unwrap() == b"ev");
+}
+
+#[test]
+fn preflight_preserves_taints_and_bypasses_request_and_shards() {
+    let p = tempfile::tempdir().unwrap();
+    let d = p.path();
+    let (ed, sp) = (d.join("ed"), d.join("missing-shards.json"));
+    fs::create_dir(&ed).unwrap();
+    fs::write(ed.join("keep"), b"ev").unwrap();
+    let s = format!(
+        "--verify-shard-plan missing-shards.json --shard-max-bodies 1 --allow-unpinned-lean --allow-unsandboxed-elaboration --allow-unstable-feature asm_const --receipt-out tainted.json{}",
+        if cfg!(feature = "setup") { " --lean lean" } else { "" }
+    );
+    let tf: Vec<_> = s.split(' ').collect();
+    let jo = run_pre(Route::Direct, d, "mp/out", &[&tf[..], &["--format", "json"]].concat());
+    let v = chk_fail(&jo, 2, "retention", "artifact destination parent");
+    let ts = "unmodeled_unstable_features,unpinned_lean,unsandboxed_elaboration";
+    assert_eq!(v["taint_reasons"], serde_json::json!(ts.split(',').collect::<Vec<_>>()));
+    assert_eq!(String::from_utf8_lossy(&jo.stderr).matches("TAINTED").count(), 3);
+    let ho = run_pre(Route::Cargo, d, "ed", &tf);
+    let hs = String::from_utf8_lossy(&ho.stdout);
+    assert!(ho.status.code() == Some(2) && hs.contains("[FAIL] VERIFICATION FAILED (tool_failed in phase `retention`, exit 2)  [TAINTED RUN:") && hs.contains("! TAINT    : unmodeled_unstable_features") && hs.contains("  Hint       :") && hs.contains("  Receipt    :") && !hs.contains("  Artifacts  :"), "{hs}");
+    let qo = run_pre(Route::Direct, d, "ed", &[&tf[..], &["--quiet"]].concat());
+    let qs = String::from_utf8_lossy(&qo.stdout);
+    assert!(qo.status.code() == Some(2) && qs.contains("[TAINTED RUN:") && !qs.contains("  Hint"));
+    assert!(!d.join("missing-tmp").exists() && !sp.exists());
+    assert_eq!(fs::read(ed.join("keep")).unwrap(), b"ev");
+}
