@@ -92,3 +92,108 @@ pub(super) fn extract_built_executable_supports_virtual_workspace_and_fails_clos
     );
     assert!(extract_built_executable(&conflict_stdout, "anneal-mir-eval", &vws_manifest).is_err());
 }
+
+#[test]
+fn extract_built_executable_filters_duplicates_and_parentless() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = fs::canonicalize(tmp.path()).expect("canon root");
+    let manifest = root.join("Cargo.toml");
+    fs::write(&manifest, "[package]\nname = \"anneal-mir-eval\"\n").unwrap();
+    let exe = root.join("target/debug/anneal-mir-eval");
+    let art = |reason: &str, name: &str, kind: &str, test: bool, exec: Option<&Path>| {
+        serde_json::json!({
+            "reason": reason,
+            "manifest_path": manifest,
+            "target": { "kind": [kind], "name": name },
+            "profile": { "test": test },
+            "executable": exec,
+        })
+        .to_string()
+    };
+
+    let ignored = [
+        "not json noise".to_string(),
+        art("compiler-message", "anneal-mir-eval", "bin", false, Some(&exe)),
+        serde_json::json!({ "reason": "compiler-artifact", "executable": exe }).to_string(),
+        art("compiler-artifact", "wrong-bin", "bin", false, Some(&exe)),
+        art("compiler-artifact", "anneal-mir-eval", "lib", false, Some(&exe)),
+        art("compiler-artifact", "anneal-mir-eval", "example", false, Some(&exe)),
+        art("compiler-artifact", "anneal-mir-eval", "bin", true, Some(&exe)),
+        art("compiler-artifact", "anneal-mir-eval", "bin", false, Some(Path::new(""))),
+        art("compiler-artifact", "anneal-mir-eval", "bin", false, None),
+    ]
+    .join("\n");
+    let err = extract_built_executable(&ignored, "anneal-mir-eval", &manifest).unwrap_err();
+    assert!(err.contains("lacked compiler-artifact executable"), "unexpected err: {err}");
+
+    let valid = art("compiler-artifact", "anneal-mir-eval", "bin", false, Some(&exe));
+    let mixed = format!("{ignored}\n{valid}\n{valid}");
+    assert_eq!(extract_built_executable(&mixed, "anneal-mir-eval", &manifest).unwrap(), exe);
+
+    let err_parent =
+        extract_built_executable(&valid, "anneal-mir-eval", Path::new("/")).unwrap_err();
+    assert!(err_parent.contains("has no parent"), "unexpected err: {err_parent}");
+}
+
+#[test]
+fn validate_dir_and_manifest_reject_symlinks_traversal_and_non_dirs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = fs::canonicalize(tmp.path()).expect("canon root");
+    let sub = root.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let reg_file = root.join("file.txt");
+    fs::write(&reg_file, "hi").unwrap();
+    let manifest = root.join("Cargo.toml");
+    fs::write(&manifest, "[package]\nname = \"anneal-mir-eval\"\n").unwrap();
+
+    assert_eq!(validate_dir_path_no_symlinks(Path::new("sub"), &root).unwrap(), sub);
+    assert_eq!(validate_dir_path_no_symlinks(Path::new("sub/."), &root).unwrap(), sub);
+    assert_eq!(validate_dir_path_no_symlinks(&sub, &root).unwrap(), sub);
+    assert!(
+        validate_dir_path_no_symlinks(Path::new("../sub"), &sub)
+            .unwrap_err()
+            .contains("parent-directory traversal")
+    );
+    assert!(
+        validate_dir_path_no_symlinks(&reg_file, &root)
+            .unwrap_err()
+            .contains("is not a real directory")
+    );
+    assert!(
+        validate_dir_path_no_symlinks(Path::new("missing"), &root)
+            .unwrap_err()
+            .contains("stat workspace dir")
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let link_dir = root.join("link_dir");
+        symlink(&sub, &link_dir).unwrap();
+        assert!(
+            validate_dir_path_no_symlinks(&link_dir, &root)
+                .unwrap_err()
+                .contains("must not traverse a symlink")
+        );
+        fs::create_dir_all(sub.join("nested")).unwrap();
+        assert!(
+            validate_dir_path_no_symlinks(&link_dir.join("nested"), &root)
+                .unwrap_err()
+                .contains("must not traverse a symlink")
+        );
+
+        let link_manifest = root.join("LinkCargo.toml");
+        symlink(&manifest, &link_manifest).unwrap();
+        let exe = root.join("target/debug/anneal-mir-eval");
+        let symlinked_line = serde_json::json!({
+            "reason": "compiler-artifact",
+            "manifest_path": link_manifest,
+            "target": { "kind": ["bin"], "name": "anneal-mir-eval" },
+            "profile": { "test": false },
+            "executable": exe,
+        })
+        .to_string();
+        assert!(extract_built_executable(&symlinked_line, "anneal-mir-eval", &manifest).is_err());
+    }
+}
