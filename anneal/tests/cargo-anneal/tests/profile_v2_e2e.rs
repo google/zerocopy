@@ -4835,3 +4835,50 @@ fn verifies_zero_sized_mut_refs_to_rodata_and_rejects_nonzero_readonly_mut_refs(
     fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "rodata-nonzero-mut-slice-rejected", &request).expect_proof_failed();
 }
+
+/// Verifies projected dereference semantics across `readDerefProjectedV2`,
+/// `placeAddrV2`, and `writePlaceDestV2` (`CrateTheoremV2`):
+/// - ZST field reads at nonzero interior offset (`(*p).z` with `subOff = 4`
+///   and `(*p)[1].z` with `subOff = 8`) trap with `.fault .undefined` on
+///   dangling, dead-stack, undersized, and one-past-end pointers, while
+///   `subOff = 0` ZST reads/writes remain valid;
+/// - `&raw const/mut (*p).f` succeeds on misaligned, tail-OOB, dead-stack,
+///   and one-past-end base pointers when pointer arithmetic stays in bounds
+///   or at zero offset, while direct reads and cross-byte `field_b` on a
+///   dead allocation still fault;
+/// - projected writes (`(*p).a = v`, `(*p).z = []`) check only the accessed
+///   leaf span/offset rather than the outer struct size, and negative proof
+///   attempts claiming normal return on the ZST nonzero-offset dangling UB
+///   case fail closed.
+#[test]
+fn verifies_profile_v2_deref_proj_semantics_and_rejects_dangling_zst_return() {
+    const DEREF_PROJ_LIB: &str = include_str!("fixtures/profile_v2_deref_proj/lib.rs");
+    const DEREF_PROJ_SPEC: &str = include_str!("fixtures/profile_v2_deref_proj/Spec.lean");
+    const DEREF_PROJ_PROOF: &str = include_str!("fixtures/profile_v2_deref_proj/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), DEREF_PROJ_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), DEREF_PROJ_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), DEREF_PROJ_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "deref_proj_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "deref-proj-ok", &request);
+    ok.expect_ok("crate_verified");
+
+    // Negative: claiming normal return instead of `.fault .undefined` for the
+    // dangling `(*p).z` (`subOff = 4`) read fails closed.
+    let neg_spec = DEREF_PROJ_SPEC.replace(
+        "ReachesResultV2 (entryProgForBody p 0) qTailReadDangling\n    (.fault .undefined)",
+        "BehaviorV2 (entryProgForBody p 0) qTailReadDangling\n    (TerminalOut.returned ⟨u64Val 42, emptyMem⟩)",
+    );
+    assert_ne!(neg_spec, DEREF_PROJ_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), neg_spec).unwrap();
+    run_request(dir.path(), "deref-proj-dangling-zst-ret-fails", &request).expect_proof_failed();
+}

@@ -4116,12 +4116,14 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         target_module="Trusted/MirSemantics/Step",
         description="readDerefProjectedV2 enforces base-pointer alignment for raw sub-place reads",
         anchor=(
-            "                if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||\n"
-            "                    (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||"
+            "            | .ok (some (aid, a), addr) =>\n"
+            "              if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then\n"
+            "                .error .undefined"
         ),
         replacement=(
-            "                if false ||\n"
-            "                    (isRef && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||"
+            "            | .ok (some (aid, a), addr) =>\n"
+            "              if false then\n"
+            "                .error .undefined"
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_read_deref_proj_raw_misaligned",
@@ -4136,14 +4138,20 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
             "provenance-free zero-size projected reads"
         ),
         anchor=(
+            "            | .ok (none, addr) =>\n"
+            "              -- Base alignment to `ptLay.alignLog2` also guarantees leaf\n"
+            "              -- alignment for every non-packed `projectMemoryLayoutV2` offset.\n"
             "              let badBaseAlign :=\n"
             "                !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0\n"
-            "              let badRefBase :="
+            "              let badLeaf :="
         ),
         replacement=(
+            "            | .ok (none, addr) =>\n"
+            "              -- Base alignment to `ptLay.alignLog2` also guarantees leaf\n"
+            "              -- alignment for every non-packed `projectMemoryLayoutV2` offset.\n"
             "              let badBaseAlign :=\n"
             "                false\n"
-            "              let badRefBase :="
+            "              let badLeaf :="
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_read_deref_proj_no_prov_misaligned",
@@ -9687,6 +9695,152 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         ),
         fixture_module="StepRefutations",
         theorem_name="refute_step_v2_assign_hazard_option_some",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_project_deref_no_prov_nonzero_off",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectDerefPlaceV2 rejects provenance-free projected derefs with "
+            "subOff > 0 even when the leaf is a ZST"
+        ),
+        anchor=(
+            "    | none =>\n"
+            "      if isRef &&\n"
+            "          (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||\n"
+            "            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0) then\n"
+            "        .error .undefined\n"
+            "      else if Nat.blt 0 subOff then\n"
+            "        .error .undefined"
+        ),
+        replacement=(
+            "    | none =>\n"
+            "      if isRef &&\n"
+            "          (Nat.beq pv.offsetBytes.toNat 0 || Nat.blt 0 ptLay.size ||\n"
+            "            !Nat.beq (Nat.mod pv.offsetBytes.toNat (Nat.pow 2 ptLay.alignLog2)) 0) then\n"
+            "        .error .undefined\n"
+            "      else if false then\n"
+            "        .error .undefined"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_project_deref_no_prov_nonzero_off",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_project_deref_alloc_nonzero_off",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "projectDerefPlaceV2 enforces liveness and subOff bounds whenever "
+            "subOff > 0 even when the leaf is a ZST"
+        ),
+        anchor=(
+            "        else if Nat.blt 0 subOff &&\n"
+            "            (!a.live || !isInBounds a pv.offsetBytes.toNat subOff) then\n"
+            "          .error .undefined"
+        ),
+        replacement=(
+            "        else if false then\n"
+            "          .error .undefined"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_project_deref_alloc_nonzero_off",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_place_addr_raw_proj",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "placeAddrV2 threads viaRef into projectDerefPlaceV2 so &raw "
+            "(*p).f skips reference liveness, alignment, and whole-pointee bounds"
+        ),
+        anchor=(
+            "            | some ptLay, .ok (leafTy, subOff) =>\n"
+            "              match projectDerefPlaceV2 mem viaRef ptLay subOff p with\n"
+            "              | .error k => .error k\n"
+            "              | .ok (none, addr) =>"
+        ),
+        replacement=(
+            "            | some ptLay, .ok (leafTy, subOff) =>\n"
+            "              match projectDerefPlaceV2 mem true ptLay subOff p with\n"
+            "              | .error k => .error k\n"
+            "              | .ok (none, addr) =>"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_place_addr_raw_proj",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_write_deref_proj_no_prov_non_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "writePlaceDestV2 .derefProjected rejects non-ZST writes through a "
+            "provenance-free pointer as UB"
+        ),
+        anchor=(
+            "          match encodeValV2 profileV2TargetEndian leafTy val with\n"
+            "          | .error k => .error k\n"
+            "          | .ok [] => .ok (locals, mem)\n"
+            "          | .ok (_ :: _) => .error .undefined"
+        ),
+        replacement=(
+            "          match encodeValV2 profileV2TargetEndian leafTy val with\n"
+            "          | .error k => .error k\n"
+            "          | .ok [] => .ok (locals, mem)\n"
+            "          | .ok (_ :: _) => .ok (locals, mem)"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_write_deref_proj_no_prov_non_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_write_deref_proj_raw_zst",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "writePlaceDestV2 .derefProjected threads isRef into "
+            "projectDerefPlaceV2 so zero-offset raw ZST stores work without "
+            "liveness or whole-pointee bounds"
+        ),
+        anchor=(
+            "    | .derefProjected isRef _pt ptLay leafTy subOff pv =>\n"
+            "      match projectDerefPlaceV2 mem isRef ptLay subOff pv with\n"
+            "      | .error k => .error k\n"
+            "      | .ok (none, addr) =>"
+        ),
+        replacement=(
+            "    | .derefProjected _isRef _pt ptLay leafTy subOff pv =>\n"
+            "      match projectDerefPlaceV2 mem true ptLay subOff pv with\n"
+            "      | .error k => .error k\n"
+            "      | .ok (none, addr) =>"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_write_deref_proj_raw_zst",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_write_deref_proj_misaligned",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "writePlaceDestV2 .derefProjected enforces base-pointer alignment "
+            "to ptLay.alignLog2"
+        ),
+        anchor=(
+            "      | .ok (some (aid, a), addr) =>\n"
+            "        if !isAligned a pv.offsetBytes.toNat ptLay.alignLog2 then\n"
+            "          .error .undefined"
+        ),
+        replacement=(
+            "      | .ok (some (aid, a), addr) =>\n"
+            "        if false then\n"
+            "          .error .undefined"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_write_deref_proj_misaligned",
         needs_wf_helper=False,
     ),
 )

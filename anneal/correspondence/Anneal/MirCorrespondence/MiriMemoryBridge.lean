@@ -2769,4 +2769,365 @@ theorem witness_ptr64_offset_bounds_and_provenance :
   exact ⟨h_off, h_in, ⟨signedOff, h_oob⟩, ⟨signedOffNeg, h_noob⟩, raw0, after,
     h_fb0, h_wp, h_rs⟩
 
+/-- `LiveAllocationLookup` adapter projecting `MirSemantics.MemoryState` into
+`Miri.Memory.AllocationInfo`. -/
+noncomputable def mirLiveAllocLookup (m : MirSemantics.MemoryState) :
+    LiveAllocationLookup :=
+  fun id =>
+    match findAllocation id.value.toNat m.allocations with
+    | none => .error (.unavailable id)
+    | some a =>
+      if a.live then
+        .ok {
+          size := Size.ofBytes (UInt64.ofNat a.bytes.length)
+          align := ⟨a.alignLog2⟩
+          kind := .liveData
+          mutability := match a.mutability with | .mut => .Mut | .shared => .Not
+        }
+      else
+        .error (.deadAllocation id)
+
+/-- Pointer resolver translating `Miri.Memory.Provenance.concrete` into a
+resolved pointer while rejecting integer (`none`) or wildcard pointers. -/
+def mirPtrResolve : PointerResolver Miri.Memory.Provenance Unit :=
+  fun p _ =>
+    match p.provenance with
+    | some (.concrete id _) => .ok ⟨id, p.offset, ()⟩
+    | some .wildcard | none => .error p.offset.bytes
+
+private theorem int64_ofInt_ofNat_toInt (subOff : Nat)
+    (h_sub : subOff < Nat.pow 2 63) :
+    (Int64.ofInt (Int.ofNat subOff)).toInt = Int.ofNat subOff := by
+  rw [Int64.toInt_ofInt]
+  dsimp only [Int.bmod]
+  have h64 : (Int64.size : Int) = Int.ofNat 18446744073709551616 := rfl
+  have hhalf_eq :
+      Int.ediv ((Int64.size : Int) + 1) 2 = Int.ofNat 9223372036854775808 := rfl
+  have h_lt64 : Int.ofNat subOff < (Int64.size : Int) := by
+    rw [h64]
+    exact Int.ofNat_lt.mpr
+      (Nat.lt_trans h_sub
+        (by decide : 9223372036854775808 < 18446744073709551616))
+  have h_mod : Int.emod (Int.ofNat subOff) (Int64.size : Int) = Int.ofNat subOff :=
+    Int.emod_eq_of_lt (Int.natCast_nonneg subOff) h_lt64
+  change
+    (if Int.emod (Int.ofNat subOff) (Int64.size : Int) <
+        Int.ediv ((Int64.size : Int) + 1) 2 then
+      Int.emod (Int.ofNat subOff) (Int64.size : Int)
+    else
+      Int.emod (Int.ofNat subOff) (Int64.size : Int) - (Int64.size : Int)) =
+    Int.ofNat subOff
+  rw [h_mod]
+  have h_half : Int.ofNat subOff < Int.ediv ((Int64.size : Int) + 1) 2 := by
+    rw [hhalf_eq]
+    exact Int.ofNat_lt.mpr h_sub
+  exact ite_pos_eq h_half
+
+private theorem ptrOffsetInbounds_zero (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance)) :
+    ∃ ptr',
+      Miri.Interpreter.ptrOffsetInbounds
+        ptrArith64 ptr (Int64.ofInt (Int.ofNat 0))
+        mirPtrResolve (mirLiveAllocLookup m) = .ok ptr' := by
+  have h_zero_check :
+      checkPtrAccessSigned ptrArith64 ptr
+        (Int64.ofInt (Int.ofNat 0)) .inboundsPointerArithmetic
+        mirPtrResolve (mirLiveAllocLookup m) = .ok () := by
+    dsimp only [checkPtrAccessSigned, bind, Bind.bind, pure, Pure.pure]
+    rw [int64_ofInt_ofNat_toInt 0 (by decide : 0 < Nat.pow 2 63)]
+    rw [show Int.ofNat 0 = (0 : Int) from rfl]
+    rw [Miri.Memory.zero_sized_check_skips_resolution]
+    rfl
+  let delta := Int64.ofInt (Int.ofNat 0)
+  have h_wrap := pointer_wrappingSignedOffset_64 ptr delta
+  refine ⟨{ ptr with offset := Size.ofBytes (ptr.offset.bytes + delta.toUInt64) },
+    ?_⟩
+  dsimp only [Miri.Interpreter.ptrOffsetInbounds, bind, Bind.bind,
+    Except.mapError]
+  rw [h_zero_check]
+  dsimp only
+  rw [h_wrap]
+  rfl
+
+private theorem checkPtrAccessSigned_ofNat_eq
+    (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (k : Nat) (h_sub63 : Nat.succ k < Nat.pow 2 63) :
+    checkPtrAccessSigned ptrArith64 ptr (Int64.ofInt (Int.ofNat (Nat.succ k)))
+        .inboundsPointerArithmetic mirPtrResolve (mirLiveAllocLookup m) =
+      Except.bind
+        (checkAndDerefPtr ptrArith64 ptr (Int.ofNat (Nat.succ k))
+          .inboundsPointerArithmetic mirPtrResolve (mirLiveAllocLookup m))
+        (fun _ => Except.ok ()) :=
+  congrArg
+    (fun d =>
+      Except.bind
+        (checkAndDerefPtr ptrArith64 ptr d
+          .inboundsPointerArithmetic mirPtrResolve (mirLiveAllocLookup m))
+        (fun _ => Except.ok ()))
+    (int64_ofInt_ofNat_toInt (Nat.succ k) h_sub63)
+
+private theorem checkPtrAccessSigned_ofNat_oob_err
+    (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (k : Nat) (h_sub63 : Nat.succ k < Nat.pow 2 63)
+    (id : Miri.Memory.AllocId) (tag : BorTag) (a : MirSemantics.Allocation)
+    (h_prov : ptr.provenance = some (.concrete id tag))
+    (h_fa : findAllocation id.value.toNat m.allocations = some a)
+    (h_live : a.live = true)
+    (h_ib : isInBounds a ptr.offset.bytes.toNat (Nat.succ k) = false)
+    (h_len : a.bytes.length < Nat.pow 2 64) :
+    ∃ err,
+      checkAndDerefPtr ptrArith64 ptr (Int.ofNat (Nat.succ k))
+        .inboundsPointerArithmetic mirPtrResolve (mirLiveAllocLookup m) =
+        .error err := by
+  have h_not_le : ¬ (ptr.offset.bytes.toNat + Nat.succ k ≤ a.bytes.length) := by
+    intro h_le
+    have h_t := (nat_ble_true_iff _ _).2 h_le
+    dsimp only [isInBounds] at h_ib
+    rw [h_t] at h_ib
+    cases h_ib
+  have h_oob :
+      (Size.ofBytes (UInt64.ofNat a.bytes.length)).bytes.toNat <
+        ptr.offset.bytes.toNat + Nat.succ k := by
+    dsimp only [Size.ofBytes]
+    rw [u64_ofNat_toNat_of_lt h_len]
+    exact Nat.lt_of_not_le h_not_le
+  let ⟨signedOff, _, h_cb_err⟩ := checkedBounds_ofNat_oob_64 id
+    (Size.ofBytes (UInt64.ofNat a.bytes.length)) ptr.offset
+    (Nat.succ k) .inboundsPointerArithmetic h_sub63 h_oob
+  have h_res :
+      mirPtrResolve ptr (Int.ofNat (Nat.succ k)) = .ok ⟨id, ptr.offset, ()⟩ := by
+    dsimp only [mirPtrResolve]; rw [h_prov]
+  have h_lk :
+      mirLiveAllocLookup m id =
+        .ok {
+          size := Size.ofBytes (UInt64.ofNat a.bytes.length)
+          align := ⟨a.alignLog2⟩
+          kind := .liveData
+          mutability := match a.mutability with | .mut => .Mut | .shared => .Not
+        } := by
+    dsimp only [mirLiveAllocLookup]
+    rw [h_fa]
+    dsimp only
+    rw [h_live]
+    rfl
+  have h_ne0 : (Int.ofNat (Nat.succ k) == (0 : Int)) = false := rfl
+  refine ⟨.pointerOutOfBounds id (Size.ofBytes (UInt64.ofNat a.bytes.length))
+    signedOff.toInt (Int.ofNat (Nat.succ k)) .inboundsPointerArithmetic, ?_⟩
+  rw [checkAndDerefPtr_eq_mirror]
+  dsimp only [checkAndDerefPtrMirror]
+  rw [fitsI64Mirror_ofNat h_sub63, Bool.not_true, ite_false_eq,
+    h_ne0, ite_false_eq, h_res]
+  dsimp only
+  rw [h_lk]
+  dsimp only
+  rw [show (AllocationKind.liveData == AllocationKind.dead) = false from rfl,
+    ite_false_eq, h_cb_err]
+  rfl
+
+private theorem ptrOffsetInbounds_succ_mp (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (k : Nat) (h_sub63 : Nat.succ k < Nat.pow 2 63)
+    (h_len : ∀ id a, findAllocation id m.allocations = some a →
+      a.bytes.length < Nat.pow 2 64)
+    (h_ok : ∃ ptr',
+      Miri.Interpreter.ptrOffsetInbounds
+        ptrArith64 ptr (Int64.ofInt (Int.ofNat (Nat.succ k)))
+        mirPtrResolve (mirLiveAllocLookup m) = .ok ptr') :
+    ∃ id tag a,
+      ptr.provenance = some (.concrete id tag) ∧
+      findAllocation id.value.toNat m.allocations = some a ∧
+      a.live = true ∧
+      isInBounds a ptr.offset.bytes.toNat (Nat.succ k) = true := by
+  let ⟨ptr', h_ok'⟩ := h_ok
+  have h_pos : 0 < Nat.succ k := Nat.succ_pos k
+  dsimp only [Miri.Interpreter.ptrOffsetInbounds, bind, Bind.bind, Except.bind] at h_ok'
+  rw [checkPtrAccessSigned_ofNat_eq m ptr k h_sub63] at h_ok'
+  cases h_prov : ptr.provenance with
+  | none =>
+    have h_res :
+        mirPtrResolve ptr (Int.ofNat (Nat.succ k)) = .error ptr.offset.bytes := by
+      dsimp only [mirPtrResolve]; rw [h_prov]
+    have h_err := checkAndDerefPtr_nonzero_dangling_err ptrArith64 ptr
+      (Nat.succ k) .inboundsPointerArithmetic mirPtrResolve
+      (mirLiveAllocLookup m) ptr.offset.bytes h_pos h_sub63 h_res
+    rw [h_err] at h_ok'
+    cases h_ok'
+  | some pv =>
+    cases pv with
+    | wildcard =>
+      have h_res :
+          mirPtrResolve ptr (Int.ofNat (Nat.succ k)) = .error ptr.offset.bytes := by
+        dsimp only [mirPtrResolve]; rw [h_prov]
+      have h_err := checkAndDerefPtr_nonzero_dangling_err ptrArith64 ptr
+        (Nat.succ k) .inboundsPointerArithmetic mirPtrResolve
+        (mirLiveAllocLookup m) ptr.offset.bytes h_pos h_sub63 h_res
+      rw [h_err] at h_ok'
+      cases h_ok'
+    | concrete id tag =>
+      have h_res :
+          mirPtrResolve ptr (Int.ofNat (Nat.succ k)) =
+            .ok ⟨id, ptr.offset, ()⟩ := by
+        dsimp only [mirPtrResolve]; rw [h_prov]
+      cases h_fa : findAllocation id.value.toNat m.allocations with
+      | none =>
+        have h_lk : mirLiveAllocLookup m id = .error (.unavailable id) := by
+          dsimp only [mirLiveAllocLookup]; rw [h_fa]
+        have h_ne0 : (Int.ofNat (Nat.succ k) == (0 : Int)) = false := rfl
+        have h_err :
+            checkAndDerefPtr ptrArith64 ptr (Int.ofNat (Nat.succ k))
+              .inboundsPointerArithmetic mirPtrResolve
+              (mirLiveAllocLookup m) =
+              .error (.allocationLookup (.unavailable id)) := by
+          rw [checkAndDerefPtr_eq_mirror]
+          dsimp only [checkAndDerefPtrMirror]
+          rw [fitsI64Mirror_ofNat h_sub63, Bool.not_true, ite_false_eq,
+            h_ne0, ite_false_eq, h_res]
+          dsimp only
+          rw [h_lk]
+        rw [h_err] at h_ok'
+        cases h_ok'
+      | some a =>
+        cases h_live : a.live with
+        | false =>
+          have h_lk :
+              mirLiveAllocLookup m id = .error (.deadAllocation id) := by
+            dsimp only [mirLiveAllocLookup]
+            rw [h_fa]
+            dsimp only
+            rw [h_live]
+            rfl
+          have h_err := checkAndDerefPtr_nonzero_dead_err ptrArith64 ptr
+            (Nat.succ k) .inboundsPointerArithmetic mirPtrResolve
+            (mirLiveAllocLookup m) ⟨id, ptr.offset, ()⟩ h_pos h_sub63 h_res
+            (Or.inr h_lk)
+          rw [h_err] at h_ok'
+          cases h_ok'
+        | true =>
+          cases h_ib : isInBounds a ptr.offset.bytes.toNat (Nat.succ k) with
+          | true => exact ⟨id, tag, a, rfl, h_fa, h_live, h_ib⟩
+          | false =>
+            let ⟨_, h_err⟩ := checkPtrAccessSigned_ofNat_oob_err m ptr k h_sub63
+              id tag a h_prov h_fa h_live h_ib (h_len id.value.toNat a h_fa)
+            rw [h_err] at h_ok'
+            cases h_ok'
+
+private theorem ptrOffsetInbounds_succ_mpr (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (k : Nat) (h_sub63 : Nat.succ k < Nat.pow 2 63)
+    (h_len : ∀ id a, findAllocation id m.allocations = some a →
+      a.bytes.length < Nat.pow 2 64)
+    (h_wit : ∃ id tag a,
+      ptr.provenance = some (.concrete id tag) ∧
+      findAllocation id.value.toNat m.allocations = some a ∧
+      a.live = true ∧
+      isInBounds a ptr.offset.bytes.toNat (Nat.succ k) = true) :
+    ∃ ptr',
+      Miri.Interpreter.ptrOffsetInbounds
+        ptrArith64 ptr (Int64.ofInt (Int.ofNat (Nat.succ k)))
+        mirPtrResolve (mirLiveAllocLookup m) = .ok ptr' := by
+  let ⟨id, tag, a, h_prov, h_fa, h_live, h_ib⟩ := h_wit
+  have h_pos : 0 < Nat.succ k := Nat.succ_pos k
+  have h_len_lt := h_len id.value.toNat a h_fa
+  have h_le : ptr.offset.bytes.toNat + Nat.succ k ≤ a.bytes.length :=
+    (nat_ble_true_iff _ _).1 h_ib
+  have h_le_s :
+      (⟨id, ptr.offset, ()⟩ : ResolvedPointer Unit).offset.bytes.toNat +
+          Nat.succ k ≤
+        (Size.ofBytes (UInt64.ofNat a.bytes.length)).bytes.toNat := by
+    dsimp only [Size.ofBytes]
+    rw [u64_ofNat_toNat_of_lt h_len_lt]
+    exact h_le
+  have h_res :
+      mirPtrResolve ptr (Int.ofNat (Nat.succ k)) =
+        .ok ⟨id, ptr.offset, ()⟩ := by
+    dsimp only [mirPtrResolve]; rw [h_prov]
+  have h_lk :
+      mirLiveAllocLookup m id =
+        .ok {
+          size := Size.ofBytes (UInt64.ofNat a.bytes.length)
+          align := ⟨a.alignLog2⟩
+          kind := .liveData
+          mutability := match a.mutability with | .mut => .Mut | .shared => .Not
+        } := by
+    dsimp only [mirLiveAllocLookup]
+    rw [h_fa]
+    dsimp only
+    rw [h_live]
+    rfl
+  have h_cad_ok := checkAndDerefPtr_nonzero_ok ptrArith64 ptr (Nat.succ k)
+    .inboundsPointerArithmetic mirPtrResolve (mirLiveAllocLookup m)
+    ⟨id, ptr.offset, ()⟩
+    { size := Size.ofBytes (UInt64.ofNat a.bytes.length)
+      align := ⟨a.alignLog2⟩
+      kind := .liveData
+      mutability := match a.mutability with | .mut => .Mut | .shared => .Not }
+    h_pos h_sub63 h_res h_lk (fun h => by cases h) h_le_s
+  have h_wrap := pointer_wrappingSignedOffset_64 ptr
+    (Int64.ofInt (Int.ofNat (Nat.succ k)))
+  refine ⟨{ ptr with
+    offset := Size.ofBytes
+      (ptr.offset.bytes + (Int64.ofInt (Int.ofNat (Nat.succ k))).toUInt64) }, ?_⟩
+  dsimp only [Miri.Interpreter.ptrOffsetInbounds, bind, Bind.bind, Except.bind]
+  rw [checkPtrAccessSigned_ofNat_eq m ptr k h_sub63, h_cad_ok]
+  dsimp only [Except.bind, Except.mapError]
+  rw [h_wrap]
+
+private theorem ptrOffsetInbounds_succ (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (k : Nat) (h_sub63 : Nat.succ k < Nat.pow 2 63)
+    (h_len : ∀ id a, findAllocation id m.allocations = some a →
+      a.bytes.length < Nat.pow 2 64) :
+    (∃ ptr',
+      Miri.Interpreter.ptrOffsetInbounds
+        ptrArith64 ptr (Int64.ofInt (Int.ofNat (Nat.succ k)))
+        mirPtrResolve (mirLiveAllocLookup m) = .ok ptr') ↔
+      ∃ id tag a,
+        ptr.provenance = some (.concrete id tag) ∧
+        findAllocation id.value.toNat m.allocations = some a ∧
+        a.live = true ∧
+        isInBounds a ptr.offset.bytes.toNat (Nat.succ k) = true :=
+  ⟨ptrOffsetInbounds_succ_mp m ptr k h_sub63 h_len,
+   ptrOffsetInbounds_succ_mpr m ptr k h_sub63 h_len⟩
+
+/-- Exact `Miri.Interpreter.ptrOffsetInbounds` characterization for non-negative
+`subOff < isizeMaxBytes` over `mirLiveAllocLookup`:
+- At `subOff = 0`, Miri skips provenance, liveness, and bounds checks and
+  returns `.ok` unconditionally.
+- At `0 < subOff`, Miri succeeds iff the pointer carries concrete provenance
+  into a live allocation `a` satisfying `isInBounds a off subOff = true` (when
+  `a.bytes.length < 2^64`). -/
+theorem ptrOffsetInbounds_mir_iff (m : MirSemantics.MemoryState)
+    (ptr : Miri.Memory.Pointer (Option Miri.Memory.Provenance))
+    (subOff : Nat) (h_sub : subOff < isizeMaxBytes)
+    (h_len : ∀ id a, findAllocation id m.allocations = some a →
+      a.bytes.length < Nat.pow 2 64) :
+    (∃ ptr',
+      Miri.Interpreter.ptrOffsetInbounds
+        ptrArith64 ptr (Int64.ofInt (Int.ofNat subOff))
+        mirPtrResolve (mirLiveAllocLookup m) = .ok ptr') ↔
+      (subOff = 0 ∨
+        (0 < subOff ∧
+          ∃ id tag a,
+            ptr.provenance = some (.concrete id tag) ∧
+            findAllocation id.value.toNat m.allocations = some a ∧
+            a.live = true ∧
+            isInBounds a ptr.offset.bytes.toNat subOff = true)) := by
+  cases subOff with
+  | zero =>
+    constructor
+    · intro _; exact Or.inl rfl
+    · intro _; exact ptrOffsetInbounds_zero m ptr
+  | succ k =>
+    constructor
+    · intro h
+      exact Or.inr ⟨Nat.succ_pos k, (ptrOffsetInbounds_succ m ptr k h_sub h_len).1 h⟩
+    · intro h_or
+      cases h_or with
+      | inl h_z => cases h_z
+      | inr h_r =>
+        let ⟨_, h_wit⟩ := h_r
+        exact (ptrOffsetInbounds_succ m ptr k h_sub h_len).2 h_wit
+
 end Anneal.MirCorrespondence

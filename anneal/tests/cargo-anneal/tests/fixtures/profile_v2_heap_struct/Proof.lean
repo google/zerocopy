@@ -1487,10 +1487,13 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
     (hLeafLay : layoutOfTyV2 leafTy = some leafLay)
     (hAid : pv.allocId = some aid)
     (hFind : findAllocation aid mem.allocations = some a)
-    (hChk : (!isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
-      (true && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
-      (!true && Nat.blt 0 leafLay.size && !a.live) ||
-      !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64)) = false)
+    (hAddrLt : (!Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) ||
+      !Nat.blt subOff isizeMaxBytes) = false)
+    (hRefChk : (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+      !isAligned a pv.offsetBytes.toNat ptLay.alignLog2) = false)
+    (hSubChk : (Nat.blt 0 subOff &&
+      (!a.live || !isInBounds a pv.offsetBytes.toNat subOff)) = false)
+    (hAlign : isAligned a pv.offsetBytes.toNat ptLay.alignLog2 = true)
     (hLoad : loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ =
       .ok (some resVal))
     (hWp : writePlaceV2 body.locals frame.locals mem ⟨dst, []⟩ leafTy resVal =
@@ -1521,13 +1524,16 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
   rw [hPtrTy, hSlot]; dsimp only
   rw [ib_false false rfl, ib_true (!projs.isEmpty) (by rw [hNe]; rfl), hRes]
   try dsimp only
-  unfold readDerefProjectedV2
+  unfold readDerefProjectedV2 projectDerefPlaceV2
   rw [ib_false _ hUnsized, hPtLay]; dsimp only
   rw [hProj]; dsimp only
   rw [hLeafLay]; dsimp only
+  rw [ib_false _ hAddrLt]
   rw [hAid]; dsimp only
   rw [hFind]; dsimp only
-  rw [ib_false _ hChk, hLoad]; dsimp only
+  rw [ib_false (true && _) (by rw [hRefChk]; rfl)]
+  rw [ib_false _ hSubChk]; dsimp only
+  rw [ib_false (!isAligned _ _ _) (by rw [hAlign]; rfl), hLoad]; dsimp only
   rw [ib_false (!leafTy.beq leafTy) (by rw [MirTy.beq_iff.mpr rfl]; rfl)]
   dsimp only; rw [hWp]; dsimp only; rw [hHaz]
 
@@ -1695,14 +1701,18 @@ private theorem evalStepV2_assign_ref_box_field {p : Program}
   unfold resolvePlaceDestV2; dsimp only [resolveIndexProjsV2, consResolvedProjV2]
   unfold evalRvalueV2 evalRefRvalueV2; dsimp only
   dsimp only [resolveIndexProjsV2, consResolvedProjV2]
-  unfold placeAddrV2; dsimp only
+  unfold placeAddrV2 projectDerefPlaceV2; dsimp only
   rw [hSrcTy, hSlot]; dsimp only
   rw [ib_false (isUnsizedTy verT) rfl, layoutOfTyV2_ver]
   have hProj : projectMemoryLayoutV2 verT [.field 0 boxT] = .ok (boxT, 0) := rfl
   rw [hProj]; dsimp only
+  rw [ib_false _ (by
+    rw [Nat.blt_eq.mpr (by rw [Nat.add_zero]; exact pv.offsetBytes.toBitVec.isLt)]
+    rfl)]
   rw [hAid]; dsimp only
   rw [hFind]; dsimp only
-  rw [ib_false _ hChk]; dsimp only
+  rw [ib_false (true && _) (by rw [hChk]; rfl)]
+  rw [ib_false (Nat.blt 0 0 && _) rfl]; dsimp only
   rw [ib_false (Mutability.beq .shared .shared &&
       Mutability.beq .shared .mut) rfl]
   rw [ib_false (!MirTy.beq (.ref .shared boxT) (.ref .shared boxT)) rfl]
@@ -1944,7 +1954,7 @@ private theorem body0_ok (q : Query)
       (ptLay := ⟨16, 3⟩) (leafLay := ⟨16, 3⟩) (subOff := 0)
       rfl rfl rfl rfl rfl rfl rfl rfl layoutOfTyV2_ver rfl rfl
       layoutOfTyV2_box hAid hFind
-      (by rw [hBlt, hLive, hIn, hAl]; rfl)
+      (by rw [hBlt]; rfl) (by rw [hLive, hIn, hAl]; rfl) (by rfl) hAl
       hLoad (writePlaceV2_imm_ok hBoxWf rfl rfl) rfl
   have h23 : evalStepV2 (entryProgForBody Captured.program 0)
       ⟨[⟨0, 0, 2, L2, none, none, none⟩], q.callerMem, m0⟩ =
@@ -2156,7 +2166,15 @@ private theorem body2_ok (q : Query)
       (ptLay := ⟨32, 3⟩) (leafLay := ⟨8, 3⟩) (subOff := 16)
       rfl rfl rfl rfl rfl rfl rfl rfl layoutOfTyV2_rs rfl rfl
       layoutOfTyV2_usize hAid hFind
-      (by rw [hBlt16, hLive, hIn, hAl]; rfl)
+      (by rw [hBlt16]; rfl)
+      (by rw [hLive, hIn, hAl]; rfl)
+      (by
+        have hIn16 : isInBounds a pv.offsetBytes.toNat 16 = true :=
+          Nat.ble_eq.mpr
+            (Nat.le_trans (Nat.add_le_add_left (by decide : 16 ≤ 32) _)
+              (Nat.le_of_ble_eq_true hIn))
+        rw [hLive, hIn16]; rfl)
+      hAl
       hLoad (writePlaceV2_imm_ok hRsWf rfl rfl) rfl
   have hRet : evalStepV2 (entryProgForBody Captured.program 2)
       ⟨[⟨2, 0, 1, L1, none, none, none⟩], q.callerMem, m0⟩ =
@@ -2256,7 +2274,7 @@ private theorem body3_ok (q : Query)
       (ptLay := ⟨32, 3⟩) (leafLay := ⟨16, 3⟩) (subOff := 0)
       rfl rfl rfl rfl rfl rfl rfl rfl layoutOfTyV2_rs rfl rfl
       layoutOfTyV2_box hAid hFind
-      (by rw [hBlt, hLive, hIn, hAl]; rfl)
+      (by rw [hBlt]; rfl) (by rw [hLive, hIn, hAl]; rfl) (by rfl) hAl
       hLoad (writePlaceV2_imm_ok hBoxWf rfl rfl) rfl
   have h23 : evalStepV2 (entryProgForBody Captured.program 3)
       ⟨[⟨3, 0, 2, L2, none, none, none⟩], q.callerMem, m0⟩ =

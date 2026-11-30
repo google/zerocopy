@@ -880,10 +880,13 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
     (hLeafBeq : leafTy.beq leafTy = true)
     (hAid : pv.allocId = some aid)
     (hFind : findAllocation aid mem.allocations = some a)
-    (hChk : (!isAligned a pv.offsetBytes.toNat ptLay.alignLog2 ||
-      (true && (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size)) ||
-      (!true && Nat.blt 0 leafLay.size && !a.live) ||
-      !Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64)) = false)
+    (hAddrLt : (!Nat.blt (pv.offsetBytes.toNat + subOff) (Nat.pow 2 64) ||
+      !Nat.blt subOff isizeMaxBytes) = false)
+    (hRefChk : (!a.live || !isInBounds a pv.offsetBytes.toNat ptLay.size ||
+      !isAligned a pv.offsetBytes.toNat ptLay.alignLog2) = false)
+    (hSubChk : (Nat.blt 0 subOff &&
+      (!a.live || !isInBounds a pv.offsetBytes.toNat subOff)) = false)
+    (hAlign : isAligned a pv.offsetBytes.toNat ptLay.alignLog2 = true)
     (hLoad : loadIndirectV2 mem leafTy ⟨aid, pv.offsetBytes.toNat + subOff⟩ =
       .ok (some resVal))
     (hWp : writePlaceV2 body.locals frame.locals mem ⟨dst, []⟩ leafTy resVal =
@@ -901,13 +904,16 @@ private theorem evalStepV2_assign_copy_deref_proj {p : Program}
   rw [hPtrTy, hSlot]; dsimp only
   rw [ib_false false rfl, ib_true (!projs.isEmpty) (by rw [hNe]; rfl), hRes]
   try dsimp only
-  unfold readDerefProjectedV2
+  unfold readDerefProjectedV2 projectDerefPlaceV2
   rw [ib_false _ hUnsized, hPtLay]; dsimp only
   rw [hProj]; dsimp only
   rw [hLeafLay]; dsimp only
+  rw [ib_false _ hAddrLt]
   rw [hAid]; dsimp only
   rw [hFind]; dsimp only
-  rw [ib_false _ hChk, hLoad]; dsimp only
+  rw [ib_false (true && _) (by rw [hRefChk]; rfl)]
+  rw [ib_false _ hSubChk]; dsimp only
+  rw [ib_false (!isAligned _ _ _) (by rw [hAlign]; rfl), hLoad]; dsimp only
   rw [ib_false (!leafTy.beq leafTy) (by rw [hLeafBeq]; rfl)]
   dsimp only; rw [hWp]; dsimp only; rw [hHaz]
 
@@ -988,7 +994,7 @@ private theorem memoryId_id_correct (q : Query)
       (ptLay := ⟨24, 3⟩) (leafLay := ⟨8, 3⟩) (subOff := 0)
       rfl rfl rfl rfl rfl rfl rfl rfl layoutOfTyV2_mem rfl rfl
       layoutOfTyV2_u64 rfl hAid hFind
-      (by rw [hBlt0, hLive, hIn, hAl]; rfl)
+      (by rw [hBlt0]; rfl) (by rw [hLive, hIn, hAl]; rfl) (by rfl) hAl
       hLoad (writePlaceV2_imm_ok hVWf rfl rfl) rfl
   -- bb0 terminator: `return`.
   have hRet : evalStepV2 (entryProgForBody Captured.program 0)
