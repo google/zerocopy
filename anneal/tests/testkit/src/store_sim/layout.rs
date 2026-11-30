@@ -115,3 +115,119 @@ impl<'w> ElfStoreBuilder<'w> {
 pub(super) fn write_exec(path: &Path, bytes: &[u8]) -> TestResult {
     crate::toolchain::write_executable_file(path, bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn assert_layout_for_freeze(freeze_read_only: bool) {
+        let mut ws = WorkspaceBuilder::new("anneal-layout-", Duration::from_secs(5)).unwrap();
+        let root = ws.root_dir().to_path_buf();
+        let store = ws.store_dir().to_path_buf();
+
+        let layout =
+            ElfStoreBuilder::new(&mut ws, freeze_read_only).build_five_cell_layout().unwrap();
+
+        let cells_dir = store.join("0006-elf-cells");
+        assert_eq!(layout.glibc_dir, store.join("0001-glibc"));
+        assert_eq!(layout.loader_path, layout.glibc_dir.join("lib/ld-linux-x86-64.so.2"));
+        assert_eq!(layout.gcc_lib_dir, store.join("0002-gcc-lib"));
+        assert_eq!(layout.zlib_dir, store.join("0004-zlib"));
+        assert_eq!(layout.sysroot_dir, store.join("0005-rust-sysroot"));
+        assert_eq!(
+            layout.cell_consumers,
+            [
+                (
+                    ElfStoreCell::Cell1NonTransitiveRunpathFailure,
+                    cells_dir.join("bin/cell1-consumer"),
+                ),
+                (
+                    ElfStoreCell::Cell2AncestorRpathSuppressedByRunpath,
+                    cells_dir.join("bin/cell2-consumer"),
+                ),
+                (ElfStoreCell::Cell3AncestorRpathFallback, cells_dir.join("bin/cell3-consumer")),
+                (ElfStoreCell::Cell4PreloadedDtNeeded, cells_dir.join("bin/cell4-consumer")),
+                (
+                    ElfStoreCell::Cell5OriginRelativeAndDedupSymlink,
+                    cells_dir.join("bin/cell5-consumer"),
+                ),
+            ]
+        );
+
+        let gcc_real_dir = store.join("0003-gcc-libgcc");
+        for dir in [
+            &layout.glibc_dir,
+            &layout.gcc_lib_dir,
+            &gcc_real_dir,
+            &layout.zlib_dir,
+            &layout.sysroot_dir,
+            &cells_dir,
+        ] {
+            assert!(dir.is_dir(), "missing dir {}", dir.display());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+                if freeze_read_only {
+                    assert_eq!(mode, 0o555, "expected frozen dir {}", dir.display());
+                } else {
+                    assert_ne!(mode & 0o200, 0, "expected writable dir {}", dir.display());
+                }
+            }
+        }
+
+        let execs = [
+            layout.loader_path.clone(),
+            gcc_real_dir.join("lib/libgcc_s.so.1"),
+            layout.zlib_dir.join("lib/libz.so.1"),
+            layout.sysroot_dir.join("bin/rustc"),
+            layout.sysroot_dir.join("lib/librustc_driver-test.so"),
+            layout.sysroot_dir.join("lib/libLLVM-21.so"),
+            cells_dir.join("lib/libz.so.1"),
+            cells_dir.join("mid/libmid_runpath.so"),
+            cells_dir.join("mid/libmid_with_runpath.so"),
+        ];
+        #[cfg(unix)]
+        let expected_mode = if freeze_read_only { 0o555 } else { 0o755 };
+        for file in execs.iter().chain(layout.cell_consumers.iter().map(|(_, p)| p)) {
+            assert!(file.is_file(), "missing exec {}", file.display());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(file).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, expected_mode, "bad mode on {}", file.display());
+            }
+        }
+
+        assert!(ElfStoreBuilder::new(&mut ws, freeze_read_only).build_five_cell_layout().is_err());
+
+        ws.stage().unwrap().finish_with_options(Ok(()), false, None).unwrap();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn new_and_build_five_cell_layout_populate_paths_and_respect_freeze_flag() {
+        assert_layout_for_freeze(false);
+        assert_layout_for_freeze(true);
+    }
+
+    #[test]
+    fn write_exec_writes_executable_payload_and_rejects_missing_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("bin-probe");
+        let payload = b"\x7fELF\x00layout-probe";
+
+        write_exec(&exe, payload).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+
+        assert!(write_exec(&dir.path().join("missing/bin-probe"), payload).is_err());
+    }
+}
