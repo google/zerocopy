@@ -44,11 +44,12 @@ use rustc_middle::util::Providers;
 use rustc_session::EarlyDiagCtxt;
 use rustc_session::config::{CrateType, OptLevel, Options};
 use rustc_span::def_id::{DefId, LOCAL_CRATE, LocalDefId};
+use rustc_span::hygiene::{ExpnData, ExpnKind, LocalExpnId, MacroKind};
 use rustc_span::source_map::{FileLoader, RealFileLoader};
 use rustc_span::{DUMMY_SP, FileName, Symbol, kw, sym};
 use rustc_target::spec::PanicStrategy as RustcPanicStrategy;
 
-use crate::{Args, Failure, extract, identity, ir, mono, tripwires};
+use crate::{Args, Failure, ctfe, extract, identity, ir, mono, tripwires};
 
 // RUSTC-WORKAROUND(#4365): fn-pointer query providers force a OnceLock hook.
 // rustc query providers are function pointers, so the hook cannot borrow a
@@ -91,6 +92,7 @@ fn override_queries(_: &rustc_session::Session, providers: &mut Providers) {
         .set(providers.queries.mir_drops_elaborated_and_const_checked)
         .expect("one compiler session per capture process");
     providers.queries.mir_drops_elaborated_and_const_checked = hook;
+    ctfe::install_query_overrides(providers);
 }
 
 #[derive(Default)]
@@ -3306,6 +3308,81 @@ fn ordering_shape_matches(
         )
 }
 
+fn builtin_macro_symbol(tcx: TyCtxt<'_>, macro_def_id: DefId) -> Option<Symbol> {
+    rustc_hir::find_attr!(
+        tcx,
+        macro_def_id,
+        RustcBuiltinMacro { builtin_name, .. } => builtin_name.unwrap_or_else(|| tcx.item_name(macro_def_id))
+    )
+}
+
+// RUSTC-WORKAROUND(#4502): HygieneData::local_expn_data is private.
+/// Refuse crate-local expansions of built-in source-location and module-path
+/// macros (`file!`, `line!`, `column!`, `module_path!`).
+///
+/// `expand_file`, `expand_line`, and `expand_column` attach the outermost
+/// root-context `topmost` span to the emitted literal, and `concat!(file!())`
+/// folds the literal eagerly during macro expansion, so HIR spans alone do not
+/// retain the built-in macro mark; meanwhile `use core::file as alias;` with
+/// `alias!()` records `ExpnKind::Macro(Bang, "alias")` while preserving
+/// `expn_data.macro_def_id = Some(core_file_def_id)`. Scanning every crate-
+/// local `LocalExpnId` in `HygieneData` and resolving `macro_def_id`'s
+/// `#[rustc_builtin_macro]` attribute catches direct, `macro_rules!`-nested,
+/// `concat!`-folded, and `use`-aliased invocations without rejecting ordinary
+/// user-defined `macro_rules!` of the same name.
+///
+/// `HygieneData::local_expn_data` is private in `rustc_span`, so after macro
+/// expansion and analysis have completed (`after_analysis` in non-incremental
+/// capture), allocate one `ExpnKind::Root` sentinel ID to bound
+/// `1..sentinel.as_u32()`. `LocalExpnId::fresh_empty` pushes
+/// `(None, ExpnHash(Fingerprint::ZERO))` in lockstep with `local_expn_data`,
+/// whereas `HygieneData::new` reserves `ExpnHash(Fingerprint::ZERO)`
+/// (`is_root()`) exclusively for `LocalExpnId::ROOT` (`0`) and `fresh` /
+/// `set_expn_data` assign unique non-root `ExpnHash` values. Checking
+/// `expn_hash().is_root()` first rejects any unfilled `fresh_empty()` slot
+/// with `Failure::unsupported` without triggering `expn_data()`'s `expect`
+/// panic or `rustc`'s ICE hook.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_builtin_macros/src/source_util.rs#L30-L101
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_resolve/src/macros.rs#L321-L334
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_expand/src/base.rs#L940-L951
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/hygiene.rs#L151-L154
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/hygiene.rs#L203-L248
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/hygiene.rs#L371-L400
+fn check_no_ambient_builtin_macros(tcx: TyCtxt<'_>) -> Result<(), Failure> {
+    let sentinel = tcx.with_stable_hashing_context(|hcx| {
+        LocalExpnId::fresh(
+            ExpnData::default(ExpnKind::Root, DUMMY_SP, tcx.sess.edition(), None, None),
+            hcx,
+        )
+    });
+    for raw in 1..sentinel.as_u32() {
+        let local_id = LocalExpnId::from_u32(raw);
+        if local_id.to_expn_id().expn_hash().is_root() {
+            return Err(Failure::unsupported(
+                "unfilled macro expansion slot in compiler hygiene table",
+            ));
+        }
+        let expn_data = local_id.expn_data();
+        let builtin = match expn_data.macro_def_id {
+            Some(def_id) => builtin_macro_symbol(tcx, def_id),
+            None => match expn_data.kind {
+                ExpnKind::Macro(MacroKind::Bang, name) => Some(name),
+                _ => None,
+            },
+        };
+        if let Some(name) = builtin
+            && matches!(name, sym::file | sym::line | sym::column | sym::module_path)
+        {
+            return Err(Failure::unsupported(format!(
+                "built-in `{name}!()` macro is unsupported during capture: \
+                 source-location and module-path macros depend on build paths \
+                 and source layout"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn collect(
     tcx: TyCtxt<'_>,
     args: &Args,
@@ -3401,6 +3478,11 @@ fn collect(
     };
     if let Err(reason) = tripwires::check_crate(&crate_facts) {
         return Err(Failure::unsupported(reason));
+    }
+    check_no_ambient_builtin_macros(tcx)?;
+    if stdlib_crate.is_none() {
+        ctfe::audit_after_analysis(tcx, None);
+        ctfe::check_current_violations(None)?;
     }
 
     // `iter_local_def_id` finishes analysis and visits all definitions,
@@ -3724,6 +3806,7 @@ fn collect(
     if !state.unsupported.is_empty() {
         return Err(Failure::unsupported_items(state.unsupported));
     }
+    ctfe::audit_after_analysis(tcx, stdlib_crate);
     let body_indices = state.body_indices;
     let selected = state.selected;
     let unsupported = state.unsupported;
@@ -3947,6 +4030,7 @@ pub(crate) fn run(
     CAPTURE_STARTED
         .set(())
         .map_err(|_| Failure::tool("one capture invocation per process is required"))?;
+    ctfe::configure_session(args.stdlib_crate.map(Into::into))?;
     let requested_crate_type: ir::CrateType = args.crate_type.into();
     let requested_panic: ir::PanicStrategy = args.panic.into();
     let emit = if args.stdlib_crate.is_some() {
@@ -4083,6 +4167,7 @@ pub(crate) fn run(
         return Err(Failure::unsupported("compiler inputs changed after the analysis snapshot"));
     }
     check_current_inputs(&reads)?;
+    ctfe::finalize_and_check(args.stdlib_crate.map(Into::into))?;
     let _ =
         verify_session_sysroot(verified_sysroot, verified_sysroot, verified_compiler.sysroot_id)?;
     Ok(manifest)
