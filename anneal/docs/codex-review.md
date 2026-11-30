@@ -277,7 +277,7 @@ gate whenever the identity changes:
        and any `.sh`, `.py`, `.bat`, `.cmd`, `.ps1`, `.nix`, `.yml`, or
        `.yaml` file classifies as Tier 2 and requires a full Gate 2 panel;
        remaining code/proof/config paths (`anneal/theory/`,
-       `anneal/correspondence/`, `anneal/tests/`, `exocrate/`,
+       `anneal/correspondence/`, `anneal/tests/`, `anneal/crates/`, `exocrate/`,
        `verification/`, `zerocopy/`, `src/`, `tests/`, or `.rs`, `.lean`,
        `.toml` outside `.stderr`/`.expected`) classify as `tier1_code`, and
        other paths classify as `tier0_docs`. Any edited file whose base or

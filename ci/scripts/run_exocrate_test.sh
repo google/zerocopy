@@ -76,9 +76,9 @@ mkdir -p "$CARGO_TARGET_DIR"
 
 export RUSTFLAGS="-Dwarnings"
 cargo test --locked --offline \
-  --manifest-path exocrate/Cargo.toml \
+  --manifest-path anneal/crates/exocrate/Cargo.toml \
   --lib \
   --tests
 cargo test --locked --offline \
-  --manifest-path exocrate/Cargo.toml \
+  --manifest-path anneal/crates/exocrate/Cargo.toml \
   --doc

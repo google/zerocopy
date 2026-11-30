@@ -93,8 +93,8 @@ hashed in `trusted/root-manifest.sha256`: `Cargo.toml`, `Cargo.lock`,
    `build.rs`, proc-macro, `Makefile`, `GNUmakefile`, `Justfile`, `lakefile*`,
    `lean-toolchain`, `.nix`, workflow, `.pre-commit-config.yaml`, or shell or
    Python script (except unexecuted SHA-256-pinned provenance files under
-   `vendor/lean-miri/`); the CRR's `tools/` exception admits only excluded,
-   `build.rs`-free, `publish = false` crates, never scripts.
+   `vendor/lean-miri/`); the CRR's `crates/`/`tools/` exceptions admit only
+   excluded, `build.rs`-free crates (`publish = false` in `tools/`), not scripts.
 3. **Lean file placement and `theory/`/`correspondence/` purity:** Outside
    `trusted/`, `ci/`, `.github/`, and pinned root manifests, reject `.lean`
    files outside `theory/`, `correspondence/`, `tools/`, and pinned

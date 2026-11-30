@@ -46,7 +46,7 @@ case "$FMT_DOMAIN" in
     ;;
   exocrate)
     NIGHTLY="${PIN_RUST_TOOLCHAINS__NIGHTLY:-$(./zerocopy/cargo.sh --version nightly)}"
-    cargo +"$NIGHTLY" fmt --manifest-path exocrate/Cargo.toml --check >&2
+    cargo +"$NIGHTLY" fmt --manifest-path anneal/crates/exocrate/Cargo.toml --check >&2
     ;;
   *)
     echo "error: unknown FMT_DOMAIN: $FMT_DOMAIN" >&2

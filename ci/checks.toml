@@ -198,7 +198,7 @@ inputs = [
 
 [caches.exocrate-cargo-v1]
 mount = "/cargo-home"
-cargo_locked = { workspace = "exocrate/Cargo.toml" }
+cargo_locked = { workspace = "anneal/crates/exocrate/Cargo.toml" }
 
 [caches.anneal-mir-eval-cargo-v1]
 mount = "/cargo-home"
@@ -779,9 +779,9 @@ pins = ["rust-toolchains"]
 inputs = [
   { kind = "glob", include = [
     "rustfmt.toml",
-    "exocrate/**",
+    "anneal/crates/exocrate/**",
     "ci/scripts/run_fmt_domain.sh",
-  ], exclude = ["exocrate/target/**"] },
+  ], exclude = ["anneal/crates/exocrate/target/**"] },
 ]
 command = ["./ci/scripts/run_fmt_domain.sh"]
 env = { FMT_DOMAIN = "exocrate" }
@@ -791,9 +791,9 @@ id = "exocrate-test"
 image = "zc-stable-msrv"
 runner = "ubuntu-24.04"
 caches = ["exocrate-cargo-v1"]
-writable_dirs = ["exocrate/target"]
+writable_dirs = ["anneal/crates/exocrate/target"]
 inputs = [
-  { kind = "cargo_workspace", manifest_path = "exocrate/Cargo.toml" },
+  { kind = "cargo_workspace", manifest_path = "anneal/crates/exocrate/Cargo.toml" },
   { kind = "glob", include = ["ci/scripts/run_exocrate_test.sh"] },
 ]
 env = { CARGO_HOME = "/cargo-home" }
@@ -1039,6 +1039,7 @@ inputs = [
     "ci/scripts/run_anneal_mir_eval_check.sh",
     "ci/scripts/run_anneal_scaffold_check.sh",
     "ci/scripts/run_anneal_spec_check.sh",
+    "ci/scripts/run_exocrate_test.sh",
     "zerocopy/Cargo.toml",
     "zerocopy/proofs/**",
     "zerocopy/zerocopy-derive/Cargo.toml",

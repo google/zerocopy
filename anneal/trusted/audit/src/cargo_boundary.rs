@@ -525,22 +525,39 @@ fn validate_member_target(
     Ok(())
 }
 
-/// Three-zone monotonic trust lattice for Cargo workspace crates:
-/// `Trusted` (rank 0) < `Tests` (rank 1) < `Tools` (rank 2).
+/// Four-zone monotonic trust lattice for Cargo workspace crates:
+/// `Trusted` (bottom) < `{Tests, Crates}` (incomparable) < `Tools` (top).
 ///
-/// Dependencies may only flow downward or laterally (`zone(dst) <= zone(src)`):
-/// `Trusted -> Trusted`, `Tests -> Trusted`, `Tests -> Tests`,
-/// `Tools -> Trusted`, `Tools -> Tests`, and `Tools -> Tools` are permitted,
-/// while `Trusted -> Tests`, `Trusted -> Tools`, and `Tests -> Tools` are
-/// rejected across every Cargo dependency table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Permitted `path` dependency edges (`allows_path_dep`):
+/// - `Trusted -> Trusted`
+/// - `Tests -> Trusted | Tests`
+/// - `Crates -> Trusted | Crates` (publishable/embeddable non-TCB libraries
+///   never depend on `tests/` or `tools/`)
+/// - `Tools -> Trusted | Tests | Crates | Tools`
+///
+/// Every other edge (`Trusted -> Tests/Crates/Tools`, `Tests -> Crates/Tools`,
+/// and `Crates -> Tests/Tools`) is rejected across every Cargo dependency table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceZone {
-    /// Production TCB crates under `trusted/` (rank 0).
-    Trusted = 0,
-    /// Non-shipping test and harness crates under `tests/` (rank 1).
-    Tests = 1,
-    /// Untrusted standalone tools under `tools/` (rank 2).
-    Tools = 2,
+    /// Production TCB crates under `trusted/`.
+    Trusted,
+    /// Non-shipping test and harness crates under `tests/`.
+    Tests,
+    /// Excluded publishable/embeddable non-TCB libraries under `crates/`.
+    Crates,
+    /// Excluded untrusted standalone tools under `tools/`.
+    Tools,
+}
+
+impl WorkspaceZone {
+    fn allows_path_dep(self, dst: Self) -> bool {
+        match self {
+            Self::Trusted => matches!(dst, Self::Trusted),
+            Self::Tests => matches!(dst, Self::Trusted | Self::Tests),
+            Self::Crates => matches!(dst, Self::Trusted | Self::Crates),
+            Self::Tools => true,
+        }
+    }
 }
 
 fn classify_member_zone(rel_path: &str) -> Result<WorkspaceZone, Failure> {
@@ -551,13 +568,15 @@ fn classify_member_zone(rel_path: &str) -> Result<WorkspaceZone, Failure> {
         Ok(WorkspaceZone::Trusted)
     } else if rel_path.starts_with("tests/") {
         Ok(WorkspaceZone::Tests)
+    } else if rel_path.starts_with("crates/") {
+        Ok(WorkspaceZone::Crates)
     } else if rel_path.starts_with("tools/") {
         Ok(WorkspaceZone::Tools)
     } else {
         Err(Failure::new(
             1,
             "cargo-boundary",
-            format!("workspace member outside trusted/, tests/, or tools/: {rel_path}"),
+            format!("workspace member outside trusted/, tests/, crates/, or tools/: {rel_path}"),
         ))
     }
 }
@@ -617,20 +636,19 @@ fn validate_dep_table(
             Failure::new(1, phase, format!("{member} path dependency escapes checkout: {dep_path}"))
         })?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        // Enforce the three-zone monotonic lattice (`zone(dst) <= zone(src)`):
-        // `Trusted -> Tests`, `Trusted -> Tools`, `Tests -> Tools`, and
-        // targets outside `trusted/`, `tests/`, or `tools/` are rejected across
-        // all dependency tables.
+        // Enforce the four-zone monotonic lattice (`src_zone.allows_path_dep(dst_zone)`):
+        // disallowed cross-zone edges and targets outside `trusted/`, `tests/`,
+        // `crates/`, or `tools/` are rejected across all dependency tables.
         let dst_zone = classify_member_zone(&rel_str).map_err(|_| {
             Failure::new(
                 1,
                 phase,
                 format!(
-                    "{member} path dependency points outside trusted/, tests/, or tools/: {rel_str}"
+                    "{member} path dependency points outside trusted/, tests/, crates/, or tools/: {rel_str}"
                 ),
             )
         })?;
-        if dst_zone > src_zone {
+        if !src_zone.allows_path_dep(dst_zone) {
             return Err(Failure::new(
                 1,
                 phase,
@@ -825,9 +843,10 @@ fn validate_member_crate(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| Failure::new(1, phase, format!("missing package.name in {member}")))?;
 
-    // Non-trusted crates (`tests/` and `tools/`) must opt out of crates.io
-    // publication explicitly.
-    if src_zone != WorkspaceZone::Trusted
+    // Non-publishable zones (`tests/` and `tools/`) must opt out of crates.io
+    // publication explicitly. `crates/` holds publishable/embeddable non-TCB
+    // libraries (such as `crates/exocrate`) and may publish.
+    if matches!(src_zone, WorkspaceZone::Tests | WorkspaceZone::Tools)
         && manifest.package.publish != Some(toml::Value::Boolean(false))
     {
         return Err(Failure::new(
@@ -963,33 +982,35 @@ fn validate_tools_subworkspace(
     Ok(())
 }
 
-/// Walk `checkout/tools/` (when present) and reject symlinks, nested
+/// Walk `checkout/<tree_dir>/` (when present) and reject symlinks, nested
 /// Cargo/toolchain override entries, or any unregistered `Cargo.toml` /
 /// `Cargo.lock`.
-fn scan_tools_tree(
+fn scan_excluded_tree(
     checkout: &Path,
-    registered_tools_manifests: &BTreeSet<String>,
-    registered_tools_locks: &BTreeSet<String>,
+    tree_dir: &str,
+    registered_manifests: &BTreeSet<String>,
+    registered_locks: &BTreeSet<String>,
 ) -> Result<(), Failure> {
     let phase = "cargo-boundary";
-    let tools_dir = checkout.join("tools");
-    let meta = match fs::symlink_metadata(&tools_dir) {
+    let dir_path = checkout.join(tree_dir);
+    let meta = match fs::symlink_metadata(&dir_path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
-            return Err(Failure::new(2, phase, format!("cannot inspect tools/: {e}")));
+            return Err(Failure::new(2, phase, format!("cannot inspect {tree_dir}/: {e}")));
         }
     };
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(Failure::new(1, phase, "tools/ must be a regular directory"));
+        return Err(Failure::new(1, phase, format!("{tree_dir}/ must be a regular directory")));
     }
-    let mut stack = vec![tools_dir];
+    let mut stack = vec![dir_path];
     while let Some(dir) = stack.pop() {
         let entries = fs::read_dir(&dir)
             .map_err(|e| Failure::new(2, phase, format!("cannot read {}: {e}", dir.display())))?;
         for entry in entries {
-            let entry = entry
-                .map_err(|e| Failure::new(2, phase, format!("cannot inspect tools/ entry: {e}")))?;
+            let entry = entry.map_err(|e| {
+                Failure::new(2, phase, format!("cannot inspect {tree_dir}/ entry: {e}"))
+            })?;
             let path = entry.path();
             let md = fs::symlink_metadata(&path).map_err(|e| {
                 Failure::new(1, phase, format!("cannot stat {}: {e}", path.display()))
@@ -998,14 +1019,14 @@ fn scan_tools_tree(
                 return Err(Failure::new(
                     1,
                     phase,
-                    format!("disallowed symlink under tools/: {}", path.display()),
+                    format!("disallowed symlink under {tree_dir}/: {}", path.display()),
                 ));
             }
             let file_name = entry.file_name();
             let lower = file_name.to_string_lossy().to_ascii_lowercase();
             let rel = path
                 .strip_prefix(checkout)
-                .map_err(|_| Failure::new(2, phase, "tools/ strip_prefix failed"))?
+                .map_err(|_| Failure::new(2, phase, format!("{tree_dir}/ strip_prefix failed")))?
                 .to_string_lossy()
                 .replace('\\', "/");
             if lower == ".cargo"
@@ -1016,7 +1037,7 @@ fn scan_tools_tree(
                 return Err(Failure::new(
                     1,
                     phase,
-                    format!("forbidden Cargo/toolchain override under tools/: {rel}"),
+                    format!("forbidden Cargo/toolchain override under {tree_dir}/: {rel}"),
                 ));
             }
             if md.is_dir() {
@@ -1025,18 +1046,18 @@ fn scan_tools_tree(
                 // Match case-insensitively: on case-insensitive filesystems
                 // Cargo may load `cargo.toml` or `CARGO.TOML`, so only the
                 // exact registered spelling is admitted.
-                if !registered_tools_manifests.contains(&rel) {
+                if !registered_manifests.contains(&rel) {
                     return Err(Failure::new(
                         1,
                         phase,
-                        format!("unregistered Cargo manifest under tools/: {rel}"),
+                        format!("unregistered Cargo manifest under {tree_dir}/: {rel}"),
                     ));
                 }
-            } else if lower == "cargo.lock" && !registered_tools_locks.contains(&rel) {
+            } else if lower == "cargo.lock" && !registered_locks.contains(&rel) {
                 return Err(Failure::new(
                     1,
                     phase,
-                    format!("unregistered Cargo.lock under tools/: {rel}"),
+                    format!("unregistered Cargo.lock under {tree_dir}/: {rel}"),
                 ));
             }
         }
@@ -1044,23 +1065,33 @@ fn scan_tools_tree(
     Ok(())
 }
 
+/// Walk `checkout/tools/` (when present) and reject symlinks, nested
+/// Cargo/toolchain override entries, or any unregistered `Cargo.toml` /
+/// `Cargo.lock`.
+fn scan_tools_tree(
+    checkout: &Path,
+    registered_tools_manifests: &BTreeSet<String>,
+    registered_tools_locks: &BTreeSet<String>,
+) -> Result<(), Failure> {
+    scan_excluded_tree(checkout, "tools", registered_tools_manifests, registered_tools_locks)
+}
+
 /// Verify Cargo workspace DAG containment, root Cargo/toolchain hygiene,
 /// `Cargo.lock` dependency provenance, and `trusted/root-manifest.sha256` (when
 /// present; [`check_checkout_cargo_hygiene`] also requires it): root workspace
-/// members must reside under `trusted/` (production
-/// TCB, zone 0) or `tests/` (non-trusted test/harness crates with
-/// `publish = false`, zone 1). Crates under `tools/` (untrusted tools with
-/// `publish = false`, zone 2, where `proc-macro` targets are permitted) must
-/// be listed in `workspace.exclude` so they never build in the root
-/// workspace. Every `path` dependency must target a registered crate
-/// satisfying `zone(dst) <= zone(src)` (enforcing the three-zone monotonic
-/// lattice so `trusted/` crates may never depend on `tests/` or `tools/`, and
-/// `tests/` crates may never depend on `tools/`). No member or excluded
-/// manifest may declare `[patch]` or `[replace]`. Excluded standalone
-/// `[workspace]` tools under `tools/` must pass the same zone-2 crate and
-/// `Cargo.lock` checks, and no unregistered `Cargo.toml` or `Cargo.lock` may
-/// exist under `tools/`. Each `Cargo.lock` may list without a `source` only
-/// the crates it resolves and their transitive `path` dependencies.
+/// members must reside under `trusted/` (production TCB) or `tests/`
+/// (non-trusted test/harness crates with `publish = false`). Crates under
+/// `crates/` (publishable/embeddable non-TCB libraries) and `tools/` (untrusted
+/// standalone tools with `publish = false`, where `proc-macro` targets are
+/// permitted) must be listed in `workspace.exclude` so they never build in the
+/// root workspace. Every `path` dependency must target a registered crate
+/// permitted by the four-zone monotonic lattice (`Trusted` < `{Tests, Crates}`
+/// < `Tools`). No member or excluded manifest may declare `[patch]` or
+/// `[replace]`. Excluded standalone `[workspace]` tools under `tools/` must
+/// pass the same `tools/` crate and `Cargo.lock` checks, and no unregistered
+/// `Cargo.toml` or `Cargo.lock` may exist under `crates/` or `tools/`. Each
+/// `Cargo.lock` may list without a `source` only the crates it resolves and
+/// their transitive `path` dependencies.
 ///
 /// This check reads only Cargo manifests, `Cargo.lock`,
 /// `trusted/root-manifest.sha256`, and the root build files that the root
@@ -1102,12 +1133,24 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
 
     let mut crate_entries: Vec<(String, WorkspaceZone)> = Vec::new();
     let mut excluded_single_crates: Vec<(String, WorkspaceZone)> = Vec::new();
+    let mut registered_crates_manifests = BTreeSet::new();
+    let mut registered_crates_locks = BTreeSet::new();
     let mut registered_tools_manifests = BTreeSet::new();
     let mut registered_tools_locks = BTreeSet::new();
     for member in &root_manifest.workspace.members {
         let src_zone = classify_member_zone(member)?;
-        // `validate_member_target` admits proc-macros in `tools/`, so a
-        // `tools/` crate must never build as part of the root workspace.
+        // `crates/` (publishable non-TCB libraries) and `tools/` (untrusted
+        // standalone tools where proc-macros are admitted) must never build as
+        // part of the root workspace.
+        if src_zone == WorkspaceZone::Crates {
+            return Err(Failure::new(
+                1,
+                phase,
+                format!(
+                    "crates/ crate must be in workspace.exclude, not workspace.members: {member}"
+                ),
+            ));
+        }
         if src_zone == WorkspaceZone::Tools {
             return Err(Failure::new(
                 1,
@@ -1153,7 +1196,10 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
             )?;
         } else {
             reject_cargo_toolchain_overrides(&excl_root)?;
-            if excl_zone == WorkspaceZone::Tools {
+            if excl_zone == WorkspaceZone::Crates {
+                registered_crates_manifests.insert(format!("{excl}/Cargo.toml"));
+                registered_crates_locks.insert(format!("{excl}/Cargo.lock"));
+            } else if excl_zone == WorkspaceZone::Tools {
                 registered_tools_manifests.insert(format!("{excl}/Cargo.toml"));
                 registered_tools_locks.insert(format!("{excl}/Cargo.lock"));
             }
@@ -1178,15 +1224,16 @@ fn check_cargo_boundary_with_manifest_presence(checkout: &Path) -> Result<bool, 
         verify_cargo_lock_with_mode(
             &checkout.join(excl),
             &excl_pkg_names,
-            *excl_zone == WorkspaceZone::Tools,
+            matches!(*excl_zone, WorkspaceZone::Crates | WorkspaceZone::Tools),
         )?;
     }
 
+    scan_excluded_tree(checkout, "crates", &registered_crates_manifests, &registered_crates_locks)?;
     scan_tools_tree(checkout, &registered_tools_manifests, &registered_tools_locks)?;
     // Likewise, the root `Cargo.lock` admits only root members and their
-    // transitive `path` dependencies. No root member is in `tools/`, and the
-    // lattice forbids `trusted/` or `tests/` -> `tools/`, so no excluded
-    // `tools/` crate name can enter this set.
+    // transitive `path` dependencies. No root member is in `crates/` or
+    // `tools/`, and the lattice forbids `trusted/` or `tests/` -> `crates/` or
+    // `tools/`, so no excluded crate name can enter this set.
     let root_pkg_names =
         local_package_closure(root_manifest.workspace.members.iter().map(String::as_str), &crates)?;
     verify_cargo_lock(checkout, &root_pkg_names)?;
@@ -1320,7 +1367,23 @@ mod tests {
             "unexpected lock message: {err_lock}"
         );
 
-        // `tools/` is optional, but only `NotFound` may skip its scan.
+        // `crates/` and `tools/` are optional, but only `NotFound` may skip
+        // their scans.
+        for tree_dir in ["crates", "tools"] {
+            let err_tree = scan_excluded_tree(
+                &not_a_checkout_dir,
+                tree_dir,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .unwrap_err();
+            assert_eq!(err_tree.code, 2, "unexpected {tree_dir} error: {err_tree}");
+            assert!(
+                err_tree.message.contains(&format!("cannot inspect {tree_dir}/")),
+                "unexpected {tree_dir} message: {err_tree}"
+            );
+            scan_excluded_tree(&blocked_dir, tree_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+        }
         let err_tools =
             scan_tools_tree(&not_a_checkout_dir, &BTreeSet::new(), &BTreeSet::new()).unwrap_err();
         assert_eq!(err_tools.code, 2, "unexpected tools error: {err_tools}");

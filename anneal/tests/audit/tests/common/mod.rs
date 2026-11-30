@@ -59,6 +59,8 @@ pub fn copy_cargo_workspace(root: &Path) {
         "tests/itree_diff/Cargo.toml",
         "tests/rustc-capture/Cargo.toml",
         "tests/differential/Cargo.toml",
+        "crates/exocrate/Cargo.toml",
+        "crates/exocrate/Cargo.lock",
         "tools/anneal-cpp/Cargo.toml",
         "tools/anneal-cpp/Cargo.lock",
         "tools/anneal-cpp/lower-common/Cargo.toml",

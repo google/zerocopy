@@ -10,6 +10,7 @@
 /target/
 /zerocopy/target/
 /anneal/target/
+/anneal/crates/*/target/
+/anneal/tools/*/target/
 /tools/*/target/
-/exocrate/target/
 **/.git/

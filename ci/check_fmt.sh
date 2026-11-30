@@ -28,4 +28,4 @@ zerocopy/ci/check_fmt.sh "$@"
 for manifest in anneal/tools/anneal-cpp/Cargo.toml anneal/tools/anneal-mir-eval/Cargo.toml anneal/tools/anneal-scaffold/Cargo.toml anneal/tools/anneal-spec/Cargo.toml tools/cargo-zerocopy/Cargo.toml tools/generate-readme/Cargo.toml tools/ui-runner/Cargo.toml; do
     cargo +"$NIGHTLY" fmt --manifest-path "$manifest" --all "${FMT_FLAGS[@]}" >&2
 done
-cargo +"$NIGHTLY" fmt --manifest-path exocrate/Cargo.toml "${FMT_FLAGS[@]}" >&2
+cargo +"$NIGHTLY" fmt --manifest-path anneal/crates/exocrate/Cargo.toml "${FMT_FLAGS[@]}" >&2

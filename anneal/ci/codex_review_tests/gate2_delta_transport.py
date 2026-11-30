@@ -516,6 +516,7 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             ("anneal/theory/Anneal/Basic.lean", "tier1_code"),
             ("anneal/correspondence/Anneal/MirCorrespondence/Helper.lean", "tier1_code"),
             ("anneal/tests/audit/tests/smoke.rs", "tier1_code"),
+            ("anneal/crates/exocrate/src/lib.rs", "tier1_code"),
             ("exocrate/src/lib.rs", "tier1_code"),
             ("anneal/docs/note.md", "tier0_docs"),
             ("CONTRIBUTING.md", "tier0_docs"),
@@ -1126,7 +1127,7 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             "anneal/tools/anneal-spec/Cargo.lock",
             "anneal/tools/anneal-scaffold/Cargo.lock",
             "anneal/tools/anneal-cpp/Cargo.lock",
-            "exocrate/Cargo.lock",
+            "anneal/crates/exocrate/Cargo.lock",
             "anneal/tools/anneal-mir-eval/Cargo.lock",
         ):
             with self.subTest(cache_lock=cache_lock):

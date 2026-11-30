@@ -28,6 +28,8 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
         "tests/itree_diff/Cargo.toml",
         "tests/rustc-capture/Cargo.toml",
         "tests/differential/Cargo.toml",
+        "crates/exocrate/Cargo.toml",
+        "crates/exocrate/Cargo.lock",
         "tools/anneal-cpp/Cargo.toml",
         "tools/anneal-cpp/Cargo.lock",
         "tools/anneal-cpp/lower-common/Cargo.toml",
@@ -53,23 +55,23 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
         .unwrap();
     check_cargo_boundary(&fix.root).unwrap();
 
-    fs::create_dir_all(fix.root.join("crates/untrusted-helper/src")).unwrap();
+    fs::create_dir_all(fix.root.join("misc/untrusted-helper/src")).unwrap();
     fs::write(
-        fix.root.join("crates/untrusted-helper/Cargo.toml"),
+        fix.root.join("misc/untrusted-helper/Cargo.toml"),
         b"[package]\nname = \"untrusted-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )
     .unwrap();
-    fs::write(fix.root.join("crates/untrusted-helper/src/lib.rs"), b"").unwrap();
+    fs::write(fix.root.join("misc/untrusted-helper/src/lib.rs"), b"").unwrap();
     fs::write(
         fix.root.join("Cargo.toml"),
-        b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"crates/untrusted-helper\",\n]\n",
+        b"[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"trusted/cargo-anneal\",\n    \"misc/untrusted-helper\",\n]\n",
     )
     .unwrap();
     let err_member = fix.check_expected(Some(1), Some("cargo-boundary"), Some(false)).unwrap_err();
     assert!(
-        err_member
-            .message
-            .contains("workspace member outside trusted/, tests/, or tools/: crates/untrusted-helper"),
+        err_member.message.contains(
+            "workspace member outside trusted/, tests/, crates/, or tools/: misc/untrusted-helper"
+        ),
         "unexpected error: {err_member}"
     );
 
@@ -95,12 +97,12 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
 
     fs::write(
         fix.root.join("trusted/rustc-capture/Cargo.toml"),
-        b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nuntrusted-helper = { path = \"../../crates/untrusted-helper\" }\n",
+        b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nuntrusted-helper = { path = \"../../misc/untrusted-helper\" }\n",
     )
     .unwrap();
     let err_dep = fix.check_expected(Some(1), Some("cargo-boundary"), Some(false)).unwrap_err();
     assert!(err_dep.message.contains(
-        "trusted/rustc-capture path dependency points outside trusted/, tests/, or tools/: crates/untrusted-helper"
+        "trusted/rustc-capture path dependency points outside trusted/, tests/, crates/, or tools/: misc/untrusted-helper"
     ));
 
     fs::copy(
@@ -125,14 +127,14 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
     );
     fs::write(
         fix.root.join("tests/audit/Cargo.toml"),
-        b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\nuntrusted-helper = { path = \"../../crates/untrusted-helper\" }\n",
+        b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\nuntrusted-helper = { path = \"../../misc/untrusted-helper\" }\n",
     )
     .unwrap();
     let err_test_dep =
         fix.check_expected(Some(1), Some("cargo-boundary"), Some(false)).unwrap_err();
     assert!(
         err_test_dep.message.contains(
-            "tests/audit path dependency points outside trusted/, tests/, or tools/: crates/untrusted-helper"
+            "tests/audit path dependency points outside trusted/, tests/, crates/, or tools/: misc/untrusted-helper"
         ),
         "unexpected error: {err_test_dep}"
     );
@@ -614,9 +616,10 @@ members = [
     // Case 12: Unclean member paths (bare `trusted`, `tests`, trailing `/`,
     // or non-compliant `workspace.exclude` crates) are rejected.
     for (bad_member, expected_diag) in [
-        ("trusted", "outside trusted/, tests/, or tools/: trusted"),
-        ("tests", "outside trusted/, tests/, or tools/: tests"),
-        ("tools", "outside trusted/, tests/, or tools/: tools"),
+        ("trusted", "outside trusted/, tests/, crates/, or tools/: trusted"),
+        ("tests", "outside trusted/, tests/, crates/, or tools/: tests"),
+        ("crates", "outside trusted/, tests/, crates/, or tools/: crates"),
+        ("tools", "outside trusted/, tests/, crates/, or tools/: tools"),
         ("trusted/", "unclean member path: trusted/"),
         ("tests/../trusted/audit", "unclean member path: tests/../trusted/audit"),
     ] {
@@ -1072,6 +1075,215 @@ fn enforces_three_zone_tools_cargo_boundary() {
     symlink(&hidden_dir, ws.work_dir().join("tools")).unwrap();
     assert_cargo_boundary_rejects(ws.work_dir(), "tools/ must be a regular directory");
     fs::remove_file(ws.work_dir().join("tools")).unwrap();
+
+    ws.stage().unwrap().finish(Ok(())).unwrap();
+}
+
+/// Verifies the excluded publishable/embeddable `crates/` zone
+/// (`WorkspaceZone::Crates`):
+/// - `crates/` crates may not be root `workspace.members` and must instead be
+///   excluded single crates (not `[workspace]` manifests);
+/// - `crates/` crates may be publishable (do not require `publish = false`),
+///   but forbid `proc-macro`, `build.rs`, `[patch]`, and `[replace]`;
+/// - `trusted/ -> crates/`, `tests/ -> crates/`, `crates/ -> tests/`, and
+///   `crates/ -> tools/` are rejected, while `crates/ -> trusted/` and
+///   `tools/ -> crates/` are permitted;
+/// - `crates/` requires `Cargo.lock` and must be a regular directory free of
+///   symlinks, Cargo/toolchain overrides, and unregistered `Cargo.toml` /
+///   `Cargo.lock` files in any letter case.
+#[test]
+fn enforces_four_zone_crates_cargo_boundary() {
+    use std::time::Duration;
+
+    let checkout = repo_root();
+    let mut ws =
+        anneal_testkit::WorkspaceBuilder::new("anneal-crates-zone-audit-", Duration::from_secs(10))
+            .unwrap();
+    ws.seed_minimal_audit_locks(&checkout).unwrap();
+
+    let write_base = |ws: &mut anneal_testkit::WorkspaceBuilder,
+                      members_extra: &str,
+                      exclude: &str| {
+        ws.write_work_file(
+            "Cargo.toml",
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [\n    \"trusted/rustc-capture\",\n    \"tests/audit\",\n{members_extra}]\n{exclude}"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        ws.write_work_file(
+            "trusted/rustc-capture/Cargo.toml",
+            b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        ws.write_work_file(
+            "tests/audit/Cargo.toml",
+            b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        )
+        .unwrap();
+    };
+
+    let lib_toml = |extra: &str| {
+        format!("[package]\nname = \"pub-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra}")
+    };
+    let lib_lock: &[u8] = b"version = 4\n[[package]]\nname = \"pub-lib\"\nversion = \"0.1.0\"\n";
+
+    // Excluded publishable crate under `crates/pub-lib` passes without
+    // `publish = false`, and fails closed when `Cargo.lock` is missing.
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "missing required Cargo.lock");
+    ws.write_work_file("crates/pub-lib/Cargo.lock", lib_lock).unwrap();
+    check_cargo_boundary(ws.work_dir()).unwrap();
+
+    // `crates/` crate in `workspace.members` is rejected.
+    write_base(&mut ws, "    \"crates/pub-lib\",\n", "");
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "crates/ crate must be in workspace.exclude, not workspace.members: crates/pub-lib",
+    );
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
+
+    // `[workspace]` under `crates/` is rejected.
+    ws.write_work_file("crates/pub-lib/Cargo.toml", b"[workspace]\nresolver = \"2\"\nmembers = []\n")
+        .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "disallowed [workspace] in excluded crate outside tools/: crates/pub-lib",
+    );
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+
+    // `proc-macro`, `build.rs`, `[patch]`, and `[replace]` are rejected.
+    ws.write_work_file(
+        "crates/pub-lib/Cargo.toml",
+        lib_toml("[lib]\nproc-macro = true\n").as_bytes(),
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "disallowed proc-macro target (lib.proc-macro) in crates/pub-lib/Cargo.toml",
+    );
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+
+    ws.write_work_file("crates/pub-lib/build.rs", b"fn main() {}\n").unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "disallowed build script crates/pub-lib/build.rs",
+    );
+    fs::remove_file(ws.work_dir().join("crates/pub-lib/build.rs")).unwrap();
+
+    ws.write_work_file(
+        "crates/pub-lib/Cargo.toml",
+        lib_toml("[patch.crates-io]\nrogue = { path = \"../../outside\" }\n").as_bytes(),
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "disallowed [patch] section in crates/pub-lib/Cargo.toml",
+    );
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+
+    // Lattice edges: `trusted/ -> crates/`, `tests/ -> crates/`,
+    // `crates/ -> tests/`, and `crates/ -> tools/` are all rejected.
+    ws.write_work_file(
+        "trusted/rustc-capture/Cargo.toml",
+        b"[package]\nname = \"anneal-rustc-capture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\npub-lib = { path = \"../../crates/pub-lib\" }\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "trusted/rustc-capture (Trusted) path dependency violates monotonic boundary targeting crates/pub-lib (Crates)",
+    );
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
+
+    ws.write_work_file(
+        "tests/audit/Cargo.toml",
+        b"[package]\nname = \"anneal-audit-tests\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\npub-lib = { path = \"../../crates/pub-lib\" }\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "tests/audit (Tests) path dependency violates monotonic boundary targeting crates/pub-lib (Crates)",
+    );
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
+
+    ws.write_work_file(
+        "crates/pub-lib/Cargo.toml",
+        lib_toml("[dependencies]\nanneal-audit-tests = { path = \"../../tests/audit\" }\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "crates/pub-lib (Crates) path dependency violates monotonic boundary targeting tests/audit (Tests)",
+    );
+
+    // `tools/ -> crates/` is permitted, while `crates/ -> tools/` is rejected.
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\", \"tools/helper\"]\n");
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+    ws.write_work_file(
+        "tools/helper/Cargo.toml",
+        b"[package]\nname = \"tools-helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n[dependencies]\npub-lib = { path = \"../../crates/pub-lib\" }\n",
+    )
+    .unwrap();
+    ws.write_work_file(
+        "tools/helper/Cargo.lock",
+        b"version = 4\n[[package]]\nname = \"tools-helper\"\nversion = \"0.1.0\"\n[[package]]\nname = \"pub-lib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    check_cargo_boundary(ws.work_dir()).unwrap();
+
+    ws.write_work_file(
+        "crates/pub-lib/Cargo.toml",
+        lib_toml("[dependencies]\ntools-helper = { path = \"../../tools/helper\" }\n").as_bytes(),
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "crates/pub-lib (Crates) path dependency violates monotonic boundary targeting tools/helper (Tools)",
+    );
+    fs::remove_dir_all(ws.work_dir().join("tools")).unwrap();
+    write_base(&mut ws, "", "exclude = [\"crates/pub-lib\"]\n");
+    ws.write_work_file("crates/pub-lib/Cargo.toml", lib_toml("").as_bytes()).unwrap();
+
+    // Unregistered `Cargo.toml` / `Cargo.lock`, overrides, and symlinks under
+    // `crates/` fail closed.
+    ws.write_work_file(
+        "crates/rogue/cargo.toml",
+        b"[package]\nname = \"rogue\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "unregistered Cargo manifest under crates/: crates/rogue/cargo.toml",
+    );
+    fs::remove_dir_all(ws.work_dir().join("crates/rogue")).unwrap();
+
+    ws.write_work_file("crates/pub-lib/Cargo.LOCK", lib_lock).unwrap();
+    assert_cargo_boundary_rejects(
+        ws.work_dir(),
+        "unregistered Cargo.lock under crates/: crates/pub-lib/Cargo.LOCK",
+    );
+    fs::remove_file(ws.work_dir().join("crates/pub-lib/Cargo.LOCK")).unwrap();
+
+    ws.write_work_file("crates/pub-lib/.cargo/config.toml", b"[build]\n").unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "forbidden Cargo/toolchain override");
+    fs::remove_dir_all(ws.work_dir().join("crates/pub-lib/.cargo")).unwrap();
+
+    let hidden_dir = ws.root_dir().join("hidden-crate");
+    fs::create_dir_all(&hidden_dir).unwrap();
+    symlink(&hidden_dir, ws.work_dir().join("crates/pub-lib/linked-dir")).unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "disallowed symlink under crates/");
+    fs::remove_file(ws.work_dir().join("crates/pub-lib/linked-dir")).unwrap();
+
+    // `crates/` itself must be a regular directory when present.
+    write_base(&mut ws, "", "");
+    fs::remove_dir_all(ws.work_dir().join("crates")).unwrap();
+    check_cargo_boundary(ws.work_dir()).unwrap();
+    ws.write_work_file("crates", b"not a directory\n").unwrap();
+    assert_cargo_boundary_rejects(ws.work_dir(), "crates/ must be a regular directory");
+    fs::remove_file(ws.work_dir().join("crates")).unwrap();
 
     ws.stage().unwrap().finish(Ok(())).unwrap();
 }

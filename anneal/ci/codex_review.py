@@ -660,7 +660,8 @@ DELTA_PROTECTED_SUFFIXES = (
     ".nix", ".yml", ".yaml",
 )
 DELTA_TIER1_CODE_PREFIXES = (
-    "anneal/theory/", "anneal/correspondence/", "anneal/tests/", "exocrate/",
+    "anneal/theory/", "anneal/correspondence/", "anneal/tests/",
+    "anneal/crates/", "exocrate/",
     "verification/", "zerocopy/", "src/", "tests/",
 )
 DELTA_TIER1_CODE_EXTS = (".rs", ".lean", ".toml")
