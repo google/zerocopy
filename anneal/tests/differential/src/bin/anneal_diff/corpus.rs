@@ -127,3 +127,61 @@ pub(super) fn run_corpus_subcommand(args: &[String]) -> Result<ExitCode, String>
 
     Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    #[test]
+    fn help_flags_exit_successfully_even_after_valid_flags() {
+        for case in [
+            &["run", "--help"][..],
+            &["run", "-h"],
+            &["run", "--json", "--self-check-oracle", "--help"],
+            &["run", "--json", "--self-check-oracle", "-h"],
+        ] {
+            let code = run_corpus_subcommand(&s(case)).expect("help should succeed");
+            assert_eq!(
+                format!("{code:?}"),
+                format!("{:?}", ExitCode::SUCCESS),
+                "unexpected exit code for {case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_flag_and_missing_flag_values_return_usage_errors() {
+        let unknown = run_corpus_subcommand(&s(&["run", "--bogus"])).unwrap_err();
+        assert!(unknown.contains("unknown flag \"--bogus\""), "{unknown}");
+        assert!(unknown.contains(usage()), "{unknown}");
+
+        for flag in ["--manifest", "--capture-bin", "--mir-eval-bin", "--cache-root"] {
+            let err = run_corpus_subcommand(&s(&["run", flag])).unwrap_err();
+            assert!(err.contains(flag), "missing flag name {flag} in: {err}");
+            assert!(err.contains("missing argument"), "unexpected err for {flag}: {err}");
+        }
+    }
+
+    #[test]
+    fn explicit_manifest_and_all_flags_override_default_manifest_path() {
+        let args = s(&[
+            "run",
+            "--manifest",
+            "/nonexistent/manifest.toml",
+            "--capture-bin",
+            "/nonexistent/capture",
+            "--mir-eval-bin",
+            "/nonexistent/mir-eval",
+            "--cache-root",
+            "/nonexistent/cache",
+            "--json",
+            "--self-check-oracle",
+        ]);
+        let err = run_corpus_subcommand(&args).unwrap_err();
+        assert!(err.contains("/nonexistent/manifest.toml"), "unexpected err: {err}");
+    }
+}
