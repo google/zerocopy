@@ -20,7 +20,12 @@ those terms. -->
 > `.spec-surface.golden.json` files
 > (`--spec-closure` / `proof.spec_closure`, binding `spec_closure_sha256`,
 > `specificationUserDecls`, and `specificationEnvelope` into Receipt v3 and
-> `inspect --verify-artifacts`); the contract core in
+> `inspect --verify-artifacts`), together with Ring-0 model views in
+> `Trusted.Framework.Bridge` (`ModelView`, `ModelLaw{Multi,Singleton,Empty}`,
+> and `SigStubRealizableV2`, audited via fatal `missing_model_law` warnings)
+> and `0`-TCB Rust trait bundles and primitive decoders in
+> `Specs.Rust.Prelude` (`TraitSpecBundle`, `TraitSpecLaw`, and
+> `specDecode*`); the contract core in
 > `Trusted.MirSemantics.Contract` (`EffectMask`, `FnContract`,
 > `ContractSignature`, `BodyContractSatisfied`, `ContractPreInhabited`,
 > `ContractEntry`, `ContractSpecs`, `scalarAsInt`); the standalone Rust-syntax

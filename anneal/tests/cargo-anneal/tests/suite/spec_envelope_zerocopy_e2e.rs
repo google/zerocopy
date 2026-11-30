@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use super::spec_envelope_e2e::{run_cli, run_verify, spec_module_golden};
 
-const ZEROCOPY_SOURCE_FILES: &[&str] = &[
+pub(super) const ZEROCOPY_SOURCE_FILES: &[&str] = &[
     "byte_slice.rs",
     "byteorder.rs",
     "deprecated.rs",

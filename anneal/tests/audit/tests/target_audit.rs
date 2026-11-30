@@ -182,6 +182,10 @@ mod spec_envelope_negative;
 mod spec_envelope_positive;
 #[path = "target_audit/spec_g4_vacuity.rs"]
 mod spec_g4_vacuity;
+#[path = "target_audit/spec_models_positive.rs"]
+mod spec_models_positive;
+#[path = "target_audit/spec_models_spoofs.rs"]
+mod spec_models_spoofs;
 #[path = "target_audit/spec_preflight_parse_tree.rs"]
 mod spec_preflight_parse_tree;
 #[path = "target_audit/spec_vacuity.rs"]

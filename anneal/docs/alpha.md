@@ -125,7 +125,8 @@ reconstructed source lines and SHA-256 digests byte-for-byte against the
 compiled `specification` modules, cross-checks `user_declarations` and
 `envelope_summary` against `TrustedBoundary`'s audited metadata, rejects
 non-empty `refutations` and fatal envelope warnings (`unsatisfiable_safety`,
-`vacuity_check_truncated`), and binds `spec_closure_sha256` into the receipt.
+`vacuity_check_truncated`, `missing_model_law`), and binds
+`spec_closure_sha256` into the receipt.
 For a Cargo crate with a single library or binary target and no required normal
 or build dependencies (dev-dependencies and inactive optional dependencies are
 ignored), `--manifest-path <Cargo.toml> --proof-dir <dir>` (with optional

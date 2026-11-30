@@ -254,7 +254,7 @@ pub const VALID_SPEC_USER_DECL_KINDS: &[&str] =
 
 /// Specification lint codes that are fatal on structured envelope roots.
 pub(crate) const FATAL_ENVELOPE_SPEC_WARNING_CODES: &[&str] =
-    &["vacuity_check_truncated", "unsatisfiable_safety"];
+    &["vacuity_check_truncated", "unsatisfiable_safety", "missing_model_law"];
 
 /// Author-declared item in a `TargetRole::Specification` Lean module, using
 /// only canonical module/constant identifiers and declaration kind tags.

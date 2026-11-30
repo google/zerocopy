@@ -245,7 +245,7 @@ def Expected.claim : Prop :=
     }
 }
 
-const ENVELOPE_PROOF_BODY: &str = "\
+pub(super) const ENVELOPE_PROOF_BODY: &str = "\
 prelude
 import Init.NotationExtra
 import Init.Data.List.Basic

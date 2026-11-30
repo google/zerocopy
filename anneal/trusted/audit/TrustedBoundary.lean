@@ -8440,10 +8440,106 @@ def mirSpecShape? (env : Environment) (specTy : Expr) :
   else
     none
 
+/-- Check `e` for `ModelView` bypasses outside `vv` (`0` `Kernel.whnf`). -/
+partial def badMVExpr (vv : NameSet) : Expr → Bool
+  | .mdata _ b => badMVExpr vv b
+  | .proj s i sub =>
+    (s == `Trusted.Framework.ModelView && i == 1) || badMVExpr vv sub
+  | .lam _ d b _ | .forallE _ d b _ => badMVExpr vv d || badMVExpr vv b
+  | .letE _ t v b _ => badMVExpr vv t || badMVExpr vv v || badMVExpr vv b
+  | e@(.app ..) | e@(.const ..) =>
+    let fn := peelMData e.getAppFn; let args := e.getAppArgs
+    let bad := match fn with
+      | .const `Trusted.Framework.ModelView.decodeAt _ =>
+        !(args.size >= 2 && match peelMData args[1]! with
+          | .const vc [] => vv.contains vc | _ => false)
+      | .const (.str `Trusted.Framework.ModelView sub) _ =>
+        sub != "ty" && sub != "inv" && sub != "totalDec"
+      | .const .. => false | _ => badMVExpr vv fn
+    bad || args.any (badMVExpr vv)
+  | _ => false
+/-- WHNF-free literal `MirEnvelopeSpec.laws` spine and `ModelView` gate. -/
+def auditEnvelopeModelLaws (env : Environment) (specName : Name)
+    (specConsts : List Name) (expR : NameSet) :
+    Array SpecLintWarning × Option String := Id.run do
+  let specSet : NameSet := .ofList specConsts
+  let rec peelLM : Nat → Expr → Expr
+    | 0, e => peelMData e
+    | k + 1, .mdata _ b => peelLM k b
+    | k + 1, .letE _ _ v b _ =>
+      if b.hasLooseBVar 0 then peelLM k (b.instantiate1 v) else peelLM k b
+    | _, e => e
+  let rec peelC : Nat → Expr → Expr
+    | 0, e => peelLM 64 e
+    | k + 1, r => match peelLM 64 r with
+      | e@(.const c []) =>
+        match if specSet.contains c then env.checked.get.find? c else none with
+        | some (.defnInfo dv) => peelC k dv.value | _ => e
+      | e => e
+  let rec unroll (gapOk : Bool) : Nat → Expr → Array Expr → Array Expr × Bool
+    | 0, _, acc => (acc, false)
+    | k + 1, r, acc => let e := peelC 16 r
+      match (peelMData e.getAppFn).constName?, e.getAppArgs with
+      | some ``List.nil, #[_] => (acc, true)
+      | some ``List.cons, #[_, h, t] => unroll gapOk k t (acc.push (peelC 16 h))
+      | some `Trusted.Framework.defaultMirDownstreamGaps, #[] => (acc, gapOk)
+      | _, _ => (acc, false)
+  let specVal := peelC 16 (.const specName []); let sArgs := specVal.getAppArgs
+  if (peelMData specVal.getAppFn).constName? !=
+      some `Trusted.Framework.MirEnvelopeSpec.mk || sArgs.size != 7 then
+    return (#[], some "non-literal MirEnvelopeSpec root")
+  let waived := (unroll true 256 sArgs[4]! #[]).1.foldl
+    (init := ({} : Std.HashSet String)) fun acc ge =>
+      match (peelMData ge.getAppFn).constName?, ge.getAppArgs with
+      | some `Trusted.Framework.DisclosedGap.waivedInhabitation, #[a] =>
+        if let .lit (.strVal w) := peelC 16 a then acc.insert w else acc
+      | _, _ => acc
+  let (lawElems, lawsOk) := unroll false 512 sArgs[5]! #[]
+  let mut nonSing : NameSet := {}; let mut sing : NameSet := {}
+  for elem in lawElems do
+    match (peelMData elem.getAppFn).constName?, elem.getAppArgs with
+    | some `Trusted.Framework.ModelLawMulti, #[_, v]
+    | some `Trusted.Framework.ModelLawEmpty, #[_, v] =>
+      if let .const vc [] := peelMData v then nonSing := nonSing.insert vc
+    | some `Trusted.Framework.ModelLawSingleton, #[_, v] =>
+      if let .const vc [] := peelMData v then sing := sing.insert vc
+    | _, _ => pure ()
+  let reached := (specConsts.toArray.qsort Name.lt).filter expR.contains
+  let mut vv : NameSet := {}; let mut warns : Array SpecLintWarning := #[]
+  let mkW (d m : String) : SpecLintWarning :=
+    { code := "missing_model_law", declaration := d, message := m }
+  for n in reached do
+    if let some ci := env.checked.get.find? n then
+      if (peelMData ci.type).getAppFn.constName? ==
+          some `Trusted.Framework.ModelView then
+        let d := (privateToUserName n).toString
+        let ok := match (ci.value? true).map peelMData with
+          | some v => (peelMData v.getAppFn).constName? ==
+              some `Trusted.Framework.ModelView.mk && v.getAppArgs.size == 5 &&
+            ci.levelParams.isEmpty && (nonSing.contains n || (sing.contains n &&
+              ((peelC 16 v.getAppArgs[4]!).constName? == some ``Bool.true ||
+                waived.contains d)))
+          | none => false
+        if ok then vv := vv.insert n
+        else warns := warns.push (mkW d s!"ModelView `{d}` lacks ModelLaw*")
+  for n in reached do
+    if let some ci := env.checked.get.find? n then
+      let badV := (ci.value? true).any fun val =>
+        if vv.contains n then (peelMData val).getAppArgs.any (badMVExpr vv)
+        else badMVExpr vv val
+      if badMVExpr vv ci.type || badV then
+        let owner := match privateToUserName n with
+          | u@(.str p s) => if s.startsWith "match_" || s == "_unary" ||
+              s == "_mutual" then p.toString else u.toString
+          | u => u.toString
+        warns := warns.push (mkW owner s!"`{owner}` misuses `ModelView`")
+  return (warns, if lawsOk then none else some "non-literal laws spine")
+
 /-- Run advisory anti-vacuity specification linting over the replayed target
 environment, returning sorted deduplicated [`SpecLintWarning`]s. -/
 def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
-    (authoredSpecDefs : Array Name) (subjectName specName : Name) :
+    (authoredSpecDefs : Array Name) (subjectName specName : Name)
+    (expectedReached : NameSet) (specAllConsts : List Name) :
     IO (Array SpecLintWarning) := do
   let mut warnings : Array SpecLintWarning := #[]
   -- 1. Syntactic unused user-named bindings across AST-authored `def`/`abbrev`
@@ -8602,7 +8698,10 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
           Option (Array CapturedBodySummary × Option String) := none
       let mut cur := entriesProj
       let mut done := false
-      let mut truncReason? : Option String := none
+      let (modelWarns, modelTrunc?) :=
+        auditEnvelopeModelLaws env specName specAllConsts expectedReached
+      warnings := warnings ++ modelWarns
+      let mut truncReason? : Option String := modelTrunc?
       for idx in [0:maxEntries] do
         if done then
           pure ()
@@ -10081,7 +10180,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     expectedIsMod specAllConsts expectedReached specName
   let specWarnings :=
     (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
-      specName).map SpecLintWarning.toJson
+      specName expectedReached specAllConsts).map SpecLintWarning.toJson
   let baseFields := [("theorem", toJson theoremName),
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),

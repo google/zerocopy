@@ -248,6 +248,59 @@ enforces `p.mirProfileVersion = 2`, rejecting `0` or `≥ 3` fail-closed). -/
 @[reducible] def UnitMirEnvelopeTheorem : MirEnvelope → Prop :=
   MirEnvelopeHolds .unit
 
+/-- Profile v2 value, caller-memory, and entry-argument validity. -/
+@[reducible] def SpecValidValV2 (ty : MirTy) (v : Val) (cm : CallerMemory) :=
+  checkValV2 v ty = true ∧ validCallerMemory cm = true ∧
+  refsStayInCallerMem cm ty v = true ∧
+  refsValidInMem (entryMemoryWithCaller cm) ty v = true ∧
+  spansPairwiseDisjoint (refAccessSpans ty v) = true
+noncomputable def specRefsStayInCallerMemList (cm : CallerMemory) :
+    List MirTy → List Val → Bool
+  | [], [] => true
+  | t :: ts, v :: vs =>
+    refsStayInCallerMem cm t v && specRefsStayInCallerMemList cm ts vs
+  | _, _ => false
+@[reducible] def SpecValidEntryArgsV2 (tys : List MirTy) (vs : List Val)
+    (cm : CallerMemory) : Prop :=
+  ValidEntryArgsV2 ⟨tys.length, .unit :: tys, [], false, ""⟩ ⟨vs, cm⟩ ∧
+  specRefsStayInCallerMemList cm tys vs = true
+/-- Ring-0 `Type 0` model view and signature contract realizability laws. -/
+structure ModelView (M : Type) : Type where
+  ty : MirTy
+  dec : Val → CallerMemory → Option M
+  inv : M → Prop
+  totalDec : Bool
+@[reducible] noncomputable def ModelView.decodeAt {M : Type} (V : ModelView M)
+    (v : Val) (cm : CallerMemory) : Option M :=
+  if checkValV2 v V.ty then V.dec v cm else none
+def ModelLawMulti {M : Type} (V : ModelView M) : Prop :=
+  (∃ cm v₁ m₁ v₂ m₂, SpecValidValV2 V.ty v₁ cm ∧ V.decodeAt v₁ cm = some m₁ ∧
+    V.inv m₁ ∧ SpecValidValV2 V.ty v₂ cm ∧ V.decodeAt v₂ cm = some m₂ ∧
+    V.inv m₂ ∧ m₁ ≠ m₂) ∧
+  ((!(tyHasRefV2 V.ty || tyHasRawPtrV2 V.ty) = true) →
+    ∀ v cm₁ cm₂, V.decodeAt v cm₁ = V.decodeAt v cm₂) ∧
+  (V.totalDec = true → ∀ v cm, SpecValidValV2 V.ty v cm →
+    ∃ m, V.decodeAt v cm = some m)
+def ModelLawSingleton {M : Type} (V : ModelView M) : Prop :=
+  (∃ cm v m, SpecValidValV2 V.ty v cm ∧ V.decodeAt v cm = some m ∧ V.inv m) ∧
+  (∀ cm₁ v₁ m₁ cm₂ v₂ m₂, SpecValidValV2 V.ty v₁ cm₁ →
+    V.decodeAt v₁ cm₁ = some m₁ → V.inv m₁ → SpecValidValV2 V.ty v₂ cm₂ →
+    V.decodeAt v₂ cm₂ = some m₂ → V.inv m₂ → m₁ = m₂ ∧
+      ((∃ ld, layoutOfTyV2 V.ty = some ld ∧ ld.size = 0) ∨ v₁ = v₂)) ∧
+  (V.totalDec = true → ∀ v cm, SpecValidValV2 V.ty v cm →
+    ∃ m, V.decodeAt v cm = some m)
+def ModelLawEmpty {M : Type} (V : ModelView M) : Prop :=
+  (∀ v cm, ¬ SpecValidValV2 V.ty v cm) ∧ (∀ m : M, ¬ V.inv m)
+def SigStubRealizableV2 (sig : MirSignature)
+    (c : FnContract Query Val CallerMemory) : Prop :=
+  ∀ q : Query, SpecValidEntryArgsV2 sig.params q.args q.callerMem →
+    c.effectiveBehaviorPre sig.isUnsafe q → c.effects.terminates = false ∨
+    (∃ r m, SpecValidValV2 sig.ret r m ∧ c.postReturn q r m) ∨
+    (c.effects.noUnwind = false ∧ ∃ m, validCallerMemory m = true ∧
+      c.postUnwind q m) ∨
+    (c.effects.noAbort = false ∧ ∃ m, validCallerMemory m = true ∧
+      c.postAbort q m)
+
 end Trusted.Framework
 
 namespace Trusted

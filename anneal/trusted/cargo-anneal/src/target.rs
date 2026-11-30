@@ -546,6 +546,7 @@ const VALID_SPEC_WARNING_CODES: &[&str] = &[
     "trivial_property",
     "unused_spec_binding",
     "vacuity_check_truncated",
+    "missing_model_law",
 ];
 
 /// Strict typed schema for the `"result"` payload emitted by `"target-audit"`.
