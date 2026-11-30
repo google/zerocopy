@@ -97,3 +97,150 @@ fn resolve_recursive(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{
+        super::{Elf64Spec, build_elf64_image},
+        *,
+    };
+
+    fn write_elf(path: &Path, spec: &Elf64Spec) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(path, build_elf64_image(spec)).unwrap();
+    }
+
+    fn dso(needed: &[&str], runpath: Option<&str>, rpath: Option<&str>) -> Elf64Spec {
+        Elf64Spec {
+            is_shared_object: true,
+            pt_interp: None,
+            dt_needed: needed.iter().map(|s| (*s).to_owned()).collect(),
+            dt_runpath: runpath.map(str::to_owned),
+            dt_rpath: rpath.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn origin_expansion_colon_splitting_and_search_order() {
+        assert_eq!(
+            expand_origin("::/opt/a:$ORIGIN/lib:${ORIGIN}/lib2::", Path::new("/app/bin/exe")),
+            vec![
+                PathBuf::from("/opt/a"),
+                PathBuf::from("/app/bin/lib"),
+                PathBuf::from("/app/bin/lib2"),
+            ]
+        );
+        assert!(expand_origin("::", Path::new("/a/exe")).is_empty());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let d1 = tmp.path().join("first");
+        let d2 = tmp.path().join("second");
+        write_elf(&d1.join("liba.so"), &dso(&[], None, None));
+        write_elf(&d2.join("liba.so"), &dso(&[], None, None));
+
+        let exe = tmp.path().join("exe");
+        let mut spec = dso(&["liba.so"], Some("::$ORIGIN/first:${ORIGIN}/second::"), None);
+        spec.is_shared_object = false;
+        write_elf(&exe, &spec);
+        assert_eq!(resolve_elf64_dependency_closure(&exe).unwrap(), vec![d1.join("liba.so")]);
+
+        // Empty `::` segments must not resolve relative to `.`.
+        let empty_only = tmp.path().join("empty_exe");
+        let mut e_spec = dso(&["Cargo.toml"], Some("::"), None);
+        e_spec.is_shared_object = false;
+        write_elf(&empty_only, &e_spec);
+        let err = resolve_elf64_dependency_closure(&empty_only).unwrap_err();
+        assert!(err.contains("search_dirs=[]"), "{err}");
+    }
+
+    #[test]
+    fn runpath_vs_rpath_precedence_and_ancestor_propagation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (rpath_d, runpath_d, mid_d, child_rp) = (
+            tmp.path().join("root_rpath"),
+            tmp.path().join("root_runpath"),
+            tmp.path().join("mid_rpath"),
+            tmp.path().join("child_runpath"),
+        );
+
+        // `DT_RUNPATH` supersedes `own_rpath` and blocks `ancestor_rpaths`
+        // propagation.
+        write_elf(&rpath_d.join("liba.so"), &dso(&[], None, None));
+        write_elf(&rpath_d.join("libb.so"), &dso(&[], None, None));
+        write_elf(&runpath_d.join("liba.so"), &dso(&["libb.so"], None, None));
+        let root_rp_and_run = tmp.path().join("root_both");
+        write_elf(
+            &root_rp_and_run,
+            &dso(&["liba.so"], Some(runpath_d.to_str().unwrap()), Some(rpath_d.to_str().unwrap())),
+        );
+        let err = resolve_elf64_dependency_closure(&root_rp_and_run).unwrap_err();
+        assert!(err.contains("could not resolve libb.so"), "{err}");
+
+        // Without `DT_RUNPATH`: `own_rpath` beats `ancestor_rpaths`, and
+        // ancestors propagate two hops (`root` -> `mid` -> `leaf` -> `grand`).
+        write_elf(&mid_d.join("liborder.so"), &dso(&[], None, None));
+        write_elf(&rpath_d.join("liborder.so"), &dso(&[], None, None));
+        write_elf(&rpath_d.join("libgrand.so"), &dso(&[], None, None));
+        write_elf(&rpath_d.join("libleaf.so"), &dso(&["libgrand.so"], None, None));
+        write_elf(
+            &rpath_d.join("libmid.so"),
+            &dso(&["liborder.so", "libleaf.so"], None, Some(mid_d.to_str().unwrap())),
+        );
+        let root_rpath_only = tmp.path().join("root_rpath_only");
+        write_elf(&root_rpath_only, &dso(&["libmid.so"], None, Some(rpath_d.to_str().unwrap())));
+        assert_eq!(
+            resolve_elf64_dependency_closure(&root_rpath_only).unwrap(),
+            vec![
+                rpath_d.join("libmid.so"),
+                mid_d.join("liborder.so"),
+                rpath_d.join("libleaf.so"),
+                rpath_d.join("libgrand.so"),
+            ]
+        );
+
+        // Child with `DT_RUNPATH` ignores `ancestor_rpaths` from `DT_RPATH`
+        // root.
+        fs::create_dir_all(&child_rp).unwrap();
+        write_elf(
+            &rpath_d.join("libchild.so"),
+            &dso(&["liborder.so"], Some(child_rp.to_str().unwrap()), None),
+        );
+        let root_child_rp = tmp.path().join("root_child_runpath");
+        write_elf(&root_child_rp, &dso(&["libchild.so"], None, Some(rpath_d.to_str().unwrap())));
+        let child_err = resolve_elf64_dependency_closure(&root_child_rp).unwrap_err();
+        assert!(child_err.contains("could not resolve liborder.so"), "{child_err}");
+    }
+
+    #[test]
+    fn diamond_dedup_directory_skip_and_missing_soname_diagnostic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (d1, d2, empty) = (tmp.path().join("d1"), tmp.path().join("d2"), tmp.path().join("e"));
+        fs::create_dir_all(d1.join("libd.so")).unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        write_elf(&d2.join("libd.so"), &dso(&[], None, None));
+        write_elf(&d2.join("libc.so"), &dso(&[], None, None));
+        write_elf(&d1.join("liba.so"), &dso(&["libc.so"], Some(d2.to_str().unwrap()), None));
+        write_elf(&d1.join("libb.so"), &dso(&["libc.so"], Some(empty.to_str().unwrap()), None));
+
+        let search = format!("{}:{}", d1.display(), d2.display());
+        let diamond = tmp.path().join("diamond");
+        write_elf(&diamond, &dso(&["liba.so", "libb.so", "libd.so"], Some(&search), None));
+        assert_eq!(
+            resolve_elf64_dependency_closure(&diamond).unwrap(),
+            vec![d1.join("liba.so"), d1.join("libb.so"), d2.join("libd.so"), d2.join("libc.so")]
+        );
+
+        let missing_exe = tmp.path().join("missing_exe");
+        write_elf(&missing_exe, &dso(&["libmissing.so"], Some(empty.to_str().unwrap()), None));
+        let err = resolve_elf64_dependency_closure(&missing_exe).unwrap_err();
+        let expected = format!(
+            "ELF loader could not resolve libmissing.so for {} (search_dirs=[{empty:?}])",
+            missing_exe.display()
+        );
+        assert_eq!(err, expected);
+    }
+}
