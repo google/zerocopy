@@ -141,3 +141,73 @@ pub(super) fn detect_authenticated_miri_abort(
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUMMARY: &str =
+        r#"{"$message_type":"diagnostic","level":"error","message":"aborting due to 1 error"}"#;
+
+    #[test]
+    fn parse_miri_json_diagnostics_extracts_midline_and_filters_message_type() {
+        let stderr = format!(
+            "partial guest eprint!{SUMMARY}\n\
+             {{\"$message_type\":\"artifact\",\"artifact\":\"x\"}}\n\
+             error: Undefined Behavior: fake plaintext\n"
+        );
+        let parsed = parse_miri_json_diagnostics(&stderr);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].message, "aborting due to 1 error");
+    }
+
+    #[test]
+    fn diagnostic_mentions_token_checks_children_spans_and_rendered() {
+        let diag = RawMiriDiagnostic {
+            message_type: "diagnostic".into(),
+            level: "error".into(),
+            message: "msg".into(),
+            spans: vec![],
+            children: vec![RawMiriChild {
+                level: "note".into(),
+                message: "plain".into(),
+                spans: vec![RawMiriSpan { file_name: "/tok_child/lib.rs".into() }],
+            }],
+            rendered: Some("note in /tok_rendered/main.rs".into()),
+        };
+        assert!(diagnostic_mentions_token(&diag, "tok_child"));
+        assert!(diagnostic_mentions_token(&diag, "tok_rendered"));
+        assert!(!diagnostic_mentions_token(&diag, "absent_tok"));
+    }
+
+    #[test]
+    fn authenticated_ub_and_abort_detection_enforces_token_summary_and_variants() {
+        let ub = concat!(
+            r#"guest{"$message_type":"diagnostic","level":"error","#,
+            r#""message":"Undefined Behavior: deref","#,
+            r#""children":[{"level":"help","message":"performed an invalid operation, and caused Undefined Behavior"}],"#,
+            r#""rendered":"   | in /tok_ub/src.rs"}"#
+        );
+        assert_eq!(detect_authenticated_miri_ub_line(ub, Some("tok_ub")), None);
+        let ub_with_summary = format!("{ub}\n{SUMMARY}");
+        assert_eq!(detect_authenticated_miri_ub_line(&ub_with_summary, Some("")), None);
+        assert_eq!(detect_authenticated_miri_ub_line(&ub_with_summary, Some("   ")), None);
+        assert_eq!(detect_authenticated_miri_ub_line(&ub_with_summary, Some("other")), None);
+        assert_eq!(
+            detect_authenticated_miri_ub_line(&ub_with_summary, Some("tok_ub")).as_deref(),
+            Some("error: Undefined Behavior: deref")
+        );
+
+        for msg in ["abnormal termination: SIGABRT", "process: the program aborted execution"] {
+            let ab = format!(
+                r#"guest{{"$message_type":"diagnostic","level":"error","message":"{msg}","children":[{{"spans":[{{"file_name":"/tok_ab/   lib.rs"}}]}}]}}"#
+            );
+            assert!(!detect_authenticated_miri_abort(&ab, Some("tok_ab")));
+            let ab_with_summary = format!("{ab}\n{SUMMARY}");
+            assert!(!detect_authenticated_miri_abort(&ab_with_summary, Some("")));
+            assert!(!detect_authenticated_miri_abort(&ab_with_summary, Some("   ")));
+            assert!(!detect_authenticated_miri_abort(&ab_with_summary, Some("other")));
+            assert!(detect_authenticated_miri_abort(&ab_with_summary, Some("tok_ab")), "{msg}");
+        }
+    }
+}
