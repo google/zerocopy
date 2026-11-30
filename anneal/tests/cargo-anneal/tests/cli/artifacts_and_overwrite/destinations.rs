@@ -115,8 +115,13 @@ fn unclaimable_artifact_destinations_fail_before_staging_or_request_reading() {
 #[cfg(unix)]
 fn run_os(d: &Path, rt: Route, extra: &[&std::ffi::OsStr], ec: Option<&str>) -> Output {
     let mut c = command(rt, d);
-    if let Some(v) = ec {
-        c.env("ANNEAL_OLEAN_CACHE_DIR", v);
+    match ec {
+        Some(v) => {
+            c.env("ANNEAL_OLEAN_CACHE_DIR", v);
+        }
+        None => {
+            c.env_remove("ANNEAL_OLEAN_CACHE_DIR");
+        }
     }
     c.args(["verify", "--request", "req.json"]).args(extra);
     #[cfg(not(feature = "setup"))]
