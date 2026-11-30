@@ -8,6 +8,14 @@
 
 # Publish commits from `main` which pass `CI (Trusted)` to
 # google.github.io/zerocopy.
+#
+# GitHub Pages serves one site per repository, and each deployment replaces the
+# whole site. This workflow therefore assembles every site hosted there into a
+# single artifact:
+#
+# - `/`: Zerocopy's Rustdoc
+# - `/bench/`: benchmark dashboards from the `benchmark-data` branch
+# - `/anneal/`: Anneal's landing page, built from `anneal/site/`
 
 name: Publish Rustdoc on GitHub Pages
 on:
@@ -294,6 +302,28 @@ jobs:
           else
             echo "No benchmark dashboard files found to copy."
           fi
+
+      - name: Install Zola
+        uses: ./.github/actions/install-zola
+
+      - name: Build Anneal landing page
+        # Mount the landing page at `anneal/` within the Rustdoc output so that
+        # it deploys alongside the other sites. Zola refuses to build into an
+        # existing directory, so this fails rather than overwriting anything
+        # that Rustdoc emits there.
+        working-directory: anneal/site
+        env:
+          # Zola templates can read environment variables, so strip GitHub
+          # Actions cache and artifact service credentials.
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          zola build \
+            --base-url "${PAGES_BASE_URL%/}/anneal" \
+            --output-dir "${GITHUB_WORKSPACE}/zerocopy/target/doc/anneal"
 
       - name: Upload Cargo doc output to GitHub Pages
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

@@ -354,6 +354,15 @@ case "$MODE" in
       --repo-root . --check-lean --check-anchors
     "$PY_BIN" -I -B ./ci/check_phase0_tripwires.py --mode tree
     "$PY_BIN" -I -B -m unittest discover -s ci -p 'test_*.py' -v
+    site_out="$(mktemp -d "${TMPDIR:-/tmp}/anneal-site.XXXXXX")"
+    trap 'rm -rf -- "$site_out"' EXIT
+    (
+      cd site
+      zola check --skip-external-links
+      zola build \
+        --base-url https://google.github.io/zerocopy/anneal \
+        --output-dir "$site_out/anneal"
+    )
     ;;
 
   clippy)

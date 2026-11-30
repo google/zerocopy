@@ -1569,6 +1569,20 @@ def _leading_comment(path: str, lines: list[str]) -> list[str]:
                     block.append(ln.split("-->", 1)[0])
                     return block
                 block.append(ln)
+        elif i < len(lines) and lines[i].strip() == "+++":
+            # Zola TOML front matter requires `+++` on line 1; accept a leading
+            # `#` header block immediately inside a closed `+++` fence.
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            for ln in lines[j:]:
+                if not ln.lstrip().startswith("#"):
+                    break
+                block.append(ln)
+            if block and any(
+                ln.strip() == "+++" for ln in lines[j + len(block):]
+            ):
+                return block
         # Missing or unclosed: no leading comment.
         return []
     markers = {
