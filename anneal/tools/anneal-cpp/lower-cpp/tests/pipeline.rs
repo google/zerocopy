@@ -203,6 +203,8 @@ fn large_bodies_are_hoisted_into_bounded_chunks() {
     }
 }
 
+#[path = "pipeline/abi_and_bundle_guards.rs"]
+mod abi_and_bundle_guards;
 #[path = "pipeline/c_policy_and_globals.rs"]
 mod c_policy_and_globals;
 #[path = "pipeline/cxx.rs"]
