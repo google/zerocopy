@@ -205,3 +205,79 @@ pub fn verify_head_build_provenance_with(
     };
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_freshness_roundtrips_variants_and_rejects_unknown() {
+        let all = [
+            (BuildFreshness::VerifiedAtHead, "verified_at_head"),
+            (BuildFreshness::FailedOrOom, "failed_or_oom"),
+            (BuildFreshness::TimedOut, "timed_out"),
+            (BuildFreshness::Stale, "stale"),
+            (BuildFreshness::NotRun, "not_run"),
+        ];
+        for (variant, text) in all {
+            assert_eq!(variant.as_str(), text);
+            assert_eq!(BuildFreshness::parse(text), Some(variant));
+        }
+        for bad in ["VERIFIED_AT_HEAD", "unknown", ""] {
+            assert_eq!(BuildFreshness::parse(bad), None);
+        }
+    }
+
+    #[test]
+    fn sha_validators_discover_defaults_and_commit_verification() {
+        let zeros = "0".repeat(40);
+        let lo = "a".repeat(40);
+        let hi = "A".repeat(40);
+        let non_hex = format!("{}g", "a".repeat(39));
+        assert!(is_40_hex_sha(&zeros));
+        assert!(is_40_hex_sha(&lo));
+        assert!(is_40_hex_sha(&hi));
+        assert!(!is_40_hex_sha(&"a".repeat(39)));
+        assert!(!is_40_hex_sha(&"a".repeat(41)));
+        assert!(!is_40_hex_sha(&non_hex));
+
+        assert!(!is_valid_git_commit_sha(&zeros));
+        assert!(is_valid_git_commit_sha(&lo));
+        assert!(is_valid_git_commit_sha(&hi));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = TelemetryContext::discover(tmp.path());
+        assert_eq!(ctx.repo, "google/zerocopy");
+        assert_eq!(ctx.branch, "unknown");
+        assert_eq!(ctx.branch_scope, "unstable_only");
+        assert!(!ctx.exposed_on_main);
+        assert_eq!(ctx.commit_sha, zeros);
+        assert_eq!(ctx.discovered_head_sha, None);
+        assert!(!ctx.head_provenance_verified);
+        assert!(!ctx.is_verified_for_commit());
+
+        let m = Path::new(".");
+        let vp = verify_head_build_provenance_with;
+        assert!(!vp(tmp.path(), Some(&lo), m, None, None, None));
+
+        ctx.head_provenance_verified = true;
+        ctx.commit_sha = lo.clone();
+        ctx.discovered_head_sha = Some(hi);
+        assert!(ctx.is_verified_for_commit());
+
+        ctx.head_provenance_verified = false;
+        assert!(!ctx.is_verified_for_commit());
+
+        ctx.head_provenance_verified = true;
+        ctx.commit_sha = zeros.clone();
+        ctx.discovered_head_sha = Some(zeros);
+        assert!(!ctx.is_verified_for_commit());
+
+        ctx.commit_sha = lo;
+        ctx.discovered_head_sha = None;
+        assert!(!ctx.is_verified_for_commit());
+
+        ctx.discovered_head_sha = Some("b".repeat(40));
+        assert!(!ctx.is_verified_for_commit());
+    }
+}
