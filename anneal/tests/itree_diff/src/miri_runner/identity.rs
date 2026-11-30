@@ -215,3 +215,90 @@ impl MiriSysrootIdentity {
         recomputed == self.composite_sha256
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_identity(target: &str) -> MiriSysrootIdentity {
+        let d = "a".repeat(64);
+        let composite = compute_composite_miri_sha256(
+            MIRI_SYSROOT_IDENTITY_SCHEMA,
+            target,
+            "vv",
+            &d,
+            &d,
+            "mv",
+            &d,
+            Some(&d),
+            None,
+            &d,
+        );
+        MiriSysrootIdentity {
+            schema_version: MIRI_SYSROOT_IDENTITY_SCHEMA,
+            target: target.into(),
+            rustc_vv: "vv".into(),
+            rustc_bin_sha256: d.clone(),
+            rustc_host_libs_sha256: d.clone(),
+            miri_version_verbose: "mv".into(),
+            miri_bin_sha256: d.clone(),
+            cargo_bin_sha256: Some(d.clone()),
+            cargo_miri_bin_sha256: None,
+            rust_src_sha256: d,
+            composite_sha256: composite,
+        }
+    }
+
+    #[test]
+    fn ready_stamp_and_cache_dir_tag_validate_fields_and_forged_digest() {
+        let id = sample_identity("x86_64-unknown-linux-gnu");
+        assert_eq!(id.cache_dir_tag(), &id.composite_sha256[..32]);
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = dir.path().join("ready.json");
+        assert!(!id.validate_ready_stamp(&stamp));
+        fs::write(&stamp, "{bad json").unwrap();
+        assert!(!id.validate_ready_stamp(&stamp));
+        id.write_ready_stamp(&stamp).unwrap();
+        assert!(id.validate_ready_stamp(&stamp));
+        let mut other = id.clone();
+        other.miri_version_verbose = "mv2".into();
+        assert!(!other.validate_ready_stamp(&stamp));
+        let mut forged = id.clone();
+        forged.composite_sha256 = "0".repeat(64);
+        forged.write_ready_stamp(&stamp).unwrap();
+        assert!(!forged.validate_ready_stamp(&stamp));
+    }
+
+    #[test]
+    fn built_artifacts_manifest_detects_tampering_extra_files_and_bad_headers() {
+        let id = sample_identity("x86_64-unknown-linux-gnu");
+        let sys = tempfile::tempdir().unwrap();
+        let lib_dir = sys.path().join("lib/rustlib").join(&id.target).join("lib");
+        fs::create_dir_all(&lib_dir).unwrap();
+        let rlib = lib_dir.join("libcore.rlib");
+        fs::write(&rlib, b"core-v1").unwrap();
+        id.write_built_artifacts_manifest(sys.path()).unwrap();
+        assert!(id.validate_built_artifacts_manifest(sys.path()));
+        let stamp_path = sys.path().join(MIRI_BUILT_ARTIFACTS_FILE);
+        let orig_raw = fs::read_to_string(&stamp_path).unwrap();
+        let orig: MiriBuiltArtifactsManifest = serde_json::from_str(&orig_raw).unwrap();
+        for mutate in [
+            (|m| m.file_count = 0) as fn(&mut MiriBuiltArtifactsManifest),
+            |m| m.file_count = 2,
+            |m| m.schema_version += 1,
+            |m| m.target = "aarch64-unknown-linux-gnu".into(),
+            |m| m.composite_sha256 = "f".repeat(64),
+        ] {
+            let mut bad = orig.clone();
+            mutate(&mut bad);
+            fs::write(&stamp_path, serde_json::to_string_pretty(&bad).unwrap()).unwrap();
+            assert!(!id.validate_built_artifacts_manifest(sys.path()));
+        }
+        fs::write(&stamp_path, &orig_raw).unwrap();
+        fs::write(&rlib, b"core-v2").unwrap();
+        assert!(!id.validate_built_artifacts_manifest(sys.path()));
+        fs::write(&rlib, b"core-v1").unwrap();
+        fs::write(lib_dir.join("libextra.rlib"), b"extra").unwrap();
+        assert!(!id.validate_built_artifacts_manifest(sys.path()));
+    }
+}
