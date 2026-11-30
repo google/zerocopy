@@ -199,6 +199,7 @@ pub(crate) fn canonical_request_sha256(
                 | "theorem"
                 | "specification_module"
                 | "theorem_module"
+                | "spec_closure"
                 | "sources"
         ) {
             return Err(format!("unknown field `/proof/{k}` in request"));
@@ -217,6 +218,11 @@ pub(crate) fn canonical_request_sha256(
         };
     let specification_module = opt_nullable_str(proof_obj, "specification_module", "/proof")?;
     let theorem_module = opt_nullable_str(proof_obj, "theorem_module", "/proof")?;
+    let spec_closure: Option<String> = match proof_obj.get("spec_closure") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("/proof/spec_closure must be a string or null".into()),
+    };
     let raw_sources = proof_obj
         .get("sources")
         .and_then(Value::as_array)
@@ -267,14 +273,17 @@ pub(crate) fn canonical_request_sha256(
         comp_fields.push(("stdlib_crate", CanonicalField::Json(json!(stdlib))));
     }
 
-    let proof_fields: Vec<(&str, CanonicalField)> = vec![
+    let mut proof_fields: Vec<(&str, CanonicalField)> = vec![
         ("source_root", CanonicalField::Json(json!(proof_source_root))),
         ("specification", CanonicalField::Json(json!(specification))),
         ("theorem", CanonicalField::Json(json!(theorem))),
         ("specification_module", CanonicalField::Json(specification_module)),
         ("theorem_module", CanonicalField::Json(theorem_module)),
-        ("sources", CanonicalField::Raw(format_raw_array(&rendered_sources, 2))),
     ];
+    if let Some(sc) = spec_closure {
+        proof_fields.push(("spec_closure", CanonicalField::Json(json!(sc))));
+    }
+    proof_fields.push(("sources", CanonicalField::Raw(format_raw_array(&rendered_sources, 2))));
 
     let top_fields: Vec<(&str, CanonicalField)> = vec![
         ("schema_version", CanonicalField::Json(json!(1))),

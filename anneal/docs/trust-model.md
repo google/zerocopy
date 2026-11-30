@@ -120,9 +120,20 @@ flowchart TD
      `Trusted.CrateTheoremV2` or `Trusted.UnitTheoremV2` over
      `Trusted.CrateV2` (captured program plus `Trusted.MirSemantics.SpecsV2`).
      They check the same scope condition but quantify over caller memory and
-     use the Profile v2 rules (`initStateV2`, `evalStepV2`). The capture's
-     profile version, not the authored proof package, chooses the root, and
-     `targetAudit` accepts only these four canonical roots.
+     use the Profile v2 rules (`initStateV2`, `evalStepV2`).
+   - When the verification request supplies a golden specification closure
+     (`proof.spec_closure` in `request.json` or `verify rustc --spec-closure`),
+     `cargo anneal verify` selects the structured envelope roots in
+     `Trusted.Framework.Bridge` over `Trusted.Framework.MirEnvelope` (captured
+     program plus `Trusted.Framework.MirEnvelopeSpec`, selecting `MirProfileV1`
+     for Profile v1 captures or `MirProfileV2` for Profile v2 captures via
+     `mirEnvelopeModel`):
+     `Trusted.Framework.CrateMirEnvelopeTheorem` or
+     `Trusted.Framework.UnitMirEnvelopeTheorem`. The presence of a golden
+     specification closure selects the structured envelope root family, while
+     the captured artifact and requested scope—never the authored proof
+     package—choose the concrete root within that family, and `targetAudit`
+     accepts only these six canonical roots.
    - The Lean 4 kernel on the user's machine then typechecks `Proof.lean`,
      verifying that the proof term (`ConstantInfo.value?`) constructed by
      `theory/` is a valid proof of that trusted obligation.
@@ -192,12 +203,15 @@ Within the Lean 4 kernel environment, every compiled theorem
 Anneal's architecture enforces **Statement-Origin Separation** between the two:
 
 - Every constant referenced in the *statement* (`ConstantInfo.type`) of
-  `Trusted.CrateTheorem Mir.crate` (or `Trusted.UnitTheorem Mir.crate`, or
-  their Profile v2 counterparts `Trusted.CrateTheoremV2` and
-  `Trusted.UnitTheoremV2` over `Trusted.CrateV2`)
-  originates in `Trusted.*` (or the allowlisted Lean `Init.*` foundation) and
-  the generated `Mir.crate`. No definition from `theory/` ever appears in the
-  theorem statement.
+  `Trusted.CrateTheorem Mir.crate` (or `Trusted.UnitTheorem Mir.crate`, their
+  Profile v2 counterparts `Trusted.CrateTheoremV2` and `Trusted.UnitTheoremV2`
+  over `Trusted.CrateV2`, or the structured envelope roots
+  `Trusted.Framework.{Crate,Unit}MirEnvelopeTheorem` over
+  `Trusted.Framework.MirEnvelope`) originates in `Trusted.*` (or the
+  allowlisted Lean `Init.*`/`Std.*` foundation), the generated `Mir.crate` /
+  `Captured.program`, and declared `specification`-role modules. No definition
+  from `theory/` or authored `proof` modules ever appears in the theorem
+  statement.
 - Declarations from `theory/` appear only inside the *proof term*
   (`ConstantInfo.value?`). Because `anneal-audit` verifies in CI that `theory/`
   is pure, effect-free, and free of custom axioms, and the Lean 4 kernel checks
@@ -251,11 +265,14 @@ without wrapping inner small-step execution rules:
   `MirAssumedStub`, `MirRefutationEntry`) used by `MirEnvelopeTheoremV1` and
   `MirEnvelopeTheoremV2`, defines `OracleCertificate` for offline Pass-2
   correspondence, and exposes model-pinned Pass-1 roots
-  (`Trusted.MirEnvelopeTheoremV1`, `Trusted.MirEnvelopeTheoremV2`, and
-  `@[reducible]` `CrateEnvelopeTheorem`, `UnitEnvelopeTheorem`,
-  `CrateEnvelopeTheoremV2`, and `UnitEnvelopeTheoremV2` compatibility roots
-  proved equivalent to `CrateTheorem`, `UnitTheorem`, `CrateTheoremV2`, and
-  `UnitTheoremV2` in `Anneal.Framework`, with Pass-1 canaries audited in
+  (`Trusted.Framework.CrateMirEnvelopeTheorem`,
+  `Trusted.Framework.UnitMirEnvelopeTheorem`,
+  `Trusted.Framework.MirEnvelopeTheoremV1`,
+  `Trusted.Framework.MirEnvelopeTheoremV2`, and `@[reducible]`
+  `CrateEnvelopeTheorem`, `UnitEnvelopeTheorem`, `CrateEnvelopeTheoremV2`, and
+  `UnitEnvelopeTheoremV2` compatibility roots proved equivalent to
+  `CrateTheorem`, `UnitTheorem`, `CrateTheoremV2`, and `UnitTheoremV2` in
+  `Anneal.Framework`, with Pass-1 canaries audited in
   `Anneal.Framework.Canaries`). Every Pass-1 target verification root pins
   `ExecutionModel` inside `Trusted.*` (to `Trusted.Framework.MirProfileV1` or
   `Trusted.Framework.MirProfileV2`), and `Expected.lean` emission and

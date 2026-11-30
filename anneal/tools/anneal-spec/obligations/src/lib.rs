@@ -72,13 +72,19 @@ const SUCCESS_STATUSES: [&str; 4] = [
 const FAILURE_STATUSES: [&str; 4] =
     ["compiler_failed", "proof_failed", "tool_failed", "unsupported"];
 const FOUNDATION_AXIOMS: [&str; 3] = ["Classical.choice", "Quot.sound", "propext"];
-/// The Profile v1 and Profile v2 theorems, in that order, that
+/// The Profile v1, Profile v2, and MIR envelope theorems, in that order, that
 /// `audit.canonicalRoot` names on a whole-crate receipt.
-const CRATE_ROOTS: [&str; 2] =
-    ["Trusted.MirSemantics.CrateTheorem", "Trusted.MirSemantics.CrateTheoremV2"];
+const CRATE_ROOTS: [&str; 3] = [
+    "Trusted.MirSemantics.CrateTheorem",
+    "Trusted.MirSemantics.CrateTheoremV2",
+    "Trusted.Framework.CrateMirEnvelopeTheorem",
+];
 /// The same, on a selected-unit receipt.
-const UNIT_ROOTS: [&str; 2] =
-    ["Trusted.MirSemantics.UnitTheorem", "Trusted.MirSemantics.UnitTheoremV2"];
+const UNIT_ROOTS: [&str; 3] = [
+    "Trusted.MirSemantics.UnitTheorem",
+    "Trusted.MirSemantics.UnitTheoremV2",
+    "Trusted.Framework.UnitMirEnvelopeTheorem",
+];
 /// Census kinds that the ledger tracks: the definitions that selected-unit
 /// verification accepts as roots.
 const FUNCTION_KINDS: [&str; 2] = ["AssocFn", "Fn"];

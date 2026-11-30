@@ -10,10 +10,18 @@ those terms. -->
 
 > **Status: Target architecture, partly implemented.**
 >
-> **Shipped today:** out-of-line `Spec.lean` modules over the scalar MIR
-> profile (`UnitTheorem` and `CrateTheorem`; see [alpha guide](../alpha.md),
-> [`#4095`](https://github.com/google/zerocopy/issues/4095)); the contract
-> core in `Trusted.MirSemantics.Contract` (`EffectMask`, `FnContract`,
+> **Shipped today:** out-of-line `Spec.lean` modules over the scalar and
+> Profile v2 MIR profiles (`UnitTheorem`, `CrateTheorem`, `UnitTheoremV2`, and
+> `CrateTheoremV2`; see [alpha guide](../alpha.md),
+> [`#4095`](https://github.com/google/zerocopy/issues/4095)); structured
+> `Trusted.Framework.MirEnvelopeSpec` roots
+> (`Trusted.Framework.{Crate,Unit}MirEnvelopeTheorem`) gated by checked-in
+> strict-JSON `spec-surface.golden.json` and companion
+> `.spec-surface.golden.json` files
+> (`--spec-closure` / `proof.spec_closure`, binding `spec_closure_sha256`,
+> `specificationUserDecls`, and `specificationEnvelope` into Receipt v3 and
+> `inspect --verify-artifacts`); the contract core in
+> `Trusted.MirSemantics.Contract` (`EffectMask`, `FnContract`,
 > `ContractSignature`, `BodyContractSatisfied`, `ContractPreInhabited`,
 > `ContractEntry`, `ContractSpecs`, `scalarAsInt`); the standalone Rust-syntax
 > lowering (`anneal/tools/anneal-spec`); and `autoImplicit false` /
@@ -24,8 +32,9 @@ those terms. -->
 > `EffectMask.le`, the `measure`, `InvariantEnv`, `SpecEval`, and abort-related
 > parts of the §1–§2 sketches (which therefore differ from the shipped
 > definitions), assumed-contract realizability, inline `SpecEval`-based
-> contract capture, and Golden Spec Closure rendering with
-> `CODEOWNERS`/`OWNERS` governance. These are tracked under
+> contract capture, and automatic CLI Golden Spec Closure rendering/regeneration
+> (`expected_cone_sha256`) with repository `CODEOWNERS`/`OWNERS` governance.
+> These are tracked under
 > [`#4102`](https://github.com/google/zerocopy/issues/4102) and sequenced
 > after Stage 1 audited TCB accounting
 > ([`#4012`](https://github.com/google/zerocopy/issues/4012)).

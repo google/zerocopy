@@ -877,11 +877,8 @@ fn trusted_framework_link_pass1_replay_reachability_and_vetted_isolation() {
                         scopes.iter().filter(|s| !s.is_empty()).map(String::as_str).collect();
                     let raw_name = toks.next().unwrap_or("");
                     let name = raw_name.split(['(', '{', '[', ':']).next().unwrap_or("");
-                    let leaf = if name.is_empty() {
-                        format!("<unnamed_{tok}>")
-                    } else {
-                        name.to_string()
-                    };
+                    let leaf =
+                        if name.is_empty() { format!("<unnamed_{tok}>") } else { name.to_string() };
                     if prefix.is_empty() {
                         out.insert(leaf);
                     } else {
@@ -1002,7 +999,9 @@ fn trusted_framework_link_pass1_replay_reachability_and_vetted_isolation() {
                 if handwritten.contains(cur) {
                     return true;
                 }
-                let Some((parent, last)) = cur.rsplit_once('.') else { return true };
+                let Some((parent, last)) = cur.rsplit_once('.') else {
+                    return true;
+                };
                 if !(is_generated_suffix(last) || kinds.get(cur) == Some(&"constructor")) {
                     return true;
                 }
@@ -1093,4 +1092,238 @@ def main : IO Unit := do
         ),
         "{err}"
     );
+}
+
+/// Verifies `targetAudit` (`canonicalRootInfo?`) accepts
+/// `UnitMirEnvelopeTheorem` over `Trusted.Framework.MirEnvelope.mk` while
+/// rejecting unlisted/versioned/spoofed envelope roots
+/// (`UnitMirEnvelopeTheoremV1`, `CrateMirEnvelopeTheoremV2`,
+/// `SpoofMirEnvelopeTheorem`, `CrateEnvelopeTheorem`), wrong-arity
+/// `UnitMirEnvelopeTheorem`, and `Crate.mk` bundle substitution with exit code
+/// `1` in phase `"target-audit"`.
+#[test]
+fn rejects_unlisted_and_wrong_arity_envelope_canonical_roots() {
+    use anneal_audit::{
+        Checker, TargetAuditRequest, TargetBindings, TargetModule, TargetRole, sha256_bytes,
+    };
+    use anneal_testkit::{LeanAuditFixture, OleanCachePolicy};
+
+    let run_case = |canonical_root: &str,
+                    model_extra: &str,
+                    expected_body: &str,
+                    proof_body: &str| {
+        let fix = LeanAuditFixture::with_cache_policy(
+            &repo_root(),
+            "anneal-boundary-env-root-",
+            None,
+            true,
+            OleanCachePolicy::Shared,
+        )
+        .unwrap();
+        let model_src = format!(
+            "prelude\nimport Init.Data.List.Basic\n\
+             namespace Trusted.MirAst\n\
+             structure Program where\n  \
+               bodies : List Nat\n  \
+               pointerWidthBits : Nat\n  \
+               mirProfileVersion : Nat\n  \
+               entryDefId : Nat\n  \
+               scope : Nat\n  \
+               overflowChecks : Bool\n  \
+               panicStrategy : Nat\n  \
+               hasLocalPanicHandler : Bool\n\
+             end Trusted.MirAst\n\
+             namespace Trusted.Framework\n\
+             inductive ClaimShape where | forallSafety\n\
+             inductive DisclosedGap where | selectedUnitScope\n\
+             structure EffectMask where\n  \
+               terminates : Bool\n  \
+               noUnwind : Bool\n  \
+               noAbort : Bool\n\
+             structure FnContract where\n  \
+               safetyPre : Nat → Prop := fun _ => True\n  \
+               behaviorPre : Nat → Prop := fun _ => True\n  \
+               postReturn : Nat := 0\n  \
+               postUnwind : Nat := 0\n  \
+               postAbort : Nat := 0\n  \
+               effects : EffectMask\n\
+             structure MirSignature where\n  \
+               isUnsafe : Bool\n  \
+               abi : Nat := 0\n  \
+               params : List Nat := []\n  \
+               ret : Nat := 0\n\
+             structure VerifiedEntry where\n  \
+               identity : String\n  \
+               sig : MirSignature\n  \
+               contract : FnContract\n  \
+               requireInhabited : Bool := true\n\
+             structure AssumedStub where identity : String\n\
+             structure RefutationEntry where identity : String\n\
+             structure MirEnvelopeSpec where\n  \
+               entries : List VerifiedEntry := []\n  \
+               stubs : List AssumedStub := []\n  \
+               refutations : List RefutationEntry := []\n  \
+               claimShapes : List ClaimShape := []\n  \
+               gaps : List DisclosedGap := []\n  \
+               laws : List Prop := []\n  \
+               stepBounds : Trusted.MirAst.Program → List Prop := fun _ => []\n\
+             def touchEnvelopeRefs (p : Trusted.MirAst.Program) (s : MirEnvelopeSpec) : Nat :=\n  \
+               let _ := (p.mirProfileVersion, s.entries, s.stubs, s.refutations, s.claimShapes, s.gaps, s.laws, s.stepBounds p,\n    \
+                 VerifiedEntry.identity, VerifiedEntry.sig, VerifiedEntry.contract, VerifiedEntry.requireInhabited,\n    \
+                 MirSignature.isUnsafe, MirSignature.params, FnContract.safetyPre, FnContract.effects,\n    \
+                 EffectMask.terminates, EffectMask.noUnwind, EffectMask.noAbort,\n    \
+                 AssumedStub.identity, RefutationEntry.identity)\n  \
+               0\n\
+             structure MirEnvelope where\n  \
+               program : Trusted.MirAst.Program\n  \
+               specs : MirEnvelopeSpec\n\
+             {model_extra}\n\
+             end Trusted.Framework\n\
+             namespace Trusted.MirSemantics\n\
+             structure Crate where\n  \
+               program : Trusted.MirAst.Program\n  \
+               specs : Trusted.Framework.MirEnvelopeSpec\n\
+             end Trusted.MirSemantics\n"
+        );
+        let captured_src = "prelude\nimport Model\n\
+            def Captured.program : Trusted.MirAst.Program := ⟨[], 64, 1, 0, 1, false, 0, false⟩\n";
+        let spec_src = "prelude\nimport Model\n\
+            def Spec.specs : Trusted.Framework.MirEnvelopeSpec := {}\n";
+        let expected_src = format!(
+            "prelude\nimport Model\nimport Captured\nimport Spec\n\
+             def Expected.claim : Prop := {expected_body}\n"
+        );
+        let proof_src = format!(
+            "prelude\nimport Expected\n\
+             theorem Proof.verify : Expected.claim := {proof_body}\n"
+        );
+
+        let mut modules = Vec::new();
+        for (name, role, src) in [
+            ("Model", TargetRole::Model, model_src.as_str()),
+            ("Captured", TargetRole::Capture, captured_src),
+            ("Spec", TargetRole::Specification, spec_src),
+            ("Expected", TargetRole::Expected, expected_src.as_str()),
+            ("Proof", TargetRole::Proof, proof_src.as_str()),
+        ] {
+            let (path, expected_sha256) = fix.write_input_lean(name, src).unwrap();
+            modules.push(TargetModule { module: name.into(), source: path, expected_sha256, role });
+        }
+        let h = sha256_bytes(b"boundary-envelope-root");
+        let req = TargetAuditRequest {
+            modules,
+            theorem_module: "Proof".into(),
+            theorem_name: "Proof.verify".into(),
+            expected_module: "Expected".into(),
+            expected_declaration: "Expected.claim".into(),
+            canonical_root: canonical_root.into(),
+            subject_declaration: "Captured.program".into(),
+            specification_declaration: "Spec.specs".into(),
+            allow_sorry_in_proof: false,
+            bindings: TargetBindings {
+                request_sha256: h.clone(),
+                capture_sha256: h.clone(),
+                model_manifest_sha256: h.clone(),
+                specification_manifest_sha256: h,
+            },
+        };
+        let env = fix.checker_env().unwrap();
+        let mut checker = Checker::new_with_env(fix.root(), None, env).unwrap();
+        checker.run_target(&req)
+    };
+
+    // Positive control: `UnitMirEnvelopeTheorem` over `MirEnvelope.mk`.
+    let ok = run_case(
+        "Trusted.Framework.UnitMirEnvelopeTheorem",
+        "def UnitMirEnvelopeTheorem (c : MirEnvelope) : Prop :=\n  \
+           touchEnvelopeRefs c.program c.specs = 0",
+        "Trusted.Framework.UnitMirEnvelopeTheorem \
+         (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)",
+        "rfl",
+    )
+    .expect("valid UnitMirEnvelopeTheorem should pass");
+    assert_eq!(ok["canonicalRoot"], "Trusted.Framework.UnitMirEnvelopeTheorem");
+
+    // 1. Unlisted spoofed or versioned envelope roots fail
+    //    (`unexpected canonical root`).
+    for bad_root in
+        ["SpoofMirEnvelopeTheorem", "UnitMirEnvelopeTheoremV1", "CrateMirEnvelopeTheoremV2"]
+    {
+        let fq = format!("Trusted.Framework.{bad_root}");
+        let err_spoof = run_case(
+            &fq,
+            &format!(
+                "def {bad_root} (c : MirEnvelope) : Prop :=\n  \
+                   touchEnvelopeRefs c.program c.specs = 0"
+            ),
+            &format!("{fq} (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)"),
+            "rfl",
+        )
+        .unwrap_err();
+        assert_eq!(err_spoof.code, 1, "{bad_root}: {err_spoof}");
+        assert_eq!(err_spoof.phase, "target-audit", "{bad_root}: {err_spoof}");
+        assert!(
+            err_spoof.message.contains(&format!("unexpected canonical root {fq}")),
+            "{bad_root}: {err_spoof}"
+        );
+    }
+
+    // 2. Non-canonical bridge `CrateEnvelopeTheorem` fails closed.
+    let err_bridge = run_case(
+        "Trusted.Framework.CrateEnvelopeTheorem",
+        "def CrateEnvelopeTheorem (c : MirEnvelope) : Prop :=\n  \
+           touchEnvelopeRefs c.program c.specs = 0",
+        "Trusted.Framework.CrateEnvelopeTheorem \
+         (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs)",
+        "rfl",
+    )
+    .unwrap_err();
+    assert_eq!(err_bridge.code, 1, "{err_bridge}");
+    assert_eq!(err_bridge.phase, "target-audit", "{err_bridge}");
+    assert!(
+        err_bridge
+            .message
+            .contains("unexpected canonical root Trusted.Framework.CrateEnvelopeTheorem"),
+        "{err_bridge}"
+    );
+
+    // 3. Wrong-arity `UnitMirEnvelopeTheorem` (`MirEnvelope → Nat → Prop`)
+    //    fails closed as `canonicalRoot (MirEnvelope.mk ...)` is not `Prop`.
+    let err_arity = run_case(
+        "Trusted.Framework.UnitMirEnvelopeTheorem",
+        "def UnitMirEnvelopeTheorem (c : MirEnvelope) (_extra : Nat) : Prop :=\n  \
+           touchEnvelopeRefs c.program c.specs = 0",
+        "Trusted.Framework.UnitMirEnvelopeTheorem \
+         (Trusted.Framework.MirEnvelope.mk Captured.program Spec.specs) 0",
+        "rfl",
+    )
+    .unwrap_err();
+    assert_eq!(err_arity.code, 1, "{err_arity}");
+    assert_eq!(err_arity.phase, "target-audit", "{err_arity}");
+    assert!(
+        err_arity.message.contains("canonical root application must have type Prop"),
+        "{err_arity}"
+    );
+
+    // 4. Declaring `UnitMirEnvelopeTheorem` over legacy `Crate` rather than
+    //    `MirEnvelope` fails closed at kernel typechecking of `canonical`
+    //    (exit code 2) because `canonicalRootInfo?` pins `MirEnvelope.mk`.
+    let err_ctor = run_case(
+        "Trusted.Framework.UnitMirEnvelopeTheorem",
+        "end Trusted.Framework\n\
+         namespace Trusted.MirSemantics\n\
+         structure LegacyCrate where\n  \
+           program : Trusted.MirAst.Program\n  \
+           specs : Trusted.Framework.MirEnvelopeSpec\n\
+         end Trusted.MirSemantics\n\
+         namespace Trusted.Framework\n\
+         def UnitMirEnvelopeTheorem (c : Trusted.MirSemantics.LegacyCrate) : Prop :=\n  \
+           touchEnvelopeRefs c.program c.specs = 0",
+        "Trusted.Framework.UnitMirEnvelopeTheorem \
+         (Trusted.MirSemantics.LegacyCrate.mk Captured.program Spec.specs)",
+        "rfl",
+    )
+    .unwrap_err();
+    assert_eq!(err_ctor.code, 2, "{err_ctor}");
+    assert!(err_ctor.message.contains("canonical root type check"), "{err_ctor}");
 }

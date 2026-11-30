@@ -197,3 +197,43 @@ fn overlapping_contracts_require_matching_receipts_and_ratchet_catches_loss() {
     let parsed_nul = Request::from_json(&req_with_nul).unwrap();
     assert!(parsed_nul.request_sha256.is_some());
 }
+
+#[test]
+fn request_spec_closure_participates_in_canonical_request_sha256() {
+    let base_req = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": ".",
+            "crate_root": "lib.rs",
+            "crate_name": "demo",
+            "source_files": ["lib.rs"],
+        },
+        "scope": {"kind": "selected_unit", "roots": ["a"]},
+        "proof": {
+            "source_root": ".",
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"},
+            ],
+        },
+    });
+    let sha_none = Request::from_json(&base_req).unwrap().request_sha256.unwrap();
+
+    let mut null_req = base_req.clone();
+    null_req["proof"]["spec_closure"] = Value::Null;
+    assert_eq!(
+        Request::from_json(&null_req).unwrap().request_sha256.as_deref(),
+        Some(sha_none.as_str())
+    );
+
+    let mut sc_req = base_req.clone();
+    sc_req["proof"]["spec_closure"] = json!("spec-surface.golden.json");
+    let sha_sc = Request::from_json(&sc_req).unwrap().request_sha256.unwrap();
+    assert_ne!(sha_sc, sha_none);
+
+    let mut bad_req = base_req;
+    bad_req["proof"]["spec_closure"] = json!(42);
+    assert!(Request::from_json(&bad_req).unwrap_err().contains("/proof/spec_closure"));
+}
