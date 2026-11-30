@@ -189,3 +189,83 @@ impl_nonzero_trace_capture!(
     NonZeroI128 => i128,
     NonZeroIsize => isize,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cap<T: TraceCapture, const N: usize>(v: &T) -> ([Option<u8>; N], String) {
+        let mut buf = [None; N];
+        v.write_captured_bytes(&mut buf);
+        (buf, v.trace_repr())
+    }
+
+    fn bad_bits<T: core::fmt::Debug>(res: Result<T, ScheduleError>, ctx: &str, sub: &str) {
+        let Err(ScheduleError::InvalidBitPattern { context, reason }) = res else {
+            panic!("expected InvalidBitPattern({ctx}), got {res:?}");
+        };
+        assert_eq!(context, ctx);
+        assert!(reason.contains(sub), "missing `{sub}` in `{reason}`");
+    }
+
+    fn size_err(context: &str, expected: usize, actual: usize) -> ScheduleError {
+        ScheduleError::PayloadSizeMismatch { context: context.into(), expected, actual }
+    }
+
+    #[test]
+    fn bool_capture_and_schedule_decode_enforce_bit_patterns_and_bounds() {
+        true.write_captured_bytes(&mut []);
+        let mut dst = [None, Some(9)];
+        true.write_captured_bytes(&mut dst);
+        assert_eq!(dst, [Some(1), Some(9)]);
+        assert_eq!(cap::<_, 1>(&false), ([Some(0)], "false".into()));
+        assert_eq!(true.trace_repr(), "true");
+        assert_eq!(bool::from_schedule_bytes(&[0]), Ok(false));
+        assert_eq!(bool::from_schedule_bytes(&[1]), Ok(true));
+        assert_eq!(bool::from_schedule_bytes(&[]), Err(size_err("bool", 1, 0)));
+        bad_bits(bool::from_schedule_bytes(&[2]), "bool", "0x02");
+    }
+
+    #[test]
+    fn char_and_ordering_capture_and_schedule_decode_enforce_encodings_and_ranges() {
+        assert_eq!(cap::<_, 4>(&'a'), ([Some(97), Some(0), Some(0), Some(0)], "char(97)".into()));
+        assert_eq!(char::from_schedule_bytes(&('a' as u32).to_le_bytes()), Ok('a'));
+        assert_eq!(char::from_schedule_bytes(&[97]), Err(size_err("char", 4, 1)));
+        for bad in [0xD800u32, 0x0011_0000] {
+            let b = bad.to_le_bytes();
+            bad_bits(char::from_schedule_bytes(&b), "char", &format!("{bad:#010x}"));
+        }
+
+        use core::cmp::Ordering::{self, Equal, Greater, Less};
+        for (ord, byte, repr) in
+            [(Less, 0xffu8, "Less"), (Equal, 0, "Equal"), (Greater, 1, "Greater")]
+        {
+            assert_eq!(cap::<_, 1>(&ord), ([Some(byte)], repr.into()));
+            assert_eq!(Ordering::from_schedule_bytes(&[byte]), Ok(ord));
+        }
+        assert_eq!(Ordering::from_schedule_bytes(&[]), Err(size_err("Ordering", 1, 0)));
+        for (bad, signed) in [(0x02u8, "2"), (0xfeu8, "-2")] {
+            bad_bits(Ordering::from_schedule_bytes(&[bad]), "Ordering", signed);
+        }
+    }
+
+    #[test]
+    fn nonzero_capture_and_schedule_decode_rewrite_size_context_and_reject_zero() {
+        let nz32 = NonZeroU32::new(0x0102_0304).unwrap();
+        assert_eq!(cap::<_, 4>(&nz32), ([Some(4), Some(3), Some(2), Some(1)], "16909060".into()));
+        assert_eq!(NonZeroU32::from_schedule_bytes(&0x0102_0304u32.to_le_bytes()), Ok(nz32));
+        assert_eq!(NonZeroU32::from_schedule_bytes(&[1, 2]), Err(size_err("NonZeroU32", 4, 2)));
+        assert_eq!(
+            NonZeroU32::from_schedule_bytes(&[0; 4]),
+            Err(ScheduleError::InvalidBitPattern {
+                context: "NonZeroU32".into(),
+                reason: "zero is not valid for NonZero*".into()
+            })
+        );
+
+        let nz16 = NonZeroI16::new(-7).unwrap();
+        assert_eq!(cap::<_, 2>(&nz16), ([Some(0xf9), Some(0xff)], "-7".into()));
+        assert_eq!(NonZeroI16::from_schedule_bytes(&(-7i16).to_le_bytes()), Ok(nz16));
+        assert_eq!(NonZeroI16::from_schedule_bytes(&[0]), Err(size_err("NonZeroI16", 2, 1)));
+    }
+}
