@@ -211,7 +211,7 @@ fn correspondence_provenance_v3_validates_cross_checks_and_renders_all_formats()
             (false, "patched_files entry", |c| c["tcb_shims"] = json!([])),
             (false, "disagrees", |c| c["tcb_shims"][0]["sha256"] = json!("a".repeat(64))),
             (false, "no matching patched_files", |c| c["patched_files"] = json!([])),
-            (false, "seam1", |c| {
+            (false, "assumed_seams entry `seam1` is missing from tcb_shims", |c| {
                 c["tcb_shims"].as_array_mut().unwrap().pop();
             }),
             (false, "taint_reasons", |c| c["taint_reasons"] = json!([])),
@@ -231,6 +231,7 @@ fn correspondence_provenance_diff_classifies_tier_a_and_tier_b_changes() {
         (json!("b".repeat(64)), json!("12345678"));
     let (v3_c, mut v3_q) = (with_v3(&v1_a, false), with_v3(&v1_a, true));
     v3_q["correspondence_provenance"]["claim_kind"] = json!("sound_refines");
+    v3_q["correspondence_provenance"]["model_system_relation"]["direction"] = json!("forward");
     let (pa, pb) = (d.join("a.json"), d.join("b.json"));
     let run_d = |b: &Value, h: &Value, code: i32, tier: &str, fs: &[&str]| {
         fs::write(&pa, serde_json::to_vec(b).unwrap()).unwrap();
@@ -239,7 +240,11 @@ fn correspondence_provenance_diff_classifies_tier_a_and_tier_b_changes() {
         let out =
             run_inspect(&["--diff", a[0], a[1], "--format", "json", "--no-regressions"], None);
         assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
         let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(parsed.get("base_invariant_violations").is_none(), "{parsed}");
+        assert!(parsed.get("head_invariant_violations").is_none(), "{parsed}");
+        assert_eq!(parsed["has_regressions"], json!(code == 1), "{parsed}");
         let ch = parsed["changes"].as_array().unwrap();
         for f in fs {
             let k = format!("correspondence_provenance{f}");
