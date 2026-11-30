@@ -99,3 +99,151 @@ pub(super) fn validate_diagnostic_origin(obj: &Value, msg: &str) -> Result<(), S
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn plain_diagnostic_and_abort_summary_helpers_match_expected_messages() {
+        for line in [
+            "  error: Undefined Behavior: out-of-bounds  ",
+            "error: abnormal termination: panic",
+            "error: unsupported operation: inline assembly",
+            "error: internal compiler error: unexpected panic",
+        ] {
+            assert!(is_forged_plain_diagnostic_line(line), "expected match for {line:?}");
+        }
+        assert!(!is_forged_plain_diagnostic_line("error: mismatched types"));
+        assert!(!is_forged_plain_diagnostic_line("note: Undefined Behavior"));
+
+        assert!(is_abort_summary_message("aborting due to 2 previous errors"));
+        assert!(!is_abort_summary_message("error: aborting due to 1 previous error"));
+        assert!(!is_abort_summary_message("aborting due to fatal error"));
+    }
+
+    #[test]
+    fn diag_path_normalization_isolated_and_harness_like_checks() {
+        assert_eq!(normalize_diag_path(r"a\h\harness.rs"), "a/h/harness.rs");
+        assert!(path_matches_isolated_harness("h/harness.rs"));
+        assert!(path_matches_isolated_harness("/tmp/work/h/harness.rs"));
+        assert!(path_matches_isolated_harness(r"a\h\harness.rs"));
+        assert!(!path_matches_isolated_harness("harness.rs"));
+        assert!(!path_matches_isolated_harness("xh/harness.rs"));
+
+        for path in [
+            "harness.rs",
+            "harness_foo.rs",
+            "fuzz_miri_harness_1.rs",
+            "sec_0/foo.rs",
+            "a/sec_1/foo.rs",
+            r"a\sec_1\foo.rs",
+            r"dir\harness_2.rs",
+        ] {
+            assert!(is_harness_like_diag_path(path), "expected harness-like: {path}");
+        }
+        for path in ["src/lib.rs", "a/my_sec_1/foo.rs", "a/my_harness.rs"] {
+            assert!(!is_harness_like_diag_path(path), "unexpected harness-like: {path}");
+        }
+    }
+
+    #[test]
+    fn backtrace_note_parses_active_harness_frames() {
+        assert!(backtrace_note_references_active_harness(
+            "stack backtrace:\n  0: foo\n  at /tmp/h/harness.rs:12:5: something",
+        ));
+        assert!(backtrace_note_references_active_harness("stack backtrace:\n  at h\\harness.rs:9"));
+        assert!(!backtrace_note_references_active_harness(
+            "note: stack backtrace:\n  at /tmp/h/harness.rs:12:5: something",
+        ));
+        assert!(!backtrace_note_references_active_harness(
+            "stack backtrace:\n  at /tmp/other/harness.rs:12:5: something",
+        ));
+        assert!(!backtrace_note_references_active_harness(
+            "stack backtrace:\n  at /tmp/h/harness.rs:bad:5",
+        ));
+    }
+
+    #[test]
+    fn validate_diagnostic_origin_enforces_schema_paths_backtraces_and_ice_exemption() {
+        let e = validate_diagnostic_origin(&json!({}), "ub").unwrap_err();
+        assert!(e.contains("missing diagnostic spans array"), "{e}");
+
+        let e = validate_diagnostic_origin(&json!({"spans": []}), "ub").unwrap_err();
+        assert!(e.contains("missing diagnostic children array"), "{e}");
+
+        let e =
+            validate_diagnostic_origin(&json!({"spans": [], "children": []}), "ub").unwrap_err();
+        assert!(e.contains("missing diagnostic rendered text"), "{e}");
+
+        let e = validate_diagnostic_origin(
+            &json!({"spans": [{}], "children": [], "rendered": "x"}),
+            "ub",
+        )
+        .unwrap_err();
+        assert!(e.contains("diagnostic span missing file_name"), "{e}");
+
+        for bad in [
+            "harness.rs",
+            "harness_foo.rs",
+            "fuzz_miri_harness_1.rs",
+            "sec_0/foo.rs",
+            "a/sec_1/foo.rs",
+        ] {
+            let e = validate_diagnostic_origin(
+                &json!({
+                    "spans": [{"file_name": "h/harness.rs"}, {"file_name": bad}],
+                    "children": [],
+                    "rendered": "x"
+                }),
+                "ub",
+            )
+            .unwrap_err();
+            assert!(e.contains("does not match isolated harness path"), "{bad}: {e}");
+        }
+
+        let e = validate_diagnostic_origin(
+            &json!({"spans": [{"file_name": "std/ptr.rs"}], "children": [], "rendered": "x"}),
+            "ub",
+        )
+        .unwrap_err();
+        assert!(e.contains("lacked stack frame or span"), "{e}");
+
+        let e = validate_diagnostic_origin(
+            &json!({
+                "spans": [{"file_name": "std/ptr.rs"}],
+                "children": [{"level": "help", "message": "stack backtrace:\n  at /tmp/h/harness.rs:1:1: x"}],
+                "rendered": "x"
+            }),
+            "ub",
+        )
+        .unwrap_err();
+        assert!(e.contains("lacked stack frame or span"), "{e}");
+
+        assert!(validate_diagnostic_origin(
+            &json!({"spans": [{"file_name": r"a\h\harness.rs"}], "children": [], "rendered": "x"}),
+            "ub",
+        )
+        .is_ok());
+
+        assert!(validate_diagnostic_origin(
+            &json!({
+                "spans": [{"file_name": "std/ptr.rs"}],
+                "children": [{"level": "note", "message": "stack backtrace:\n  at /tmp/h/harness.rs:12:5: something"}],
+                "rendered": "x"
+            }),
+            "ub",
+        )
+        .is_ok());
+
+        assert!(
+            validate_diagnostic_origin(
+                &json!({"spans": [], "children": [], "rendered": "ice"}),
+                "internal compiler error: broken",
+            )
+            .is_ok()
+        );
+    }
+}
