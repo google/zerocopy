@@ -41,6 +41,8 @@ from alpha_release import (
     resolve_and_validate,
     stamp_manifests,
     toolchain_tag_and_url,
+    user_agent_for_repo,
+    validate_repo_slug,
     verify_crate_file,
     verify_published_crate,
 )
@@ -69,8 +71,9 @@ def _make_crate_bytes(
     manifest_mode: int = 0o644,
     extra_members: tuple[tuple[str, bytes, int, bytes], ...] = (),
     omit_member: str | None = None,
+    repo_slug: str = "google/zerocopy",
 ) -> bytes:
-    _, url = toolchain_tag_and_url(commit, sha256)
+    _, url = toolchain_tag_and_url(commit, sha256, repo_slug=repo_slug)
     lock_ver = version if lock_version is None else lock_version
     orig_toml = (
         '[package]\n'

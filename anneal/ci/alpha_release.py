@@ -47,8 +47,10 @@ LOCK_ENTRY_PREFIX = '[[package]]\nname = "cargo-anneal"\nversion = '
 
 CRATES_API_URL = "https://crates.io/api/v1/crates/cargo-anneal"
 STATIC_CRATES_PREFIX = "https://static.crates.io/crates/cargo-anneal"
+DEFAULT_REPO_SLUG = "google/zerocopy"
+REPO_SLUG_RE = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 USER_AGENT = (
-    "zerocopy-anneal-release/1.0 (+https://github.com/google/zerocopy)"
+    f"zerocopy-anneal-release/1.0 (+https://github.com/{DEFAULT_REPO_SLUG})"
 )
 HTTP_TIMEOUT_SECONDS = 15.0
 HTTP_RETRY_BACKOFF_SECONDS = (2.0, 5.0)
@@ -171,15 +173,31 @@ def parse_anneal_prerelease_version(version: str):
     return semver
 
 
-def toolchain_tag_and_url(commit: str, sha256: str) -> tuple[str, str]:
+def validate_repo_slug(repo_slug: str, *, label: str = "repo_slug") -> str:
+    """Validate a GitHub `owner/repo` slug with safe path segments."""
+    if not isinstance(repo_slug, str) or not REPO_SLUG_RE.fullmatch(repo_slug):
+        raise ValueError(f"invalid GitHub {label}: {repo_slug!r}")
+    owner, repo = repo_slug.split("/", 1)
+    if owner in (".", "..") or repo in (".", ".."):
+        raise ValueError(f"invalid GitHub {label} path segment: {repo_slug!r}")
+    return repo_slug
+
+
+def user_agent_for_repo(repo_slug: str = DEFAULT_REPO_SLUG) -> str:
+    """Build the crates.io HTTP User-Agent for `repo_slug`."""
+    safe_slug = validate_repo_slug(repo_slug)
+    return f"zerocopy-anneal-release/1.0 (+https://github.com/{safe_slug})"
+
+
+def toolchain_tag_and_url(
+    commit: str, sha256: str, *, repo_slug: str = DEFAULT_REPO_SLUG
+) -> tuple[str, str]:
     """Return `(tag, url)` for commit `commit` and archive digest `sha256`."""
     validate_commit_sha(commit, label="commit")
     validate_nonzero_sha256(sha256, label="sha256")
+    safe_slug = validate_repo_slug(repo_slug)
     tag = f"anneal-toolchain-{commit[:12]}-{sha256[:16]}"
-    url = (
-        f"https://github.com/google/zerocopy/releases/download/{tag}/"
-        f"{ASSET_NAME}"
-    )
+    url = f"https://github.com/{safe_slug}/releases/download/{tag}/{ASSET_NAME}"
     return tag, url
 
 
@@ -393,9 +411,11 @@ def inspect_crate_archive(
     version: str,
     expected_commit: str | None = None,
     expected_sha256: str | None = None,
+    repo_slug: str = DEFAULT_REPO_SLUG,
 ) -> CrateInspection:
     """Validate a `cargo-anneal-<version>.crate` archive purely in memory."""
     parse_anneal_prerelease_version(version)
+    safe_slug = validate_repo_slug(repo_slug)
     if expected_commit is not None:
         validate_commit_sha(expected_commit, label="expected_commit")
     if expected_sha256 is not None:
@@ -562,7 +582,9 @@ def inspect_crate_archive(
 
     exo_entry = orig_ast["package"]["metadata"]["exocrate"][0]
     sha256 = exo_entry.get("sha256", "")
-    tag, expected_url = toolchain_tag_and_url(commit, sha256)
+    tag, expected_url = toolchain_tag_and_url(
+        commit, sha256, repo_slug=safe_slug
+    )
     if exo_entry != {
         "os": "linux",
         "arch": "x86_64",
@@ -630,6 +652,7 @@ def _http_get_bytes(
     *,
     max_bytes: int = MAX_COMPRESSED_CRATE_BYTES,
     sleep_fn: Callable[[float], None] = time.sleep,
+    user_agent: str = USER_AGENT,
 ) -> tuple[int, bytes]:
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc not in (
@@ -639,7 +662,7 @@ def _http_get_bytes(
         raise ValueError(f"unexpected HTTP URL host: {url!r}")
     opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
     headers = {
-        "User-Agent": USER_AGENT,
+        "User-Agent": user_agent,
         "Cache-Control": "no-cache",
     }
     attempts = len(HTTP_RETRY_BACKOFF_SECONDS) + 1
@@ -754,6 +777,7 @@ def _verify_published_crate_bytes(
     expected_commit: str | None,
     expected_sha256: str | None,
     expected_source_sha256: str | None,
+    repo_slug: str = DEFAULT_REPO_SLUG,
 ) -> CrateInspection:
     """Verify a downloaded `.crate` against its crates.io checksum and parity."""
     actual_checksum = hashlib.sha256(crate_bytes).hexdigest()
@@ -767,6 +791,7 @@ def _verify_published_crate_bytes(
         version=version,
         expected_commit=expected_commit,
         expected_sha256=expected_sha256,
+        repo_slug=repo_slug,
     )
     if (
         expected_source_sha256 is not None
@@ -817,6 +842,7 @@ def resolve_and_validate(
     expected_sha256: str | None = None,
     expected_source_sha256: str | None = None,
     wait_for_prior_tags_seconds: int = 0,
+    repo_slug: str = DEFAULT_REPO_SLUG,
     http_get: Callable[[str], tuple[int, bytes]] | None = None,
     fetch_refs: Callable[[Path], None] = _fetch_origin_refs,
     clock: Callable[[], float] = time.monotonic,
@@ -826,6 +852,7 @@ def resolve_and_validate(
     if not repo.is_dir():
         raise ValueError(f"missing repository directory: {repo}")
     new_semver = parse_anneal_prerelease_version(version)
+    safe_slug = validate_repo_slug(repo_slug)
     validate_commit_sha(default_sha, label="default_sha")
     explicit_commit = (
         validate_commit_sha(commit, label="commit") if commit else None
@@ -846,7 +873,9 @@ def resolve_and_validate(
         raise ValueError("wait_for_prior_tags_seconds must be non-negative")
 
     get_bytes = http_get or (
-        lambda url: _http_get_bytes(url, sleep_fn=sleep_fn)
+        lambda url: _http_get_bytes(
+            url, sleep_fn=sleep_fn, user_agent=user_agent_for_repo(safe_slug)
+        )
     )
     deadline = clock() + float(wait_for_prior_tags_seconds)
     release_tag = f"anneal-v{version}"
@@ -1025,6 +1054,7 @@ def resolve_and_validate(
             expected_commit=explicit_commit,
             expected_sha256=exp_sha256,
             expected_source_sha256=exp_source_sha256,
+            repo_slug=safe_slug,
         )
 
         try:
@@ -1237,11 +1267,16 @@ def _verify_commit_sentinel(repo: Path, commit: str) -> None:
 
 
 def stamp_manifests(
-    repo: Path, *, version: str, commit: str, sha256: str
+    repo: Path,
+    *,
+    version: str,
+    commit: str,
+    sha256: str,
+    repo_slug: str = DEFAULT_REPO_SLUG,
 ) -> tuple[str, str]:
     """Stamp `(version, sha256, url)` into a clean detached `HEAD == commit`."""
     parse_anneal_prerelease_version(version)
-    tag, url = toolchain_tag_and_url(commit, sha256)
+    tag, url = toolchain_tag_and_url(commit, sha256, repo_slug=repo_slug)
 
     head = _git_output(repo, "rev-parse", "HEAD")
     if head != commit:
@@ -1338,6 +1373,7 @@ def verify_crate_file(
     commit: str,
     sha256: str,
     expected_source_sha256: str | None = None,
+    repo_slug: str = DEFAULT_REPO_SLUG,
 ) -> str:
     """Verify `crate_path` on disk and return `crate_source_sha256`."""
     exp_source = (
@@ -1358,6 +1394,7 @@ def verify_crate_file(
         version=version,
         expected_commit=commit,
         expected_sha256=sha256,
+        repo_slug=repo_slug,
     )
     if exp_source is not None and inspected.crate_source_sha256 != exp_source:
         raise ValueError(
@@ -1374,12 +1411,14 @@ def verify_published_crate(
     sha256: str,
     expected_source_sha256: str,
     wait_seconds: int = 120,
+    repo_slug: str = DEFAULT_REPO_SLUG,
     http_get: Callable[[str], tuple[int, bytes]] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> str:
     """Download the published `.crate` and verify checksum and source parity."""
     parse_anneal_prerelease_version(version)
+    safe_slug = validate_repo_slug(repo_slug)
     validate_commit_sha(commit, label="commit")
     validate_nonzero_sha256(sha256, label="sha256")
     exp_source = validate_nonzero_sha256(
@@ -1389,7 +1428,9 @@ def verify_published_crate(
         raise ValueError("wait_seconds must be non-negative")
 
     get_bytes = http_get or (
-        lambda url: _http_get_bytes(url, sleep_fn=sleep_fn)
+        lambda url: _http_get_bytes(
+            url, sleep_fn=sleep_fn, user_agent=user_agent_for_repo(safe_slug)
+        )
     )
     crate_url = _published_crate_url(version)
     deadline = clock() + float(wait_seconds)
@@ -1423,6 +1464,7 @@ def verify_published_crate(
                     expected_commit=commit,
                     expected_sha256=sha256,
                     expected_source_sha256=exp_source,
+                    repo_slug=safe_slug,
                 )
                 return inspected.crate_source_sha256
             if dl_status != 404:
@@ -1454,6 +1496,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate version ordering and resolve target main commit.",
     )
     resolve_cmd.add_argument("--repo", type=Path, default=REPO)
+    resolve_cmd.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG)
     resolve_cmd.add_argument("--version", required=True)
     resolve_cmd.add_argument("--commit", default="")
     resolve_cmd.add_argument("--default-sha", required=True)
@@ -1467,6 +1510,7 @@ def build_parser() -> argparse.ArgumentParser:
         "toolchain-tag",
         help="Compute the commit-and-digest-addressed toolchain tag and URL.",
     )
+    tag_cmd.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG)
     tag_cmd.add_argument("--commit", required=True)
     tag_cmd.add_argument("--sha256", required=True)
 
@@ -1475,6 +1519,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stamp Cargo.toml and Cargo.lock in-place on a detached checkout.",
     )
     stamp_cmd.add_argument("--repo", type=Path, default=REPO)
+    stamp_cmd.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG)
     stamp_cmd.add_argument("--version", required=True)
     stamp_cmd.add_argument("--commit", required=True)
     stamp_cmd.add_argument("--sha256", required=True)
@@ -1484,6 +1529,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify a packaged .crate archive and print its source hash.",
     )
     verify_cmd.add_argument("--crate", required=True, type=Path)
+    verify_cmd.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG)
     verify_cmd.add_argument("--version", required=True)
     verify_cmd.add_argument("--commit", required=True)
     verify_cmd.add_argument("--sha256", required=True)
@@ -1493,6 +1539,7 @@ def build_parser() -> argparse.ArgumentParser:
         "verify-published-crate",
         help="Download and verify published .crate parity and checksum.",
     )
+    verify_pub_cmd.add_argument("--repo-slug", default=DEFAULT_REPO_SLUG)
     verify_pub_cmd.add_argument("--version", required=True)
     verify_pub_cmd.add_argument("--commit", required=True)
     verify_pub_cmd.add_argument("--sha256", required=True)
@@ -1515,11 +1562,14 @@ def main(argv: list[str] | None = None) -> None:
                 expected_sha256=args.expected_sha256,
                 expected_source_sha256=args.expected_source_sha256,
                 wait_for_prior_tags_seconds=args.wait_for_prior_tags_seconds,
+                repo_slug=args.repo_slug,
             )
             sys.stdout.write(resolved.format_github_output())
             return
         if args.subcommand == "toolchain-tag":
-            tag, url = toolchain_tag_and_url(args.commit, args.sha256)
+            tag, url = toolchain_tag_and_url(
+                args.commit, args.sha256, repo_slug=args.repo_slug
+            )
             sys.stdout.write(f"tag={tag}\nurl={url}\n")
             return
         if args.subcommand == "stamp":
@@ -1528,6 +1578,7 @@ def main(argv: list[str] | None = None) -> None:
                 version=args.version,
                 commit=args.commit,
                 sha256=args.sha256,
+                repo_slug=args.repo_slug,
             )
             return
         if args.subcommand == "verify-crate":
@@ -1537,6 +1588,7 @@ def main(argv: list[str] | None = None) -> None:
                 commit=args.commit,
                 sha256=args.sha256,
                 expected_source_sha256=args.expected_source_sha256,
+                repo_slug=args.repo_slug,
             )
             sys.stdout.write(f"{source_sha256}\n")
             return
@@ -1547,6 +1599,7 @@ def main(argv: list[str] | None = None) -> None:
                 sha256=args.sha256,
                 expected_source_sha256=args.expected_source_sha256,
                 wait_seconds=args.wait_seconds,
+                repo_slug=args.repo_slug,
             )
             sys.stdout.write(f"{source_sha256}\n")
             return

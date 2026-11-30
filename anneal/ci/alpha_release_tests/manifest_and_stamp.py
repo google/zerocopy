@@ -12,7 +12,9 @@ manifest stamping."""
 from __future__ import annotations
 
 from .support import (
+    _make_crate_bytes,
     DEV_VERSION,
+    inspect_crate_archive,
     LOCK_REL,
     MANIFEST_REL,
     parse_anneal_prerelease_version,
@@ -25,6 +27,8 @@ from .support import (
     tomllib,
     toolchain_tag_and_url,
     UNPINNED,
+    user_agent_for_repo,
+    validate_repo_slug,
 )
 
 
@@ -153,3 +157,66 @@ class ManifestAndStampCases:
                     commit=fx.initial_commit,
                     sha256=digest,
                 )
+
+    def test_repo_slug_parameterization_and_validation(self) -> None:
+        commit = "0123456789abcdef" * 2 + "01234567"
+        digest = "fedcba9876543210" * 4
+        custom_slug = "example-org/example-repo"
+
+        self.assertEqual(validate_repo_slug(custom_slug), custom_slug)
+        self.assertEqual(
+            user_agent_for_repo(custom_slug),
+            f"zerocopy-anneal-release/1.0 (+https://github.com/{custom_slug})",
+        )
+        tag, url = toolchain_tag_and_url(commit, digest, repo_slug=custom_slug)
+        self.assertEqual(
+            url,
+            f"https://github.com/{custom_slug}/releases/download/{tag}/"
+            "anneal-toolchain-linux-x86_64.tar.zst",
+        )
+
+        for bad_slug in (
+            "",
+            "google",
+            "google/",
+            "/zerocopy",
+            "google/zerocopy/extra",
+            "../zerocopy",
+            "google/..",
+            "./zerocopy",
+            "google/.",
+            "https://github.com/google/zerocopy",
+            "google/zero copy",
+        ):
+            with self.subTest(bad_slug=bad_slug), self.assertRaises(ValueError):
+                toolchain_tag_and_url(commit, digest, repo_slug=bad_slug)
+
+        with tempfile.TemporaryDirectory(prefix="anneal-stamp-slug-") as tmp:
+            fx = RepoFixture(Path(tmp))
+            _, stamped_url = stamp_manifests(
+                fx.repo,
+                version="0.2.0-alpha.7",
+                commit=fx.initial_commit,
+                sha256=digest,
+                repo_slug=custom_slug,
+            )
+            self.assertIn(f"https://github.com/{custom_slug}/releases/", stamped_url)
+
+        custom_crate = _make_crate_bytes(
+            commit=commit, sha256=digest, repo_slug=custom_slug
+        )
+        inspected = inspect_crate_archive(
+            custom_crate,
+            version="0.2.0-alpha.7",
+            expected_commit=commit,
+            expected_sha256=digest,
+            repo_slug=custom_slug,
+        )
+        self.assertEqual(inspected.toolchain_tag, tag)
+        with self.assertRaisesRegex(ValueError, "unexpected exocrate entry"):
+            inspect_crate_archive(
+                custom_crate,
+                version="0.2.0-alpha.7",
+                expected_commit=commit,
+                expected_sha256=digest,
+            )

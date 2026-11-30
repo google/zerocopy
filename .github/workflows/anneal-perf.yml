@@ -158,6 +158,7 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           REPO_REMOTE_URL: ${{ github.server_url }}/${{ github.repository }}.git
           RECORD_PATH: ${{ runner.temp }}/anneal-perf-record.json
           PROFILE_NAME: github-ubuntu-24.04-x86_64
@@ -211,6 +212,7 @@ jobs:
               --records "$publish_dir/repo/anneal/records.jsonl" \
               --budgets "$anneal_ci_dir/perf_budgets.json" \
               --profile "$PROFILE_NAME" \
+              --repo-url "${REPO_URL:-https://github.com/google/zerocopy}" \
               --output-dir "$publish_dir/repo/dashboard/anneal"
 
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

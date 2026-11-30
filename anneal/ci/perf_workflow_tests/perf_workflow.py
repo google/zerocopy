@@ -105,6 +105,11 @@ class PerfWorkflowStaticCases:
 
         publish = steps[publish_idx]
         self.assertEqual(publish["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertEqual(
+            publish["env"]["REPO_URL"],
+            "${{ github.server_url }}/${{ github.repository }}",
+        )
+        self.assertIn('--repo-url "${REPO_URL:-https://github.com/google/zerocopy}"', publish["run"])
 
         check_budgets = steps[check_idx]
         self.assertIn("perf_tracking.py check-budgets", check_budgets["run"])

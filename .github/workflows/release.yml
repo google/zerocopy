@@ -356,6 +356,7 @@ jobs:
           guard_tcb .
           python3 -I -B anneal/ci/alpha_release.py resolve-and-validate \
             --repo "$GITHUB_WORKSPACE" \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" \
             --commit "$INPUT_COMMIT" \
             --default-sha "$DEFAULT_SHA" \
@@ -435,7 +436,7 @@ jobs:
           cp "$archive" "$out"
           digest_line="$(sha256sum "$out")"
           digest="${digest_line%% *}"
-          tag_out="$(python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" toolchain-tag --commit "$COMMIT" --sha256 "$digest")"
+          tag_out="$(python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" toolchain-tag --repo-slug "$GITHUB_REPOSITORY" --commit "$COMMIT" --sha256 "$digest")"
           toolchain_tag="$(printf '%s\n' "$tag_out" | sed -n 's/^tag=//p')"
           test -n "$toolchain_tag"
           printf 'archive_sha256=%s\ntoolchain_tag=%s\n' \
@@ -772,6 +773,7 @@ jobs:
           target_src="$RUNNER_TEMP/target-src"
           python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" stamp \
             --repo "$target_src" \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" --commit "$COMMIT" --sha256 "$ARCHIVE_SHA256"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/anneal-package"
           (
@@ -786,6 +788,7 @@ jobs:
           crate_path="$CARGO_TARGET_DIR/package/cargo-anneal-$VERSION.crate"
           verify_args=(
             --crate "$crate_path"
+            --repo-slug "$GITHUB_REPOSITORY"
             --version "$VERSION"
             --commit "$COMMIT"
             --sha256 "$ARCHIVE_SHA256"
@@ -942,6 +945,7 @@ jobs:
           target_src="$RUNNER_TEMP/target-src"
           resolved="$(python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" resolve-and-validate \
             --repo "$GITHUB_WORKSPACE" \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" \
             --commit "$COMMIT" \
             --default-sha "$COMMIT" \
@@ -952,6 +956,7 @@ jobs:
           test "$already_published" = "true" -o "$already_published" = "false"
           python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" stamp \
             --repo "$target_src" \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" --commit "$COMMIT" --sha256 "$ARCHIVE_SHA256"
           (
             cd "$target_src/anneal"
@@ -964,6 +969,7 @@ jobs:
           )
           python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" verify-crate \
             --crate "$CARGO_TARGET_DIR/package/cargo-anneal-$VERSION.crate" \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" \
             --commit "$COMMIT" \
             --sha256 "$ARCHIVE_SHA256" \
@@ -983,6 +989,7 @@ jobs:
             (cd "$publish_src/anneal" && sha256sum --check --strict trusted/root-manifest.sha256)
             python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" stamp \
               --repo "$publish_src" \
+              --repo-slug "$GITHUB_REPOSITORY" \
               --version "$VERSION" --commit "$COMMIT" --sha256 "$ARCHIVE_SHA256"
             (
               cd "$publish_src/anneal"
@@ -996,6 +1003,7 @@ jobs:
               CARGO_TARGET_DIR="$publish_target" cargo package --locked --no-verify --allow-dirty -p cargo-anneal
               python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" verify-crate \
                 --crate "$publish_target/package/cargo-anneal-$VERSION.crate" \
+                --repo-slug "$GITHUB_REPOSITORY" \
                 --version "$VERSION" \
                 --commit "$COMMIT" \
                 --sha256 "$ARCHIVE_SHA256" \
@@ -1048,6 +1056,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -B "$GITHUB_WORKSPACE/anneal/ci/alpha_release.py" verify-published-crate \
+            --repo-slug "$GITHUB_REPOSITORY" \
             --version "$VERSION" \
             --commit "$COMMIT" \
             --sha256 "$ARCHIVE_SHA256" \
