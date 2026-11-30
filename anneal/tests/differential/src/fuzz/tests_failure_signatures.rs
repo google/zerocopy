@@ -187,3 +187,89 @@ pub(super) fn failure_signature_preserves_secondary_leg_mismatch_subtypes() {
     assert_eq!(sig_primary.agreement, OracleAgreementClass::UnsoundAcceptCritical);
     assert_eq!(sig_primary.mir_eval_mismatch, None);
 }
+
+#[test]
+fn miri_ub_bucket_terminal_tag_and_ub_free_classification() {
+    use MiriUbBucket as B;
+    use ObservedOutcome as O;
+    use TerminalKindTag as K;
+    use TerminalOutcome as T;
+    assert_eq!(B::classify("DIVISOR of ZERO"), B::DivisionByZero);
+    assert_eq!(B::classify("dividing MIN by -1"), B::SignedDivOverflow);
+    assert_eq!(B::classify("ARITHMETIC overflow"), B::ArithmeticOverflow);
+    assert_eq!(B::classify("OVERFLOWING shift"), B::OversizedShift);
+    assert_eq!(B::classify("entered UNREACHABLE code"), B::Unreachable);
+    assert_eq!(B::classify("invalid discriminant"), B::InvalidValue);
+    assert_eq!(B::classify("reading uninit data"), B::Uninitialized);
+    assert_eq!(B::classify("dangling pointer"), B::Other);
+
+    let u1 = MirValue::Int { int_kind: IntKind::U32, bits: 1 };
+    let z = String::new;
+    assert_eq!(K::from_terminal(&T::Returned { value: u1 }), K::Returned);
+    assert_eq!(K::from_terminal(&T::Unwound { detail: z() }), K::Unwound);
+    assert_eq!(K::from_terminal(&T::Aborted { detail: z() }), K::Aborted);
+    assert_eq!(K::from_terminal(&T::UndefinedBehavior { detail: z() }), K::UndefinedBehavior);
+    assert_eq!(K::from_terminal(&T::Unsupported { detail: z() }), K::Unsupported);
+    assert_eq!(K::from_terminal(&T::OutOfFuel { detail: z() }), K::OutOfFuel);
+
+    let f = is_miri_ub_free_outcome;
+    assert!(f(&O::Returned { value: MirValue::Unit }));
+    assert!(f(&O::Panic { detail: z() }));
+    assert!(f(&O::Unwound { detail: z() }));
+    assert!(f(&O::AbnormalAbort { detail: z() }));
+    assert!(!f(&O::UndefinedBehavior { detail: z() }));
+    assert!(!f(&O::Unsupported { detail: z() }));
+    assert!(!f(&O::InitUnsupported { detail: z() }));
+    assert!(!f(&O::OutOfFuel { detail: z() }));
+    assert!(!f(&O::ToolError { detail: z() }));
+}
+
+#[test]
+fn report_tool_error_rustc_resolution_and_minimized_verification() {
+    let r1 = ObservedOutcome::Returned { value: MirValue::Unit };
+    let tool = ObservedOutcome::ToolError { detail: "io".into() };
+    let clean = make_case(GenCategory::SafeAdmitted, r1.clone(), r1.clone(), Some(r1.clone()));
+    let has_e = report_has_any_tool_error;
+    assert!(!has_e(&clean));
+    assert!(has_e(&FuzzCaseReport { miri: tool.clone(), ..clean.clone() }));
+    assert!(has_e(&FuzzCaseReport { rustc: Some(tool.clone()), ..clean.clone() }));
+    assert!(has_e(&FuzzCaseReport { mir_eval: Some(tool.clone()), ..clean.clone() }));
+    let mut lean_cap = make_case(GenCategory::SafeAdmitted, r1.clone(), tool, Some(r1.clone()));
+    assert!(has_e(&lean_cap));
+    lean_cap.capture_rejected = Some("cap".into());
+    assert!(!has_e(&lean_cap));
+
+    let map = BTreeMap::from([("k0".into(), (r1, Some("ev".into())))]);
+    assert_eq!(resolve_rustc_case_outcome(None, "k0"), (None, None, false));
+    assert_eq!(resolve_rustc_case_outcome(Some(&map), "k0").1.as_deref(), Some("ev"));
+    assert!(resolve_rustc_case_outcome(Some(&map), "k1").2);
+    let min_v = FuzzMinimizedVerification::from_case_report(lean_cap);
+    assert_eq!(min_v.capture_rejected.as_deref(), Some("cap"));
+}
+
+#[test]
+fn validate_options_and_report_is_passing_boundaries() {
+    let r1 = ObservedOutcome::Returned { value: MirValue::Unit };
+    let c_ok = make_case(GenCategory::SafeAdmitted, r1.clone(), r1.clone(), Some(r1));
+    let val = validate_fuzz_options;
+    assert!(val(&FuzzOptions::default()).is_ok());
+    assert!(val(&FuzzOptions { cases: 0, ..Default::default() }).is_err());
+    assert!(val(&FuzzOptions { min_admission_rate: 1.1, ..Default::default() }).is_err());
+    let p = Some("a".into());
+    assert!(
+        val(&FuzzOptions { mir_eval_bin: p.clone(), mir_eval_manifest: p, ..Default::default() })
+            .is_err()
+    );
+
+    let rep: FuzzReport = serde_json::from_value(serde_json::json!({
+        "schema": "s", "alpha_notice": "a", "mir_dialect": "profile_v1", "seed": 1,
+        "capture_bin_source": "b", "capture_bin_sha256": "0", "prebuilt_overlay": "o",
+        "legs": ["rustc_compiled"], "min_admission_rate": 0.9, "gate_error": null,
+        "metrics": compute_fuzz_metrics(std::slice::from_ref(&c_ok), 0.1), "cases": [c_ok],
+    }))
+    .unwrap();
+    assert!(rep.is_passing());
+    assert!(!FuzzReport { mir_dialect: "profile_v2".into(), ..rep.clone() }.is_passing());
+    assert!(!FuzzReport { gate_error: Some("e".into()), ..rep.clone() }.is_passing());
+    assert!(!FuzzReport { min_admission_rate: 1.01, ..rep }.is_passing());
+}
