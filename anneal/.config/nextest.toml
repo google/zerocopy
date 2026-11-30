@@ -17,11 +17,13 @@ fail-fast = false
 
 # Heavy integration binaries and corpus runners that spawn multiple Lean
 # workers per test. `selected_unit_normalization_and_boundary_rejections`
-# joins them because it runs 21 sequential `cargo anneal verify` calls (7
-# full Lean verifications), taking from 74s to over 120s on CI runners.
-# Listed ahead of the general slow-test override below so overlapping tests
-# (such as correspondence checks in `boundary_audit`) keep the 60s
-# slow-timeout period.
+# (21 sequential `cargo anneal verify` calls, 7 full Lean verifications) and
+# `rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint` (11
+# sequential `cargo anneal verify` calls: 7 full Lean verifications and 4
+# rejection checks) join them because both can exceed 120s on contended CI
+# runners. Listed ahead of the general slow-test override below so
+# overlapping tests (such as correspondence checks in `boundary_audit`)
+# keep the 60s slow-timeout period.
 [[profile.default.overrides]]
 filter = 'binary(differential_oracle)'
 threads-required = 2
@@ -38,7 +40,7 @@ threads-required = 4
 slow-timeout = { period = "90s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source/) | test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)'
+filter = 'binary(boundary_audit) | binary(target_audit) | binary(profile_v2_e2e) | test(/verifies_scalar_spec_corpus|selected_unit_normalization_and_boundary_rejections|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint|spec_envelope|live_lean_compiles_and_blocks_hostile_eval_in_tier1_and_tier2|trusted_boundary_headers_rejects_forbidden_import_and_unmapped_source/) | test(/sharded_cyclic_crate_verifies_cross_shard_dag_id_tree_and_incremental_cache/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 4 }
 
