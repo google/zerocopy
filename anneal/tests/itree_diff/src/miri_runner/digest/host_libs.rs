@@ -79,3 +79,126 @@ pub(in crate::miri_runner) fn compute_rustc_host_libs_digest(
     }
     Ok(sha256_hex(&hasher.finalize()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_sysroot(root: &Path, name: &str) -> PathBuf {
+        let sr = root.join(name);
+        fs::create_dir_all(sr.join("lib")).unwrap();
+        sr
+    }
+
+    #[test]
+    fn host_lib_extension_filter_and_non_file_skip() {
+        for ok in ["libfoo.so", "libfoo.dylib", "foo.dll", "libfoo.a", "libfoo.so.1.2"] {
+            assert!(has_host_lib_extension(ok), "expected match for {ok}");
+        }
+        for bad in ["libfoo.rlib", "libfoo.rmeta", "notes.txt", "libfoo", "libfoo.so_bak"] {
+            assert!(!has_host_lib_extension(bad), "unexpected match for {bad}");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sr = mk_sysroot(tmp.path(), "sysroot");
+        let empty = compute_rustc_host_libs_digest(&sr, None).unwrap();
+        fs::create_dir_all(sr.join("lib/subdir.so")).unwrap();
+        fs::write(sr.join("lib/ignored.rlib"), b"rlib").unwrap();
+        assert_eq!(compute_rustc_host_libs_digest(&sr, None).unwrap(), empty);
+    }
+
+    #[test]
+    fn sysroot_validation_symlink_containment_and_non_utf8() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sr = mk_sysroot(tmp.path(), "sysroot");
+        fs::create_dir_all(sr.join("extra")).unwrap();
+        fs::write(sr.join("extra/in_sysroot.so"), b"internal").unwrap();
+
+        let missing_err = compute_rustc_host_libs_digest(&tmp.path().join("no-lib"), None);
+        assert!(missing_err.is_err());
+        let no_lib = tmp.path().join("no_lib_dir");
+        fs::create_dir_all(&no_lib).unwrap();
+        let no_lib_err = compute_rustc_host_libs_digest(&no_lib, None).unwrap_err();
+        assert!(no_lib_err.contains("missing sysroot `lib` directory"), "{no_lib_err}");
+
+        #[cfg(unix)]
+        {
+            use std::{
+                ffi::OsString,
+                os::unix::{ffi::OsStringExt, fs::symlink},
+            };
+
+            let backing = tmp.path().join("back");
+            let backing_trap = tmp.path().join("back2");
+            let outside = tmp.path().join("outside");
+            for d in [&backing, &backing_trap, &outside] {
+                fs::create_dir_all(d).unwrap();
+            }
+            fs::write(backing.join("in_backing.so"), b"back").unwrap();
+            fs::write(backing_trap.join("trap.so"), b"trap").unwrap();
+            fs::write(outside.join("escape.so"), b"esc").unwrap();
+
+            symlink(sr.join("extra/in_sysroot.so"), sr.join("lib/a.so")).unwrap();
+            symlink(backing.join("in_backing.so"), sr.join("lib/b.so")).unwrap();
+            let ok_digest = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap();
+            assert_eq!(ok_digest.len(), 64);
+
+            symlink(outside.join("escape.so"), sr.join("lib/esc.so")).unwrap();
+            let esc_err = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap_err();
+            assert!(esc_err.contains("escapes sysroot"), "{esc_err}");
+            fs::remove_file(sr.join("lib/esc.so")).unwrap();
+
+            symlink(backing_trap.join("trap.so"), sr.join("lib/trap.so")).unwrap();
+            let trap_err = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap_err();
+            assert!(trap_err.contains("escapes sysroot"), "{trap_err}");
+            fs::remove_file(sr.join("lib/trap.so")).unwrap();
+
+            let non_utf8 = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b's', b'o']);
+            fs::write(sr.join("lib").join(non_utf8), b"x").unwrap();
+            let utf8_err = compute_rustc_host_libs_digest(&sr, Some(&backing)).unwrap_err();
+            assert!(utf8_err.contains("non-UTF-8 library name"), "{utf8_err}");
+        }
+    }
+
+    #[test]
+    fn digest_determinism_collision_resistance_and_exact_sha256() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sr1 = mk_sysroot(tmp.path(), "sr1");
+        let empty = compute_rustc_host_libs_digest(&sr1, None).unwrap();
+        let mut manual_empty = Sha256::new();
+        manual_empty.update(b"anneal-itree-miri-host-libs-v1\0");
+        manual_empty.update(0u64.to_le_bytes());
+        assert_eq!(empty, sha256_hex(&manual_empty.finalize()));
+
+        fs::write(sr1.join("lib/lib_b.so.1.2"), b"bbb").unwrap();
+        fs::write(sr1.join("lib/lib_a.so"), b"aa").unwrap();
+        let sr2 = mk_sysroot(tmp.path(), "sr2");
+        fs::write(sr2.join("lib/lib_a.so"), b"aa").unwrap();
+        fs::write(sr2.join("lib/lib_b.so.1.2"), b"bbb").unwrap();
+        let d1 = compute_rustc_host_libs_digest(&sr1, None).unwrap();
+        let d2 = compute_rustc_host_libs_digest(&sr2, None).unwrap();
+        assert_eq!(d1, d2);
+        assert!(d1.len() == 64 && d1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+        let mut manual = Sha256::new();
+        manual.update(b"anneal-itree-miri-host-libs-v1\0");
+        manual.update(2u64.to_le_bytes());
+        for (name, bytes) in [("lib_a.so", b"aa".as_slice()), ("lib_b.so.1.2", b"bbb".as_slice())] {
+            update_len_prefixed(&mut manual, name.as_bytes());
+            manual.update((bytes.len() as u64).to_le_bytes());
+            manual.update(Sha256::digest(bytes));
+        }
+        assert_eq!(d1, sha256_hex(&manual.finalize()));
+        assert_ne!(d1, empty);
+
+        let sr_split_1 = mk_sysroot(tmp.path(), "split1");
+        fs::write(sr_split_1.join("lib/libab.so"), b"c").unwrap();
+        let sr_split_2 = mk_sysroot(tmp.path(), "split2");
+        fs::write(sr_split_2.join("lib/liba.so"), b"").unwrap();
+        fs::write(sr_split_2.join("lib/libb.so"), b"c").unwrap();
+        assert_ne!(
+            compute_rustc_host_libs_digest(&sr_split_1, None).unwrap(),
+            compute_rustc_host_libs_digest(&sr_split_2, None).unwrap()
+        );
+    }
+}
