@@ -153,7 +153,8 @@ fn binding_power(op: BinOp) -> (u8, u8) {
     }
 }
 
-const PREFIX_BP: u8 = 23;
+const CAST_BP: u8 = 23;
+const PREFIX_BP: u8 = 24;
 
 const INT_CONST_HELP: &str =
     "the only paths a specification may name are the integer constants `T::MIN`, `T::MAX`, \
@@ -198,6 +199,29 @@ impl ExprParser {
             let Some(tok) = self.peek().cloned() else { break };
             if self.in_cond && matches!(tok, Tok::Group(Delimiter::Brace, ..)) {
                 break;
+            }
+            if let Tok::Ident(kw, as_span) = &tok {
+                if kw == "as" {
+                    if matches!(lhs.kind, ExprKind::If(..)) {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            *as_span,
+                            "an `if` expression must be parenthesized before `as`",
+                        )
+                        .help(
+                            "parenthesize the expression that ends with the `if`, as in \
+                             `(if c { a } else { b }) as u32`",
+                        ));
+                    }
+                    if CAST_BP < min_bp {
+                        break;
+                    }
+                    self.pos += 1;
+                    let (dst, ty_span) = self.parse_cast_ty(*as_span)?;
+                    let span = join(lhs.span, ty_span);
+                    lhs = Expr { kind: ExprKind::Cast(Box::new(lhs), dst), span };
+                    continue;
+                }
             }
             let Tok::Op(op, op_span) = &tok else { return Err(unexpected(&tok)) };
             if op == "," {
@@ -315,6 +339,13 @@ impl ExprParser {
                 return Ok(Expr { kind: ExprKind::Bool(name == "true"), span });
             }
             "if" => return self.parse_if(span),
+            "as" => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    "expected an expression, found keyword `as`",
+                ));
+            }
             "let" | "match" | "loop" | "while" | "for" | "return" | "unsafe" | "async" | "move" => {
                 return Err(Diagnostic::new(
                     "E_ANNEAL_IMPURE_SPEC_EXPR",
@@ -432,6 +463,50 @@ impl ExprParser {
         }
     }
 
+    /// Parses the target integer type of an `as` cast.
+    fn parse_cast_ty(&mut self, as_span: Span) -> Result<(IntTy, Span), Diagnostic> {
+        match self.next() {
+            Some(Tok::Ident(name, s)) => {
+                if let Some(t) = int_ty(&name) {
+                    Ok((t, s))
+                } else if name == "bool" {
+                    Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_TYPE_MISMATCH",
+                        s,
+                        "cannot cast to `bool` with `as`",
+                    )
+                    .help("compare with `!= 0` instead"))
+                } else {
+                    Err(Diagnostic::new(
+                        "E_ANNEAL_UNSUPPORTED_TYPE",
+                        s,
+                        format!("unsupported `as` cast target type `{name}`"),
+                    )
+                    .help("profile v1 `as` casts support fixed-width integer targets"))
+                }
+            }
+            Some(Tok::Group(Delimiter::Parenthesis, inner, s)) if inner.is_empty() => Err(
+                Diagnostic::new("E_ANNEAL_SPEC_TYPE_MISMATCH", s, "cannot cast to `()` with `as`"),
+            ),
+            Some(Tok::Op(op, s)) if op == "*" || op == "&" => Err(Diagnostic::new(
+                "E_ANNEAL_UNSUPPORTED_TYPE",
+                s,
+                "pointer and reference casts are not supported in profile v1",
+            )
+            .help("profile v1 `as` casts support fixed-width integer targets")),
+            Some(other) => Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                other.span(),
+                "expected an integer type after `as`",
+            )),
+            None => Err(Diagnostic::new(
+                "E_ANNEAL_SPEC_SYNTAX",
+                as_span,
+                "expected an integer type after `as`",
+            )),
+        }
+    }
+
     /// Parses the rest of `T::MIN`, `T::MAX`, or `T::BITS` after the integer
     /// type name `T`. Any other path, a longer path, or a call is rejected,
     /// so a specification names only constants whose values the lowering
@@ -519,6 +594,16 @@ fn parse_args(stream: TokenStream, span: Span) -> Result<Vec<Expr>, Diagnostic> 
 fn parse_literal(lit: proc_macro2::Literal, span: Span) -> Result<Expr, Diagnostic> {
     match syn::Lit::new(lit) {
         syn::Lit::Bool(b) => Ok(Expr { kind: ExprKind::Bool(b.value), span }),
+        syn::Lit::Byte(b) => {
+            if !b.suffix().is_empty() {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    span,
+                    format!("byte literal cannot have suffix `{}`", b.suffix()),
+                ));
+            }
+            Ok(Expr { kind: ExprKind::Int(u128::from(b.value()), Some(IntTy::U8)), span })
+        }
         syn::Lit::Int(i) => {
             let value = i.base10_parse::<u128>().map_err(|e| {
                 Diagnostic::new("E_ANNEAL_SPEC_SYNTAX", span, format!("invalid integer: {e}"))
@@ -538,7 +623,7 @@ fn parse_literal(lit: proc_macro2::Literal, span: Span) -> Result<Expr, Diagnost
         _ => Err(Diagnostic::new(
             "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
             span,
-            "only integer and boolean literals are supported in profile v1",
+            "only integer, byte, and boolean literals are supported in profile v1",
         )),
     }
 }

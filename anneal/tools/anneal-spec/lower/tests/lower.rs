@@ -2007,3 +2007,292 @@ fn capture_json_matches_ty_has_raw_ptr_v2_and_lowers_all_rustc_capture_tys() {
         assert!(parse_capture_json(&bad).is_err(), "expected error for {bad_ver}");
     }
 }
+
+#[test]
+fn byte_literals_lower_as_u8() {
+    let l = lower_one(&wrap(
+        "ensures(|ret| ret == (b >= b'0' && b <= b'9'))",
+        "fn is_ascii_digit(b: u8) -> bool",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean.contains(
+            "((specBool _ret__anneal = true) ↔ (((specInt (specArg _q__anneal 0)) ≥ (48 : Int)) ∧ \
+             ((specInt (specArg _q__anneal 0)) ≤ (57 : Int))))"
+        ),
+        "{}",
+        l.spec_lean
+    );
+
+    // Escaped byte literals, `math(...)`, divisor guards, and `max_steps`.
+    let l = lower_one(&wrap(
+        "requires(b != b'\\0'), max_steps = b'A' + b'\\n', \
+         ensures(|r| math(r) == math((b'\\xff' - b'0') / b'1'))",
+        "fn f(b: u8) -> u8",
+    ))
+    .unwrap();
+    assert!(l.spec_lean.contains("(0 : Int)"), "{}", l.spec_lean);
+    assert!(l.spec_lean.contains("((65 : Nat) + (10 : Nat))"), "{}", l.spec_lean);
+    assert!(l.spec_lean.contains("(255 : Int)"), "{}", l.spec_lean);
+    assert!(l.spec_lean.contains("(49 : Int)"), "{}", l.spec_lean);
+
+    // Byte literals are typed as `u8`, so comparing with `u32`, negating,
+    // dividing by `b'\0'`, or attaching a suffix are rejected.
+    expect_error(&wrap("requires(x == b'0')", "fn f(x: u32)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+    expect_error(
+        &wrap("requires(math(a / b'\\0') == 0)", "fn f(a: u8)"),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+    expect_error(&wrap("requires(math(-b'0') == 0)", "fn f()"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+    expect_error(&wrap("requires(x == b'0'u8)", "fn f(x: u8)"), "E_ANNEAL_SPEC_SYNTAX");
+    expect_error(&wrap("requires(x == 'a')", "fn f(x: u8)"), "E_ANNEAL_SPEC_UNSUPPORTED_EXPR");
+}
+
+#[test]
+fn integer_and_bool_as_casts_match_int_to_int_semantics() {
+    // Lossless widening preserves the mathematical value without `intEmod`.
+    let l =
+        lower_one(&wrap("ensures(|ret| ret == (x as u32))", "fn widen_u8(x: u8) -> u32")).unwrap();
+    assert!(
+        l.spec_lean.contains("((specInt _ret__anneal) = (specInt (specArg _q__anneal 0)))"),
+        "{}",
+        l.spec_lean
+    );
+    assert!(!l.spec_lean.contains("intEmod"), "{}", l.spec_lean);
+
+    // Lossless widening inside `math(...)` also omits redundant `intEmod`.
+    let l = lower_one(&wrap(
+        "ensures(|ret| math(ret) == math((x as u32) + 1))",
+        "fn widen_plus_one(x: u8) -> u32",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean
+            .contains("((specInt _ret__anneal) = ((specInt (specArg _q__anneal 0)) + (1 : Int)))"),
+        "{}",
+        l.spec_lean
+    );
+    assert!(!l.spec_lean.contains("intEmod"), "{}", l.spec_lean);
+
+    // Signed widening (`i8 -> i32`) and unsigned-to-wider-signed (`u8 -> i16`)
+    // are lossless.
+    let l = lower_one(&wrap(
+        "ensures(|ret| ret == (a as i32) && (b as i16) == (b as i16))",
+        "fn widen_signed(a: i8, b: u8) -> i32",
+    ))
+    .unwrap();
+    assert!(!l.spec_lean.contains("intEmod"), "{}", l.spec_lean);
+
+    // Narrowing (`u32 -> u8`), sign-changing (`i8 -> u32`, `u8 -> i8`), and
+    // `math(...) as T` reduce via `intEmod`.
+    let l = lower_one(&wrap("ensures(|ret| ret == (x as u8))", "fn trunc(x: u32) -> u8")).unwrap();
+    assert!(
+        l.spec_lean.contains("(Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 0)) 256)"),
+        "{}",
+        l.spec_lean
+    );
+
+    let l =
+        lower_one(&wrap("ensures(|ret| ret == (x as u32))", "fn sign_ext(x: i8) -> u32")).unwrap();
+    assert!(
+        l.spec_lean
+            .contains("(Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 0)) 4294967296)"),
+        "{}",
+        l.spec_lean
+    );
+
+    let l = lower_one(&wrap("ensures(|ret| ret == (x as i8))", "fn wrap_i8(x: u8) -> i8")).unwrap();
+    assert!(
+        l.spec_lean.contains(
+            "(Trusted.MirSemantics.intEmod ((specInt (specArg _q__anneal 0)) + 128) 256 - 128)"
+        ),
+        "{}",
+        l.spec_lean
+    );
+
+    let l = lower_one(&wrap(
+        "ensures(|ret| ret == (math(a + b) as u8))",
+        "fn wrap_sum(a: u8, b: u8) -> u8",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean.contains(
+            "(Trusted.MirSemantics.intEmod ((specInt (specArg _q__anneal 0)) + (specInt (specArg _q__anneal 1))) 256)"
+        ),
+        "{}",
+        l.spec_lean
+    );
+
+    // Precedence: unary `-` and `!` bind tighter than `as`, while `as` binds
+    // tighter than `*` and `+`, and `as` chains left-to-right.
+    let l = lower_one(&wrap(
+        "ensures(|ret| ret == -1 as u32 && (!flag as u8) <= 1u8 && \
+         math(ret) == math(a * b as u32 + (x as u16 as u32)))",
+        "fn prec(flag: bool, a: u32, b: u8, x: u32) -> u32",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean.contains("(Trusted.MirSemantics.intEmod (Int.neg 1) 4294967296)"),
+        "{}",
+        l.spec_lean
+    );
+    assert!(
+        l.spec_lean.contains(
+            "(if (¬ (specBool (specArg _q__anneal 0) = true)) then (1 : Int) else (0 : Int))"
+        ),
+        "{}",
+        l.spec_lean
+    );
+    assert!(
+        l.spec_lean
+            .contains("(Trusted.MirSemantics.intEmod (specInt (specArg _q__anneal 3)) 65536)"),
+        "{}",
+        l.spec_lean
+    );
+
+    // Casts of untyped `if`s, inside `if` conditions, and inside `max_steps`
+    // (with divisor guard).
+    let l = lower_one(&wrap(
+        "requires(d != 0u8), \
+         max_steps = (x as usize) * 2 + (flag as u32) + (n / (d as usize)), \
+         ensures(|ret| ret == (if flag { -1 } else { 0 }) as u32)",
+        "fn cast_contexts(x: u8, d: u8, n: usize, flag: bool) -> u32",
+    ))
+    .unwrap();
+    assert!(
+        l.spec_lean.contains("(Int.toNat (specInt (specArg _q__anneal 0)))"),
+        "{}",
+        l.spec_lean
+    );
+    assert!(
+        l.spec_lean.contains(
+            "(Trusted.MirSemantics.intEmod (if (specBool (specArg _q__anneal 3) = true) then (Int.neg 1) else (0 : Int)) 4294967296)"
+        ),
+        "{}",
+        l.spec_lean
+    );
+
+    // Widening a nonzero-guarded divisor preserves the guard, whereas narrowing
+    // may truncate a nonzero value to zero and must not inherit the guard.
+    lower_one(&wrap(
+        "requires(d != 0u8), ensures(|r| math(r) == math(n / (d as u32)))",
+        "fn div_widen(n: u32, d: u8) -> u32",
+    ))
+    .unwrap();
+    expect_error(
+        &wrap(
+            "requires(d != 0u32), ensures(|r| math(r) == math(n / (d as u8)))",
+            "fn div_narrow(n: u8, d: u32) -> u8",
+        ),
+        "E_ANNEAL_UNGUARDED_SPEC_DIV",
+    );
+
+    // `calls_in` tracks helper calls inside casts (recursion and `--claim`
+    // reachability).
+    expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure]
+            fn loop_cast(x: u8) -> u32 { loop_cast(x) as u32 }
+        }",
+        "E_ANNEAL_PURE_RECURSION",
+    );
+    let reached_sources = [src(
+        "spec.rs",
+        "anneal::external_spec! {
+            #[anneal::pure]
+            fn inc(x: u8) -> u8 { wrapping_add(x, 1u8) }
+            #[anneal::spec(claim = \"c1\", ensures(|r| r == (inc(x) as u32)))]
+            fn f(x: u8) -> u32;
+        }",
+    )];
+    let reached =
+        lower_with(&reached_sources, &Options { claim: Some("c1".into()), ..Options::default() })
+            .unwrap_or_else(|e| panic!("{}", e[0].render(&reached_sources)));
+    assert!(reached.spec_lean.contains("def pure_inc"), "{}", reached.spec_lean);
+}
+
+#[test]
+fn invalid_as_casts_are_rejected_strictly() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("requires(x as bool)", "fn f(x: u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(x as () == ())", "fn f(x: u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(() as u8 == 0u8)", "fn f()", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(x as char == 0)", "fn f(x: u8)", "E_ANNEAL_UNSUPPORTED_TYPE"),
+        ("requires(x as f32 == 0)", "fn f(x: u8)", "E_ANNEAL_UNSUPPORTED_TYPE"),
+        ("requires(x as *const u8 == 0)", "fn f(x: u8)", "E_ANNEAL_UNSUPPORTED_TYPE"),
+        ("requires(x as)", "fn f(x: u8)", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(x as 123)", "fn f(x: u8)", "E_ANNEAL_SPEC_SYNTAX"),
+        ("requires(as)", "fn f()", "E_ANNEAL_SPEC_SYNTAX"),
+        (
+            "requires(if a { x } else { x } as u32 == 0u32)",
+            "fn f(a: bool, x: u8)",
+            "E_ANNEAL_SPEC_SYNTAX",
+        ),
+        ("max_steps = x as i32", "fn f(x: u8)", "E_ANNEAL_SPEC_TYPE_MISMATCH"),
+        ("requires(math(a / (256u16 as u8)) == 0)", "fn f(a: u8)", "E_ANNEAL_UNGUARDED_SPEC_DIV"),
+    ];
+    for (attr, sig, code) in cases {
+        expect_error(&wrap(attr, sig), code);
+    }
+
+    let r =
+        expect_error(&wrap("requires(x as bool)", "fn f(x: u8)"), "E_ANNEAL_SPEC_TYPE_MISMATCH");
+    assert!(r.contains("compare with `!= 0`"), "{r}");
+
+    let r = expect_error(
+        &wrap("requires(if a { x } else { x } as u32 == 0u32)", "fn f(a: bool, x: u8)"),
+        "E_ANNEAL_SPEC_SYNTAX",
+    );
+    assert!(r.contains("must be parenthesized before `as`"), "{r}");
+
+    // Undecidable `bool` helper call cannot be cast to an integer.
+    expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure]
+            fn pred(x: u8) -> bool { x > 0u8 }
+            #[anneal::spec(ensures(|r| r == (pred(x) as u8)))]
+            fn f(x: u8) -> u8;
+        }",
+        "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+    );
+}
+
+#[test]
+fn missing_ret_binder_in_ensures_emits_help_hint() {
+    // Missing closure binder in `ensures(ret == 0)` hints `ensures(|ret| ...)`.
+    for clause in ["ensures(ret == 0)", "ensures(|_| ret == 0)", "ensures(|| ret == 0)"] {
+        let r = expect_error(&wrap(clause, "fn zero() -> u32"), "E_ANNEAL_SPEC_UNKNOWN_IDENT");
+        assert!(r.contains("ensures(|ret| ...)"), "{clause}: {r}");
+    }
+
+    // Different binder name that is not within Levenshtein distance 2 of `ret`
+    // tells the user what name is bound.
+    let r = expect_error(
+        &wrap("ensures(|result| ret == 0)", "fn zero() -> u32"),
+        "E_ANNEAL_SPEC_UNKNOWN_IDENT",
+    );
+    assert!(r.contains("bound as `result`"), "{r}");
+
+    // `-> !` functions do not suggest binding a return value.
+    let r = expect_error(
+        &wrap("may_panic, ensures(ret == 0)", "fn diverge() -> !"),
+        "E_ANNEAL_SPEC_UNKNOWN_IDENT",
+    );
+    assert!(r.contains("never return normally"), "{r}");
+    assert!(!r.contains("ensures(|ret| ...)"), "{r}");
+
+    // `requires(ret == 0u8)` keeps its precondition hint.
+    let r =
+        expect_error(&wrap("requires(ret == 0u8)", "fn f() -> u8"), "E_ANNEAL_SPEC_UNKNOWN_IDENT");
+    assert!(r.contains("only in scope inside `ensures(|ret| ...)`"), "{r}");
+
+    // `#[anneal::pure]` helpers do not emit an `ensures` hint for `ret`.
+    let r = expect_error(
+        "anneal::external_spec! {
+            #[anneal::pure]
+            fn h(x: u8) -> u8 { ret }
+        }",
+        "E_ANNEAL_SPEC_UNKNOWN_IDENT",
+    );
+    assert!(!r.contains("ensures"), "{r}");
+}

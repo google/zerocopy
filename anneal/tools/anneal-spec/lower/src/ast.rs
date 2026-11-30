@@ -23,6 +23,8 @@ pub struct IntTy {
 }
 
 impl IntTy {
+    pub const U8: IntTy = IntTy { bits: 8, signed: false, pointer_sized: false };
+
     pub fn rust_name(self) -> String {
         match (self.signed, self.pointer_sized) {
             (false, true) => "usize".into(),
@@ -40,6 +42,14 @@ impl IntTy {
         } else {
             (0, if self.bits == 128 { u128::MAX } else { (1u128 << self.bits) - 1 })
         }
+    }
+
+    /// Whether every value of `self` lies within `target`'s range, so a cast
+    /// `self as target` preserves its mathematical integer value unchanged.
+    pub fn fits_in(self, target: IntTy) -> bool {
+        let (src_lo, src_hi) = self.range();
+        let (dst_lo, dst_hi) = target.range();
+        src_lo >= dst_lo && src_hi <= dst_hi
     }
 }
 
@@ -192,6 +202,9 @@ pub enum ExprKind {
     /// `if cond { then } else { otherwise }`, where an `else if` chain nests
     /// another `If` as `otherwise`. The `else` branch is required.
     If(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `expr as T`, lowering with MIR `CastKind::IntToInt` semantics for
+    /// fixed-width integer target `T`.
+    Cast(Box<Expr>, IntTy),
 }
 
 #[derive(Clone, Debug)]

@@ -101,8 +101,41 @@ private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
 example : fn4_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
 example : fn4_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 6 items in `spec.rs`.
-example : specs.entries.length = 6 := rfl
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 7 items in `spec.rs`.
+example : specs.entries.length = 7 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
 
+-- Byte literals lower to `u8` values (`b'0' = 48`, `b'9' = 57`).
+example : pure_is_ascii_digit 48 := by unfold pure_is_ascii_digit; decide
+example : pure_is_ascii_digit 57 := by unfold pure_is_ascii_digit; decide
+example : ¬ pure_is_ascii_digit 47 := by unfold pure_is_ascii_digit; decide
+example : ¬ pure_is_ascii_digit 58 := by unfold pure_is_ascii_digit; decide
+
+-- Integer and `bool` `as` casts match `CastKind::IntToInt` semantics.
+example : pure_cast_widen_u8_u32 200 = 200 := rfl
+example : pure_cast_trunc_u32_u8 300 = 44 := by unfold pure_cast_trunc_u32_u8; decide
+example : pure_cast_sign_ext_i8_u32 (-1) = 4294967295 := by
+  unfold pure_cast_sign_ext_i8_u32; decide
+example : pure_cast_sign_ext_i8_u32 (-128) = 4294967168 := by
+  unfold pure_cast_sign_ext_i8_u32; decide
+example : pure_cast_wrap_u8_i8 200 = (-56) := by unfold pure_cast_wrap_u8_i8; decide
+example : pure_cast_wrap_u8_i8 127 = 127 := by unfold pure_cast_wrap_u8_i8; decide
+example : pure_cast_chained 255 = 4294967295 := by unfold pure_cast_chained; decide
+example : pure_cast_chained 127 = 127 := by unfold pure_cast_chained; decide
+example : pure_cast_math_trunc 200 100 = 44 := by unfold pure_cast_math_trunc; decide
+example : pure_cast_u128_i128 340282366920938463463374607431768211455 = (-1) := by
+  unfold pure_cast_u128_i128; decide
+example : pure_cast_i8_u128 (-1) = 340282366920938463463374607431768211455 := by
+  unfold pure_cast_i8_u128; decide
+example : pure_cast_cmp_to_u8 3 5 = 1 := by unfold pure_cast_cmp_to_u8; decide
+example : pure_cast_cmp_to_u8 5 3 = 0 := by unfold pure_cast_cmp_to_u8; decide
+
+-- `z_cast_and_byte` (sorted seventh as `fn6`) lowers
+-- `max_steps = (b as usize) + (flag as u32) * 10 + b'\n'`:
+-- `48 + 1 * 10 + 10 = 68` and `48 + 0 * 10 + 10 = 58`.
+private def u8Val (n : Nat) : Trusted.MirSemantics.Val :=
+  .scalar ⟨.i8, false, BitVec.ofNat 128 n⟩
+
+example : fn6_max_steps { args := [u8Val 48, .bool true] } = 68 := rfl
+example : fn6_max_steps { args := [u8Val 48, .bool false] } = 58 := rfl
 end Spec.Check

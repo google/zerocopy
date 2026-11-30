@@ -126,11 +126,21 @@ enum Binding {
     HelperParam(String, Ty),
 }
 
+enum Scope {
+    /// Preconditions (`requires`, `safety_requires`) and `max_steps`.
+    Requires,
+    /// Postcondition (`ensures`), recording whether a return binder is in
+    /// scope and whether the function returns `!`.
+    Ensures { binder: Option<String>, returns_never: bool },
+    /// A `#[anneal::pure]` helper body.
+    Helper,
+}
+
 pub struct Env<'a> {
     pub helpers: &'a BTreeMap<String, HelperSig>,
     names: BTreeMap<String, Binding>,
     pub uses: &'a Uses,
-    in_requires: bool,
+    scope: Scope,
 }
 
 impl<'a> Env<'a> {
@@ -141,7 +151,12 @@ impl<'a> Env<'a> {
             .enumerate()
             .map(|(i, p)| (p.name.clone(), Binding::Arg(i, p.ty)))
             .collect();
-        Env { helpers, names, uses, in_requires: false }
+        Env {
+            helpers,
+            names,
+            uses,
+            scope: Scope::Ensures { binder: None, returns_never: f.ret == Ty::Never },
+        }
     }
 
     pub fn for_helper(
@@ -153,7 +168,7 @@ impl<'a> Env<'a> {
             .iter()
             .map(|p| (p.name.clone(), Binding::HelperParam(lean_ident(&p.name), p.ty)))
             .collect();
-        Env { helpers, names, uses, in_requires: false }
+        Env { helpers, names, uses, scope: Scope::Helper }
     }
 }
 
@@ -253,6 +268,18 @@ fn half_modulus(t: IntTy) -> u128 {
     1u128 << (t.bits - 1)
 }
 
+/// Reduces mathematical integer `term` into `t`'s range with two's-complement
+/// wraparound, matching `Trusted.MirSemantics.evalIntToIntCast`.
+fn wrap_int(term: &str, t: IntTy) -> String {
+    let m = modulus(t);
+    if t.signed {
+        let h = half_modulus(t);
+        format!("({INT_EMOD} ({term} + {h}) {m} - {h})")
+    } else {
+        format!("({INT_EMOD} {term} {m})")
+    }
+}
+
 fn int_lit(v: IntLit) -> String {
     v.to_lean()
 }
@@ -307,8 +334,29 @@ impl Env<'_> {
             );
             if let Some(s) = suggest(name, self.names.keys()) {
                 d = d.help(format!("a binding with a similar name exists: `{s}`"));
-            } else if self.in_requires && name == "ret" {
-                d = d.help("the return value is only in scope inside `ensures(|ret| ...)`");
+            } else if name == "ret" {
+                match &self.scope {
+                    Scope::Requires => {
+                        d = d.help("the return value is only in scope inside `ensures(|ret| ...)`");
+                    }
+                    Scope::Ensures { returns_never: true, .. } => {
+                        d = d.help(
+                            "`-> !` functions never return normally and have no return value",
+                        );
+                    }
+                    Scope::Ensures { binder: None, returns_never: false } => {
+                        d = d.help(
+                            "bind the return value with a closure parameter, e.g. \
+                             `ensures(|ret| ...)`",
+                        );
+                    }
+                    Scope::Ensures { binder: Some(b), returns_never: false } => {
+                        d = d.help(format!(
+                            "the return value is bound as `{b}` in this `ensures` clause"
+                        ));
+                    }
+                    Scope::Helper => {}
+                }
             }
             return Err(d);
         };
@@ -550,6 +598,23 @@ impl Env<'_> {
                     ),
                 )),
             },
+            ExprKind::Cast(inner, dst) => {
+                if dst.signed {
+                    let _ = self.lower_cast(inner, *dst, e.span, false, facts)?;
+                    return Err(type_error(
+                        e.span,
+                        format!(
+                            "`max_steps` requires a non-negative integer, found signed `{}`",
+                            dst.rust_name()
+                        ),
+                    )
+                    .help("cast to an unsigned integer type such as `usize`"));
+                }
+                match self.lower_cast(inner, *dst, e.span, false, facts)? {
+                    Low::Int(term, _) => Ok(format!("(Int.toNat {term})")),
+                    other => unreachable!("`lower_cast` always returns `Low::Int`: {other:?}"),
+                }
+            }
         }
     }
 
@@ -581,7 +646,7 @@ impl Env<'_> {
                     other => other,
                 })
             }
-            ExprKind::Old(_) => Err(if self.in_requires {
+            ExprKind::Old(_) => Err(if matches!(self.scope, Scope::Requires) {
                 Diagnostic::new(
                     "E_ANNEAL_OLD_IN_PRECONDITION",
                     e.span,
@@ -643,6 +708,83 @@ impl Env<'_> {
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span, math, facts),
             ExprKind::Call(name, args) => self.call(name, args, e.span, math, facts),
             ExprKind::If(c, t, f) => self.lower_if(c, t, f, math, facts),
+            ExprKind::Cast(inner, dst) => self.lower_cast(inner, *dst, e.span, math, facts),
+        }
+    }
+
+    /// The fixed-width integer type of `e` when `e` is guaranteed to lie in
+    /// that type's range (used inside `math(...)` so a lossless widening cast
+    /// does not emit a redundant `intEmod`).
+    fn source_int_ty(&self, e: &Expr) -> Option<IntTy> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.source_int_ty(inner),
+            ExprKind::Int(_, Some(t)) => Some(*t),
+            ExprKind::IntConst(t, c) => Some(int_const(*t, *c).1),
+            ExprKind::Cast(_, t) => Some(*t),
+            ExprKind::Unary(UnOp::Neg, inner) => match inner.kind {
+                ExprKind::Int(_, Some(t)) if t.signed => Some(t),
+                _ => None,
+            },
+            ExprKind::Ident(name) => match self.names.get(name) {
+                Some(
+                    Binding::Arg(_, Ty::Int(t))
+                    | Binding::Ret(Ty::Int(t))
+                    | Binding::HelperParam(_, Ty::Int(t)),
+                ) => Some(*t),
+                _ => None,
+            },
+            ExprKind::Call(name, _) => match self.helpers.get(name).map(|s| s.ret) {
+                Some(Ty::Int(t)) => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Lowers `inner as dst`, matching `Trusted.MirSemantics.evalIntToIntCast`
+    /// (`CastKind::IntToInt`):
+    /// - Fixed-width integers whose range fits in `dst` preserve their exact
+    ///   mathematical value without redundant modular reduction.
+    /// - Narrowing, sign-changing, or unbounded `math` integers wrap modulo
+    ///   `2^dst.bits` into `dst`'s signed or unsigned range.
+    /// - Decidable `bool` expressions lower to `1` (`true`) or `0` (`false`).
+    fn lower_cast(
+        &self,
+        inner: &Expr,
+        dst: IntTy,
+        span: Span,
+        math: bool,
+        facts: &mut Vec<String>,
+    ) -> Result<Low, Diagnostic> {
+        let low = self.lower(inner, math, facts)?;
+        let out_ty = if math { Ty::Math } else { Ty::Int(dst) };
+        match low {
+            Low::Int(term, Ty::Int(src)) => {
+                let term = if src.fits_in(dst) { term } else { wrap_int(&term, dst) };
+                Ok(Low::Int(term, out_ty))
+            }
+            Low::Int(term, _) => {
+                let lossless = self.source_int_ty(inner).is_some_and(|src| src.fits_in(dst));
+                let term = if lossless { term } else { wrap_int(&term, dst) };
+                Ok(Low::Int(term, out_ty))
+            }
+            Low::Lit(v, _) => {
+                let lit = int_lit(v);
+                let term = if v.in_range(dst) { lit } else { wrap_int(&lit, dst) };
+                Ok(Low::Int(term, out_ty))
+            }
+            Low::UntypedIf(term, leaves) => {
+                let lossless = leaves.iter().all(|(v, _)| v.in_range(dst));
+                let term = if lossless { term } else { wrap_int(&term, dst) };
+                Ok(Low::Int(term, out_ty))
+            }
+            Low::Prop(p) => {
+                require_decidable_cast(&p)?;
+                Ok(Low::Int(format!("(if {} then (1 : {INT}) else (0 : {INT}))", p.term), out_ty))
+            }
+            Low::Unit(_) => {
+                Err(type_error(span, format!("cannot cast `()` to `{}`", dst.rust_name())))
+            }
         }
     }
 
@@ -1100,6 +1242,21 @@ fn require_decidable_reason(undecidable: Option<&(Span, String)>) -> Result<(), 
     }
 }
 
+fn require_decidable_cast(cond: &Prop) -> Result<(), Diagnostic> {
+    match cond.undecidable.as_ref() {
+        None => Ok(()),
+        Some((span, why)) => Err(Diagnostic::new(
+            "E_ANNEAL_UNDECIDABLE_SPEC_IF",
+            *span,
+            format!("casting a `bool` to an integer needs a decidable condition, but {why}"),
+        )
+        .help(
+            "choose between `bool` facts instead, as in `if c { ret == 1 } else { ret == 0 }`, \
+             or cast an integer comparison",
+        )),
+    }
+}
+
 fn unknown_fn(name: &str, span: Span, helpers: &BTreeMap<String, HelperSig>) -> Diagnostic {
     let known: Vec<String> =
         helpers.keys().cloned().chain(INTRINSICS.iter().map(|s| s.to_string())).collect();
@@ -1215,6 +1372,7 @@ fn const_int_lit(e: &Expr) -> Option<IntLit> {
         ExprKind::Int(v, _) => Some(IntLit::new(false, *v)),
         ExprKind::IntConst(t, c) => Some(int_const(*t, *c).0),
         ExprKind::Paren(inner) | ExprKind::Math(inner) => const_int_lit(inner),
+        ExprKind::Cast(inner, dst) => const_int_lit(inner).filter(|v| v.in_range(*dst)),
         _ => None,
     }
 }
@@ -1424,7 +1582,7 @@ pub fn lower_fn(
     let mut facts = Vec::new();
     let pre_uses = Uses::default();
     let mut env = Env::for_fn(f, helpers, &pre_uses);
-    env.in_requires = true;
+    env.scope = Scope::Requires;
     let mut lower_all = |exprs: &[&Expr], env: &Env<'_>, facts: &mut Vec<String>| -> Vec<String> {
         let mut out = Vec::new();
         for e in exprs {
@@ -1451,6 +1609,8 @@ pub fn lower_fn(
     let mut post_env = Env::for_fn(f, helpers, &post_uses);
     let mut post_parts = Vec::new();
     for (binder, body, span) in &ensures {
+        post_env.scope =
+            Scope::Ensures { binder: (*binder).clone(), returns_never: f.ret == Ty::Never };
         if let Some(b) = binder {
             if b.contains("__anneal") {
                 errors.push(
@@ -1500,7 +1660,7 @@ pub fn lower_fn(
     }
     let steps_uses = Uses::default();
     let mut steps_env = Env::for_fn(f, helpers, &steps_uses);
-    steps_env.in_requires = true;
+    steps_env.scope = Scope::Requires;
     let lowered_max_steps = match max_steps {
         Some((e, _)) => match steps_env.lower_nat(e, &mut facts.clone()) {
             Ok(t) => Some(t),
@@ -1594,9 +1754,11 @@ pub fn calls_in(e: &Expr, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|a| calls_in(a, out));
         }
-        ExprKind::Unary(_, x) | ExprKind::Math(x) | ExprKind::Old(x) | ExprKind::Paren(x) => {
-            calls_in(x, out)
-        }
+        ExprKind::Unary(_, x)
+        | ExprKind::Math(x)
+        | ExprKind::Old(x)
+        | ExprKind::Paren(x)
+        | ExprKind::Cast(x, _) => calls_in(x, out),
         ExprKind::Binary(_, a, b) => {
             calls_in(a, out);
             calls_in(b, out);

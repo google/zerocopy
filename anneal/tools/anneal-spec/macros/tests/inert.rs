@@ -56,6 +56,16 @@ fn bounded_id(len: usize) -> usize {
 #[anneal::spec(requires(false), may_diverge, may_unwind)]
 fn never_called() {}
 
+#[anneal::spec(ensures(|ret| ret == (b >= b'0' && b <= b'9')))]
+fn is_ascii_digit(b: u8) -> bool {
+    b.is_ascii_digit()
+}
+
+#[anneal::spec(ensures(|ret| ret == (x as u32)))]
+fn widen_u8(x: u8) -> u32 {
+    x as u32
+}
+
 #[allow(dead_code)]
 #[anneal::spec(may_panic)]
 fn panic_sink() -> ! {
@@ -77,5 +87,8 @@ fn annotated_items_keep_their_behavior() {
     // SAFETY: `d` is nonzero.
     assert_eq!(unsafe { div(9, 4) }, 2);
     assert_eq!(bounded_id(12), 12);
+    assert!(is_ascii_digit(b'5'));
+    assert!(!is_ascii_digit(b'a'));
+    assert_eq!(widen_u8(42), 42);
     never_called();
 }

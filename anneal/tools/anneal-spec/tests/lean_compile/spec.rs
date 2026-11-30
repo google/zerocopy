@@ -132,4 +132,63 @@ anneal::external_spec! {
         ensures(|r| r == n),
     )]
     fn bounded(n: usize, d: usize) -> usize;
+
+    // Byte literals (`u8`) and integer/`bool` `as` casts matching
+    // `CastKind::IntToInt`.
+    #[anneal::pure]
+    fn is_ascii_digit(b: u8) -> bool {
+        b >= b'0' && b <= b'9'
+    }
+
+    #[anneal::pure]
+    fn cast_widen_u8_u32(x: u8) -> u32 {
+        x as u32
+    }
+
+    #[anneal::pure]
+    fn cast_trunc_u32_u8(x: u32) -> u8 {
+        x as u8
+    }
+
+    #[anneal::pure]
+    fn cast_sign_ext_i8_u32(x: i8) -> u32 {
+        x as u32
+    }
+
+    #[anneal::pure]
+    fn cast_wrap_u8_i8(x: u8) -> i8 {
+        x as i8
+    }
+
+    #[anneal::pure]
+    fn cast_chained(x: u32) -> u32 {
+        x as i8 as u32
+    }
+
+    #[anneal::pure]
+    fn cast_math_trunc(a: u8, b: u8) -> u8 {
+        math(a + b) as u8
+    }
+
+    #[anneal::pure]
+    fn cast_u128_i128(x: u128) -> i128 {
+        x as i128
+    }
+
+    #[anneal::pure]
+    fn cast_i8_u128(x: i8) -> u128 {
+        x as u128
+    }
+
+    #[anneal::pure]
+    fn cast_cmp_to_u8(a: u8, b: u8) -> u8 {
+        (a < b) as u8
+    }
+
+    #[anneal::spec(
+        requires(is_ascii_digit(b)),
+        max_steps = (b as usize) + (flag as u32) * 10 + b'\n',
+        ensures(|r| r == (b as u32) && (flag as u8) <= 1u8),
+    )]
+    fn z_cast_and_byte(b: u8, flag: bool) -> u32;
 }

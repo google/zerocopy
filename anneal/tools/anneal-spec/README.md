@@ -109,9 +109,10 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `#[anneal::pure]` | A non-recursive, side-effect-free helper usable in clauses. Its name must be an ASCII identifier other than `math`, `old`, `wrapping_*`, or `no_overflow_*`, and its parameters may not be named `Int`, `True`, `False`, `Trusted`, `Spec`, `Specs`, or `_root_`. |
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that the precondition admits some input. |
 
-Expressions: `true`/`false`, integer literals (with optional suffix), the
-integer constants `T::MIN`, `T::MAX`, and `T::BITS` for a fixed-width integer
-type `T`, parameters, the `ensures` binder, `!`, unary `-`, `&&`, `||`, `==>`
+Expressions: `true`/`false`, integer literals (with optional suffix), byte
+literals (`b'0'`, typed as `u8`), the integer constants `T::MIN`, `T::MAX`, and
+`T::BITS` for a fixed-width integer type `T`, parameters, the `ensures` binder,
+`!`, unary `-`, `as T` casts to fixed-width integer types, `&&`, `||`, `==>`
 (right-associative), `<==>`, comparisons, `+ - * / %`, helper calls,
 `math(e)`/`math { e }`, `wrapping_{add,sub,mul}`,
 `no_overflow_{add,sub,mul}`, and `if c { a } else { b }` (with `else if`
@@ -151,6 +152,16 @@ nonzero constant guards a divisor as a nonzero literal does. No other path is
 accepted: not other constants, not methods such as `usize::max_value()`, and
 not longer paths such as `core::usize::MAX`.
 
+An `as T` cast targets any fixed-width integer type `T` (`u8`..`u128`, `usize`,
+`i8`..`i128`, `isize`) and matches MIR `CastKind::IntToInt` semantics, with
+Rust's precedence (tighter than `* / %`, looser than unary `-` and `!`,
+left-associative). Value-preserving widening casts keep the mathematical `Int`
+value directly; narrowing, sign-changing, and `math(...) as T` casts reduce
+modulo `2^T::BITS` into `T`'s range using `Trusted.MirSemantics.intEmod`. A
+decidable `bool` casts to `1` (`true`) or `0` (`false`); casting to `bool` or
+`()` and casting `()` are rejected. An `if` expression must be parenthesized
+before `as`.
+
 The following parse but are rejected by the profile v1 lowering:
 `old`, `cases`, `modifies`, `ensures_err`, `ensures_unwind`, `after_expiry`,
 `decreases`, `witness`, `must_reject`, references, slices, and generics.
@@ -168,7 +179,7 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_AMBIGUOUS_NEGATION` | `!a == b` and `!a != b` |
 | `E_ANNEAL_CHAINED_COMPARISON` | `a < b < c` |
 | `E_ANNEAL_IMPURE_SPEC_EXPR` | assignments, blocks, `match`/`let`/loops, `unsafe` helpers |
-| `E_ANNEAL_UNDECIDABLE_SPEC_IF` | an `if` choosing an integer or `()` whose condition calls a `bool` helper, names a `bool` helper parameter, or compares `()` values |
+| `E_ANNEAL_UNDECIDABLE_SPEC_IF` | an `if` choosing an integer or `()`, or a `bool as T` cast, whose condition calls a `bool` helper, names a `bool` helper parameter, or compares `()` values |
 | `E_ANNEAL_OLD_IN_PRECONDITION` / `E_ANNEAL_UNSUPPORTED_OLD` | `old(...)` |
 | `E_ANNEAL_SAFETY_REQUIRES_ON_SAFE_FN` | `safety_requires` on a safe function |
 | `E_ANNEAL_SPEC_UNKNOWN_IDENT` / `E_ANNEAL_SPEC_UNKNOWN_FN` | unbound names (with a did-you-mean hint) |
