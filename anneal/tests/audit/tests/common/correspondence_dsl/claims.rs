@@ -194,3 +194,76 @@ impl ClaimsSpec {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::catch_unwind;
+
+    use super::*;
+
+    #[test]
+    fn valid_and_builder_setters_render_defaults_and_overrides() {
+        let base = ClaimsSpec::valid();
+        assert_eq!(base.init_ref_state, "0");
+        assert_eq!(base.eval_ref_step, "0");
+        assert_eq!(base.ref_allowed_step, "Miri.Interpreter.ExecutionMachine.AllowedStep");
+        assert!(base.replacements.is_empty());
+
+        let base_out = base.render();
+        assert!(base_out.starts_with("prelude\nimport Init.Core\n"));
+        assert!(base_out.ends_with("end Trusted.Correspondence\n"));
+        assert!(base_out.contains("def initRefState : Nat := 0\n"));
+        assert!(base_out.contains("def evalRefStep : Nat := 0\n"));
+        assert!(base_out.contains(
+            "def RefAllowedStep : Nat := Miri.Interpreter.ExecutionMachine.AllowedStep\n"
+        ));
+
+        let custom = ClaimsSpec::valid()
+            .with_init_ref_state("11")
+            .with_eval_ref_step("22")
+            .with_ref_allowed_step("CustomAllowed")
+            .render();
+        assert!(custom.contains("def initRefState : Nat := 11\n"));
+        assert!(custom.contains("def evalRefStep : Nat := 22\n"));
+        assert!(custom.contains("def RefAllowedStep : Nat := CustomAllowed\n"));
+    }
+
+    #[test]
+    fn optional_claim_overrides_replace_defaults_in_rendered_output() {
+        let mut spec = ClaimsSpec::valid();
+        spec.corr_choices = Some("CC_OV".into());
+        spec.fault_choices = Some("FC_OV".into());
+        spec.wiring = Some("WIRE_OV".into());
+        spec.d6 = Some("D6_OV".into());
+        spec.ref_step_allowed = Some("RSA_OV".into());
+        let out = spec.render();
+        for expected in [
+            "def CorrespondenceAtChoicesClaim : Prop := CC_OV\n",
+            "def FaultEquivalenceAtChoicesClaim : Prop := FC_OV\n",
+            "def MiriMoveDeinitWiringClaim : Prop := WIRE_OV\n",
+            "def CanaryD6UseAfterMoveUbClaim : Prop := D6_OV\n",
+            "def RefStepSoundForAllowedStepClaim : Prop := RSA_OV\n",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?}");
+        }
+    }
+
+    #[test]
+    fn with_replace_rewrites_unique_matches_and_rejects_missing_or_ambiguous() {
+        let out = ClaimsSpec::valid()
+            .with_replace("def decodeProg : Nat := 0", "def decodeProg : Nat := 9")
+            .with_replace("def decodeProg : Nat := 9", "def decodeProg : Nat := 42")
+            .render();
+        assert!(out.contains("def decodeProg : Nat := 42\n"));
+        assert!(!out.contains("def decodeProg : Nat := 0\n"));
+
+        for bad in ["__missing_claim_needle__", "decodeProg"] {
+            let err = catch_unwind(|| {
+                let _ = ClaimsSpec::valid().with_replace(bad, "replacement").render();
+            })
+            .unwrap_err();
+            let msg = err.downcast_ref::<String>().map(String::as_str).unwrap_or("");
+            assert!(msg.contains("synthetic claim drifted: missing or ambiguous"), "{msg}");
+        }
+    }
+}
