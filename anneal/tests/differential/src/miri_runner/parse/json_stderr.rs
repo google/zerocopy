@@ -122,3 +122,142 @@ pub(super) fn parse_miri_json_stderr(exit_code: Option<i32>, stderr: &str) -> Ob
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ABORT_JSON: &str = r#"{"$message_type":"diagnostic","level":"error","message":"aborting due to 1 previous error"}"#;
+
+    fn diag_json(msg: &str) -> String {
+        serde_json::json!({
+            "$message_type": "diagnostic",
+            "level": "error",
+            "message": msg,
+            "spans": [{"file_name": "h/harness.rs"}],
+            "children": [],
+            "rendered": msg,
+        })
+        .to_string()
+    }
+
+    fn assert_tool_err_contains(outcome: ObservedOutcome, needle: &str) {
+        assert!(
+            matches!(&outcome, ObservedOutcome::ToolError { detail } if detail.contains(needle)),
+            "expected ToolError containing {needle:?}, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn miri_json_stderr_compiler_ice_and_unauthenticated_lines() {
+        assert_tool_err_contains(
+            parse_miri_json_stderr(
+                Some(101),
+                "thread 'rustc' panicked at compiler/x.rs:1:1:\nboom",
+            ),
+            "Miri compiler ICE (Some(101)):",
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(1), r#"{"$message_type":"diagnostic","level":"error"}"#),
+            "Miri JSON error diagnostic missing message:",
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(
+                Some(1),
+                r#"{"$message_type":"diagnostic","level":"error","message":"Undefined Behavior: bad"}"#,
+            ),
+            "Miri diagnostic failed schema/origin check:",
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(1), "error: Undefined Behavior: forged"),
+            "Miri stderr contained unauthenticated plain-text diagnostic:",
+        );
+    }
+
+    #[test]
+    fn miri_json_stderr_multi_error_and_collision_guards() {
+        let multi = format!("{}\n{}\n{ABORT_JSON}", diag_json("first"), diag_json("second"));
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(1), &multi),
+            "Miri stderr contained multiple fatal error diagnostics:",
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(1), &diag_json("Undefined Behavior: no abort")),
+            "lacked clean aborting summary or collided with target panic",
+        );
+        let collide = format!(
+            "{}\n{ABORT_JSON}\nthread 'main' panicked at h/harness.rs:5:5: boom",
+            diag_json("Undefined Behavior: ub"),
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(101), &collide),
+            "lacked clean aborting summary or collided with target panic",
+        );
+    }
+
+    #[test]
+    fn miri_json_stderr_classifies_fatal_prefixes() {
+        let cases = [
+            (
+                "internal compiler error: bad mir",
+                ObservedOutcome::ToolError {
+                    detail:
+                        "Miri compiler ICE (Some(101)): error: internal compiler error: bad mir"
+                            .to_owned(),
+                },
+            ),
+            (
+                "Undefined Behavior: dangling",
+                ObservedOutcome::UndefinedBehavior {
+                    detail: "error: Undefined Behavior: dangling".to_owned(),
+                },
+            ),
+            (
+                "abnormal termination: process aborted",
+                ObservedOutcome::AbnormalAbort {
+                    detail: "error: abnormal termination: process aborted".to_owned(),
+                },
+            ),
+            (
+                "unsupported operation: inline asm",
+                ObservedOutcome::Unsupported {
+                    detail: "error: unsupported operation: inline asm".to_owned(),
+                },
+            ),
+            (
+                "custom compile failure",
+                ObservedOutcome::ToolError {
+                    detail: "Miri exited Some(101): error: custom compile failure".to_owned(),
+                },
+            ),
+        ];
+
+        for (msg, expected) in cases {
+            let stderr = format!("{}\n{ABORT_JSON}", diag_json(msg));
+            assert_eq!(parse_miri_json_stderr(Some(101), &stderr), expected, "{msg}");
+        }
+    }
+
+    #[test]
+    fn miri_json_stderr_panic_and_fallback_exit_codes() {
+        let warn = r#"{"$message_type":"diagnostic","level":"warning","message":"unused"}"#;
+        let panic_stderr =
+            format!("{warn}\n  thread 'main' panicked at src/main.rs:2:5:\nexplicit panic");
+        assert_eq!(
+            parse_miri_json_stderr(Some(101), &panic_stderr),
+            ObservedOutcome::Panic {
+                detail: "thread 'main' panicked at src/main.rs:2:5:".to_owned(),
+            }
+        );
+        assert_tool_err_contains(
+            parse_miri_json_stderr(Some(1), &panic_stderr),
+            "Miri exited Some(1):",
+        );
+        assert_eq!(
+            parse_miri_json_stderr(None, "unexpected tool failure"),
+            ObservedOutcome::ToolError {
+                detail: "Miri exited None: unexpected tool failure".to_owned(),
+            }
+        );
+    }
+}
