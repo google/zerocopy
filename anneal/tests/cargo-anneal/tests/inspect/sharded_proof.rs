@@ -175,3 +175,91 @@ fn verify_artifacts_supports_sharded_proof_id_tree_and_capture_shards_json() {
         String::from_utf8_lossy(&split_out.stdout)
     );
 }
+
+#[test]
+fn sharded_outputs_tampering_and_manifest_binding_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let art = tmp.path().join("art");
+    let (mut base_r, _, _, _, _) = sample_receipt_bundle(&art);
+    let (s0, p0, idt) = (b"-- s0\n", b"-- p0\n", b"-- idt\n");
+    let (sh0, ph0, ih) = (sha256_hex(s0), sha256_hex(p0), sha256_hex(idt));
+    for d in ["capture/Captured", "authored/Proof", "generated/Proof"] {
+        fs::create_dir_all(art.join(d)).unwrap();
+    }
+    fs::write(art.join("capture/Captured/Shard_000.lean"), s0).unwrap();
+    fs::write(art.join("authored/Proof/Shard_000.lean"), p0).unwrap();
+    fs::write(art.join("generated/Proof/IdTree.lean"), idt).unwrap();
+    let shards = json!({"schema_version": 1, "scope": "crate", "total_bodies": 1, "total_sccs": 1, "cyclic_sccs": 0, "total_shards": 1, "is_lean_module": true, "id_tree_sha256": ih, "shards": [{"shard_idx": 0, "capture_module": "Captured.Shard_000", "proof_module": "Proof.Shard_000", "capture_sha256": sh0, "num_bodies": 1, "ast_nodes": 5, "has_cycle": false, "oversized_scc": false, "scc_ids": [0], "callee_shards": [], "global_def_id_range": [0, 0], "identities": ["demo::zero"]}]});
+    let sb = serde_json::to_vec(&shards).unwrap();
+    let ss = sha256_hex(&sb);
+    fs::write(art.join("capture/capture_shards.json"), &sb).unwrap();
+    base_r["capture_shards_sha256"] = json!(ss);
+    base_r["shards"] = shards;
+    let srcs = base_r["audit"]["sources"].as_array_mut().unwrap();
+    srcs.push(json!({"module": "Captured.Shard_000", "role": "capture", "sourceSha256": sh0}));
+    srcs.push(json!({"module": "Proof.IdTree", "role": "proof", "sourceSha256": ih}));
+    srcs.push(json!({"module": "Proof.Shard_000", "role": "proof", "sourceSha256": ph0}));
+    let (rb, tp) = (serde_json::to_vec(&base_r).unwrap(), tmp.path().join("t.json"));
+    fs::write(art.join("result.json"), &rb).unwrap();
+    fs::write(&tp, &rb).unwrap();
+    let (ts, ad) = (tp.to_str().unwrap(), art.to_str().unwrap());
+    let base = [ts, "--verify-artifacts", ad, "--require-exact-artifacts"];
+    let go = |f| {
+        let mut a = base.to_vec();
+        a.extend(["--format", f]);
+        String::from_utf8(run_inspect(&a, None).stdout).unwrap()
+    };
+    let v: Value = serde_json::from_str(&go("json")).unwrap();
+    assert!(v["status"] == "crate_verified" && v["receipt"]["capture_shards_sha256"] == ss);
+    assert!(v["receipt"]["shards"]["id_tree_sha256"] == ih);
+    assert!(v["artifact_verification"]["checked_files"] == 13);
+    let (l, h, m) = (go("ledger"), go("human"), go("markdown"));
+    assert!(l.contains(&format!("digest.capture_shards_sha256={ss}\n")));
+    assert!(l.contains(&format!("counts.shards=1\nshards.id_tree_sha256={ih}\n")));
+    assert!(h.contains(&ss[..12]) && h.contains(&format!("0 cyclic), id_tree={}", &ih[..12])));
+    assert!(m.contains("| Capture Shards | `1` shard(s), `1` SCC(s) (`0` cyclic) |"));
+    for (rel, bad, pat) in [
+        ("capture/Captured/Shard_000.lean", true, "capture/Captured/Shard_000.lean` SHA-256"),
+        ("authored/Proof/Shard_000.lean", true, "authored/Proof/Shard_000.lean` SHA-256"),
+        ("generated/Proof/IdTree.lean", false, "generated/Proof/IdTree.lean` check failed"),
+        ("capture/capture_shards.json", false, "capture/capture_shards.json` check failed"),
+        ("result.json", true, "artifact `result.json` SHA-256 mismatch"),
+    ] {
+        let (p, orig) = (art.join(rel), fs::read(art.join(rel)).unwrap());
+        if bad { fs::write(&p, b"x") } else { fs::remove_file(&p) }.unwrap();
+        let o = run_inspect(&base, None);
+        assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stdout).contains(pat));
+        fs::write(&p, orig).unwrap();
+    }
+    let va = |f: &dyn Fn(&mut Value), pat: &str| {
+        let mut r = base_r.clone();
+        f(&mut r);
+        fs::write(&tp, serde_json::to_vec(&r).unwrap()).unwrap();
+        let o = run_inspect(&[ts, "--verify-artifacts", ad, "--unknown-fields", "deny"], None);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.code() == Some(1) && pat.split('|').all(|p| out.contains(p)));
+    };
+    let rm_k = |r: &mut Value, k: &str| drop(r.as_object_mut().unwrap().remove(k));
+    let tr = |r: &mut Value| r["audit"]["sources"].as_array_mut().unwrap().truncate(5);
+    va(&|r| rm_k(r, "capture_shards_sha256"), "without `capture_shards_sha256`|and `shards`");
+    va(&|r| rm_k(r, "shards"), "`capture_shards_sha256` and `shards`");
+    va(&|r| r["shards"]["is_lean_module"] = json!(false), "shards.is_lean_module");
+    va(&|r| r["shards"]["scope"] = json!("unit"), "shards.scope `unit` disagrees");
+    va(&|r| r["shards"]["total_shards"] = json!(2), "shards.total_shards (2) disagrees");
+    va(&|r| r["shards"]["id_tree_sha256"] = json!("0".repeat(64)), "from `shards.id_tree_sha256`");
+    va(&|r| r["shards"]["shards"][0]["capture_sha256"] = json!("0".repeat(64)), "capture_sha256");
+    va(&|r| r["audit"]["sources"][6]["role"] = json!("capture"), "has role `capture`");
+    va(&tr, "missing `Proof.IdTree`|missing `Captured.Shard_000`");
+    va(&|r| r["shards"]["shards"][0]["global_def_id_range"] = json!([1, 1]), "global_def_id_range");
+    va(&|r| r["shards"]["shards"][0]["callee_shards"] = json!([0]), "non-earlier shard 0");
+    va(&|r| r["shards"]["cyclic_sccs"] = json!(2), "shards.cyclic_sccs (2) exceeds");
+    fs::write(art.join("capture/capture_shards.json"), b"{bad").unwrap();
+    va(&|r| r["capture_shards_sha256"] = json!(sha256_hex(b"{bad")), "not valid strict JSON");
+    fs::remove_file(art.join("generated/Proof/IdTree.lean")).unwrap();
+    fs::remove_file(art.join("capture/Captured/Shard_000.lean")).unwrap();
+    va(&tr, "IdTree.lean|Shard_000.lean");
+    base_r["shards"]["extra"] = json!(1);
+    fs::write(&tp, serde_json::to_vec(&base_r).unwrap()).unwrap();
+    let eo = run_inspect(&[ts, "--unknown-fields", "deny"], None);
+    assert!(eo.status.code() == Some(2) && String::from_utf8_lossy(&eo.stderr).contains("/shards"));
+}
