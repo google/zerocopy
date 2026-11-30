@@ -235,3 +235,88 @@ pub(in crate::miri_runner) fn compute_built_miri_sysroot_digest(
     }
     Ok((hashed.len(), sha256_hex(&hasher.finalize())))
 }
+
+#[cfg(all(unix, test))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn mk_rust_src(sr: &Path) -> PathBuf {
+        let r = sr.join("lib/rustlib/src/rust");
+        fs::create_dir_all(r.join("library/core")).unwrap();
+        fs::create_dir_all(r.join("library/alloc")).unwrap();
+        fs::write(r.join("Cargo.lock"), b"lock").unwrap();
+        fs::write(r.join("library/core/Cargo.toml"), b"core").unwrap();
+        fs::write(r.join("library/alloc/Cargo.toml"), b"alloc").unwrap();
+        r
+    }
+
+    #[test]
+    fn rust_src_digest_ignores_git_tracks_edits_and_guards_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sr, bk) = (tmp.path().join("sr"), tmp.path().join("bk"));
+        let (r, br) = (mk_rust_src(&sr), mk_rust_src(&bk));
+        fs::write(br.join("bk.txt"), b"b").unwrap();
+
+        let d0 = compute_rust_src_digest(&sr, None).unwrap();
+        fs::create_dir_all(r.join(".git")).unwrap();
+        fs::write(r.join(".git/HEAD"), b"ref").unwrap();
+        assert_eq!(compute_rust_src_digest(&sr, None).unwrap(), d0);
+
+        let f = r.join("library/core/a.rs");
+        fs::write(&f, b"v1").unwrap();
+        let d1 = compute_rust_src_digest(&sr, None).unwrap();
+        fs::write(&f, b"v2").unwrap();
+        let d2 = compute_rust_src_digest(&sr, None).unwrap();
+        fs::rename(&f, r.join("library/core/b.rs")).unwrap();
+        let d3 = compute_rust_src_digest(&sr, None).unwrap();
+        assert!(d0 != d1 && d1 != d2 && d2 != d3);
+
+        symlink(r.join("Cargo.lock"), r.join("in_root")).unwrap();
+        symlink(br.join("bk.txt"), r.join("in_bk")).unwrap();
+        assert!(compute_rust_src_digest(&sr, Some(&bk)).is_ok());
+        fs::remove_file(r.join("in_bk")).unwrap();
+
+        let out = tmp.path().join("outside");
+        fs::write(&out, b"x").unwrap();
+        symlink(&out, r.join("esc")).unwrap();
+        let e = compute_rust_src_digest(&sr, Some(&bk)).unwrap_err();
+        assert!(e.contains("escapes canonical `rust-src` root"), "{e}");
+        fs::remove_file(r.join("esc")).unwrap();
+
+        symlink(&r, r.join("loop")).unwrap();
+        let c = compute_rust_src_digest(&sr, None).unwrap_err();
+        assert!(c.contains("`rust-src` symlink directory cycle"), "{c}");
+    }
+
+    #[test]
+    fn built_miri_sysroot_digest_rejects_symlinks_empty_and_missing_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sr = tmp.path().join("miri");
+        let tgt = "x86_64-unknown-linux-gnu";
+        let lib = sr.join("lib/rustlib").join(tgt).join("lib");
+        let other = sr.join("lib/rustlib/other/lib");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("libcore.rlib"), b"x").unwrap();
+        let note = lib.join("note.txt");
+        fs::write(&note, b"ok").unwrap();
+        let m = compute_built_miri_sysroot_digest(&sr, tgt).unwrap_err();
+        assert!(m.contains("missing non-empty"), "{m}");
+        fs::remove_dir_all(sr.join("lib/rustlib/other")).unwrap();
+
+        let rlib = lib.join("libcore.rlib");
+        fs::write(&rlib, b"").unwrap();
+        let emp = compute_built_miri_sysroot_digest(&sr, tgt).unwrap_err();
+        assert!(emp.contains("empty compiled Miri sysroot artifact"), "{emp}");
+
+        fs::write(&rlib, b"nonempty").unwrap();
+        let (cnt, d) = compute_built_miri_sysroot_digest(&sr, tgt).unwrap();
+        assert_eq!((cnt, d.len()), (2, 64));
+
+        symlink(&note, lib.join("sym")).unwrap();
+        let s = compute_built_miri_sysroot_digest(&sr, tgt).unwrap_err();
+        assert!(s.contains("unexpected symlink in built Miri sysroot"), "{s}");
+    }
+}
