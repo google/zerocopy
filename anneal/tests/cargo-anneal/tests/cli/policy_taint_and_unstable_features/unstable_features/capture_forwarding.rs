@@ -168,3 +168,88 @@ pub(super) fn verify_forwards_allowed_unstable_features_and_authenticates_captur
         "matching capture rejected: {receipt}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_auth_rejects_superset_unsorted_dup_empty_and_rogue_lists() {
+    let f = &["--allow-unstable-feature", "doc_cfg,allocator_api"][..];
+    let u = &["unmodeled_unstable_features"][..];
+    let s = "non-empty, strictly sorted";
+    let base = r#", "allowed_unstable_features": ["allocator_api", "doc_cfg"]"#;
+    let chk = |fl: &[&str], ex: &str, msg: &str, ts: &[&str]| {
+        let p = tempfile::tempdir().unwrap();
+        let (out, _) = verify_with_fake_capture(p.path(), ex, fl);
+        let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!((&r["status"], &r["phase"]), (&"tool_failed".into(), &"capture".into()), "{r}");
+        assert!(r["detail"].as_str().unwrap().contains(msg), "{ex}: {r}");
+        assert_eq!(r["taint_reasons"], serde_json::json!(ts), "{ex}: {r}");
+    };
+    let sup = r#", "allowed_unstable_features": ["allocator_api", "doc_cfg", "extra_feat"]"#;
+    chk(f, sup, "differs from --allow-unstable-feature", u);
+    chk(&[], r#", "allowed_unstable_features": []"#, s, &[]);
+    chk(f, &format!(r#"{base}, "observed_unstable_features": ["doc_cfg", "allocator_api"]"#), s, u);
+    chk(f, &format!(r#"{base}, "observed_unstable_features": ["doc_cfg", "doc_cfg"]"#), s, u);
+    chk(f, &format!(r#"{base}, "observed_unstable_features": ["doc_cfg", 1]"#), s, u);
+    chk(&[], r#", "observed_unstable_features": ["doc_cfg"]"#, "was not allowed", &[]);
+    let inc = r#", "observed_unstable_features": ["doc_cfg"], "incomplete_observed_unstable_features": ["allocator_api"]"#;
+    chk(f, &format!("{base}{inc}"), "did not observe", u);
+    chk(f, &format!(r#"{base}, "stabilized_features_present": ["Bad"]"#), s, u);
+}
+
+#[cfg(unix)]
+#[test]
+fn cargo_route_forwards_deduped_sorted_features_and_keeps_taint_banner() {
+    let p = tempfile::tempdir().unwrap();
+    let fl = ["--allow-unstable-feature", "f16,doc_cfg", "--allow-unstable-feature", "doc_cfg"];
+    let ex = r#", "allowed_unstable_features": ["doc_cfg", "f16"], "observed_unstable_features": ["f16"], "incomplete_observed_unstable_features": ["f16"], "stabilized_features_present": ["doc_alias"]"#;
+    let (d_out, d_args) = verify_with_fake_capture(p.path(), ex, &fl);
+    std::fs::remove_file(p.path().join("capture.args")).unwrap();
+    let mut cmd = command(Route::Cargo, p.path());
+    cmd.args(["verify", "--format", "json"]);
+    for (k, v) in [("--capture", "fake-capture"), ("--sysroot", "sysroot"), ("--lean", "fake-lean")]
+    {
+        cmd.arg(k).arg(p.path().join(v));
+    }
+    cmd.args(fl)
+        .args("rustc lib.rs --crate-name demo --select id --spec-file Spec=Spec.lean --proof-file Proof=Proof.lean".split(' '));
+    let c_out = cmd.output().unwrap();
+    let c_args = std::fs::read_to_string(p.path().join("capture.args")).unwrap();
+    for (lbl, out, args) in [("direct", &d_out, &d_args), ("cargo", &c_out, &c_args)] {
+        let fwd: Vec<&str> =
+            args.lines().filter(|l| l.starts_with("--allow-unstable-feature")).collect();
+        assert_eq!(
+            fwd,
+            ["--allow-unstable-feature=doc_cfg", "--allow-unstable-feature=f16"],
+            "{lbl}: {args}"
+        );
+        let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            r["taint_reasons"],
+            serde_json::json!(["unmodeled_unstable_features"]),
+            "{lbl}: {r}"
+        );
+        assert!(!r["detail"].as_str().unwrap_or("").contains("unstable"), "{lbl}: {r}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("WARNING: allowing unstable rustc features") && err.contains("TAINTED"),
+            "{lbl}: {err}"
+        );
+    }
+}
+
+#[test]
+fn invalid_allow_unstable_feature_values_rejected_across_routes() {
+    let p = tempfile::tempdir().unwrap();
+    for route in [Route::Direct, Route::Cargo] {
+        for bad in ["", " ", " doc_cfg", "doc cfg", "_doc", "1doc", "a,,b", "doc_cfg,"] {
+            let mut cmd = command(route, p.path());
+            cmd.args(["verify", "--request", "r.json", "--allow-unstable-feature", bad]);
+            #[cfg(not(feature = "setup"))]
+            cmd.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+            let out = cmd.output().unwrap();
+            assert_result(&out, 2, "", "invalid feature name");
+            assert_result(&out, 2, "", "expected [a-z][a-z0-9_]*");
+            assert!(out.stdout.is_empty(), "{route:?} {bad:?}: {out:?}");
+        }
+    }
+}
