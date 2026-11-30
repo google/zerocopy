@@ -10,7 +10,7 @@
 
 use std::{env, ffi::OsStr, fs, os::unix::fs::symlink, path::PathBuf};
 
-use anneal_testkit::{Invocation, assertions::assert_outcome_exit};
+use anneal_testkit::{Invocation, SharedOleanCache, assertions::assert_outcome_exit};
 use serde_json::{Value, json};
 
 use crate::helpers::{
@@ -702,6 +702,20 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
     let helper_rs = runfiles.join("helper.rs");
     let contract_arg = format!("Contract={}", runfiles.join("Contract.lean").display());
     let helper_arg = format!("Spec.Helper={}", runfiles.join("Spec.Helper.lean").display());
+    // Share the persistent test `.olean` cache across the 11 sequential
+    // `verify` invocations so repeated pinned and `--allow-unpinned-lean` runs
+    // do not cold-compile bundled `Trusted.*` / `Anneal.*` / inspector modules
+    // from scratch on every call.
+    let olean_cache = SharedOleanCache::shared().ok();
+    let run_cached = |args: &[&str]| {
+        let mut os_args: Vec<&OsStr> = Vec::with_capacity(args.len() + 2);
+        if let Some(cache) = &olean_cache {
+            os_args.push(OsStr::new("--olean-cache-dir"));
+            os_args.push(cache.olean_cache_dir().as_os_str());
+        }
+        os_args.extend(args.iter().map(OsStr::new));
+        run_verify_inv(&staged, &verify_invocation(&os_args))
+    };
     let run_rustc = |leading: &[&str], spec_arg: &str, proof_arg: &str, thm: Option<&str>| {
         let mut args: Vec<&str> = leading.to_vec();
         args.extend([
@@ -723,7 +737,7 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
         if let Some(t) = thm {
             args.extend(["--theorem", t]);
         }
-        run_verify_strs(&staged, &args)
+        run_cached(&args)
     };
     let custom_thm = Some("Spec.Helper:Spec.Helper.custom_verify");
 
@@ -759,15 +773,12 @@ fn rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint() {
 
     // 2. Self-contained request.json replays cleanly.
     let replay_art = work.join("rustc-replay");
-    let replay = run_verify_strs(
-        &staged,
-        &[
-            "--request",
-            pass_art.join("request.json").to_str().unwrap(),
-            "--artifacts",
-            replay_art.to_str().unwrap(),
-        ],
-    );
+    let replay = run_cached(&[
+        "--request",
+        pass_art.join("request.json").to_str().unwrap(),
+        "--artifacts",
+        replay_art.to_str().unwrap(),
+    ]);
     let replay_ok = expect_verified(&replay, "selected_unit_verified", true);
     assert_eq!(replay_ok.request_sha256, pass_ok.request_sha256);
 
