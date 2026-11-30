@@ -142,3 +142,96 @@ impl RustcRunner {
         Err("cannot locate `rustc` binary (set RUSTC or ANNEAL_SYSROOT)".to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(
+        sr: Option<&Path>,
+        ov: Option<&OsStr>,
+        rc: Option<&OsStr>,
+        pa: Option<&OsStr>,
+    ) -> Result<RustcRunner, String> {
+        RustcRunner::discover_with_env_and_suffix(
+            sr,
+            |k| match k {
+                "ANNEAL_ITREE_RUSTC" => ov.map(OsStr::to_os_string),
+                "RUSTC" => rc.map(OsStr::to_os_string),
+                "PATH" => pa.map(OsStr::to_os_string),
+                _ => None,
+            },
+            "",
+        )
+    }
+
+    #[cfg(unix)]
+    fn write_mock_rustc(bin: &Path, sr: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let os = match env::consts::OS {
+            "macos" => "darwin",
+            other => other,
+        };
+        let tr = format!("{}-unknown-{os}-gnu", env::consts::ARCH);
+        let sh = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--print\" ]; then\n\
+             printf '%s\\n' '{}'\nelse\nprintf 'host: {tr}\\n'\nfi\n",
+            sr.display()
+        );
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(bin, sh).unwrap();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn locate_error_when_path_has_no_rustc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pa = tmp.path().as_os_str();
+        let err = run(None, None, None, Some(pa)).unwrap_err();
+        let exp = "cannot locate `rustc` binary (set RUSTC or ANNEAL_SYSROOT)";
+        assert_eq!(err, exp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overrides_sysroot_pinning_skew_and_path_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sr_a, sr_b) = (tmp.path().join("sr-a"), tmp.path().join("sr-b"));
+        let (sm, sk) = (tmp.path().join("sr-m"), tmp.path().join("sr-k"));
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&sm).unwrap();
+        fs::create_dir_all(&empty).unwrap();
+
+        let (ra, rb) = (sr_a.join("bin/rustc"), sr_b.join("bin/rustc"));
+        let rskew = sk.join("bin/rustc");
+        write_mock_rustc(&ra, &sr_a);
+        write_mock_rustc(&rb, &sr_b);
+        write_mock_rustc(&rskew, &sr_b);
+        let ca = fs::canonicalize(&sr_a).unwrap();
+        let cb = fs::canonicalize(&sr_b).unwrap();
+        let pv = env::join_paths([&empty, &sr_a.join("bin")]).unwrap();
+        let (ra_s, rb_s) = (ra.as_os_str(), rb.as_os_str());
+
+        let p = run(None, Some(ra_s), Some(rb_s), None).unwrap();
+        assert_eq!(p.sysroot, Some(ca.clone()));
+
+        let f = run(None, Some(OsStr::new("")), Some(rb_s), None).unwrap();
+        assert_eq!(f.sysroot, Some(cb));
+
+        let ov_err = run(Some(&sr_a), Some(rb_s), None, None).unwrap_err();
+        assert!(ov_err.contains("version skew: explicit"), "{ov_err}");
+
+        let miss = run(Some(&sm), None, None, Some(&pv)).unwrap_err();
+        assert!(miss.contains("refusing to fall back to ambient PATH"));
+
+        let sk_err = run(Some(&sk), None, None, None).unwrap_err();
+        assert!(sk_err.contains("version skew: sysroot `rustc`"), "{sk_err}");
+
+        let ok_sr = run(Some(&sr_a), None, None, None).unwrap();
+        assert_eq!(ok_sr.sysroot, Some(ca.clone()));
+        let ok_pa = run(None, None, None, Some(&pv)).unwrap();
+        assert_eq!(ok_pa.sysroot, Some(ca));
+        assert_eq!(ok_pa.rustc_bin, fs::canonicalize(&ra).unwrap());
+    }
+}
