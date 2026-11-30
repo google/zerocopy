@@ -29,7 +29,8 @@ noncomputable def specArg (_q__anneal : Query) (_i__anneal : Nat) : Val :=
   | some _v__anneal => _v__anneal
   | none => .unit
 
-/-- Profile v2 typed thin-pointer or reference dereference in `cm`. -/
+/-- Profile v2 typed thin-pointer or reference dereference in `cm` (supporting
+both provenance-backed allocations and aligned non-null ZST pointers). -/
 noncomputable def specDerefV2 (_cm__anneal : CallerMemory)
     (_ty__anneal : MirTy) (_v__anneal : Val) : Option Val :=
   match _v__anneal with
@@ -38,6 +39,19 @@ noncomputable def specDerefV2 (_cm__anneal : CallerMemory)
         { allocId := _id__anneal, offset := _off__anneal.toNat } with
     | .ok (some _out__anneal) => some _out__anneal
     | _ => none
+  | .ptr { allocId := none, offsetBytes := _off__anneal, .. } =>
+    match layoutOfTyV2 _ty__anneal with
+    | some _ly__anneal =>
+      if !Nat.beq _off__anneal.toNat 0 && Nat.beq _ly__anneal.size 0 &&
+          Nat.beq
+            (Nat.mod _off__anneal.toNat (Nat.pow 2 _ly__anneal.alignLog2)) 0
+      then
+        match decodeValV2 profileV2TargetEndian _ty__anneal [] with
+        | .ok (some _out__anneal) => some _out__anneal
+        | _ => none
+      else
+        none
+    | none => none
   | _ => none
 
 /-- Canonical primitive `()` / ZST unit decoder (`0` `ModelView` law tax). -/

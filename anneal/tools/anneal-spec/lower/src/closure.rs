@@ -161,6 +161,7 @@ pub fn render_spec_closure_golden(
     gaps: &[String],
     law_heads: &[ClosureLawHead],
     has_step_bounds: bool,
+    assumptions: &[&str],
 ) -> String {
     let trailing_newline = spec_lean.ends_with('\n');
     let body = spec_lean.strip_suffix('\n').unwrap_or(spec_lean);
@@ -229,6 +230,17 @@ pub fn render_spec_closure_golden(
         })
         .collect();
 
+    let non_normative_context = if assumptions.is_empty() {
+        json!({
+            "expanded_contracts": expanded_contracts,
+        })
+    } else {
+        json!({
+            "assumptions": assumptions,
+            "expanded_contracts": expanded_contracts,
+        })
+    };
+
     let doc = json!({
         "root_spec_module": {
             "module": lean_module,
@@ -247,9 +259,7 @@ pub fn render_spec_closure_golden(
             "law_heads": laws_json,
             "has_step_bounds": has_step_bounds,
         },
-        "non_normative_context": {
-            "expanded_contracts": expanded_contracts,
-        },
+        "non_normative_context": non_normative_context,
     });
     let mut rendered = serde_json::to_string_pretty(&doc).expect("spec-closure JSON serializes");
     rendered.push('\n');

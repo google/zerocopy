@@ -364,6 +364,15 @@ pub enum Effect {
     MayPanic,
 }
 
+/// Return-value binder pattern of `ensures(...)` or `after_expiry(...)`.
+#[derive(Clone, Debug)]
+pub enum ClosureBinder {
+    /// Single identifier (`|ret|`).
+    Single(String),
+    /// Tuple destructuring (`|(l, r)|`, with `None` for `_` elements).
+    Tuple(Vec<Option<String>>),
+}
+
 #[derive(Clone, Debug)]
 pub enum Clause {
     /// `requires(P)`: the caller safety obligation on an `unsafe fn` and the
@@ -372,16 +381,18 @@ pub enum Clause {
     /// `safety_requires(P)`: a caller safety obligation on an `unsafe fn`
     /// that does not restrict the behavioral domain.
     SafetyRequires(Expr),
-    /// `ensures(|ret| Q)`; `binder` is `None` for `|_|` or a missing closure.
+    /// `ensures(|ret| Q)` or `ensures(|(a, b)| Q)`; `binder` is `None` for
+    /// `|_|`, `||`, or a missing closure head.
     Ensures {
-        binder: Option<String>,
+        binder: Option<ClosureBinder>,
         body: Expr,
     },
     /// `modifies(p1, p2, ...)`: mutable reference footprint places.
     Modifies(Vec<(Expr, Span)>),
-    /// `after_expiry(|ret| Q)` or `after_expiry(Q)`.
+    /// `after_expiry(|ret| Q)`, `after_expiry(|(a, b)| Q)`, or
+    /// `after_expiry(Q)`.
     AfterExpiry {
-        binder: Option<String>,
+        binder: Option<ClosureBinder>,
         body: Expr,
     },
     /// `no_auto_invariant`: suppresses automatic parameter/return model

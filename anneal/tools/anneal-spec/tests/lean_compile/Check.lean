@@ -101,9 +101,9 @@ private def u32Val (n : Nat) : Trusted.MirSemantics.Val :=
 example : fn5_max_steps { args := [u32Val 250, .bool true] } = 250 := rfl
 example : fn5_max_steps { args := [u32Val 7, .bool true] } = 100 := rfl
 
--- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 7 items and 3 models in
+-- `Spec.specs` lowers to a `MirEnvelopeSpec` over all 8 items and 3 models in
 -- `spec.rs`, with zero `Classical.choice` or `sorryAx` dependencies.
-example : specs.entries.length = 7 := rfl
+example : specs.entries.length = 8 := rfl
 example : specs.laws.length = 3 := rfl
 example : specs.claimShapes = [.forallSafety, .termination] := rfl
 example : pure_cast_tag Model_layout_C_CastType.«Prefix» = 0 := rfl
@@ -112,5 +112,27 @@ example : inv_SpanPair { «len» := 2, «cap» := 5 } := by
   unfold inv_SpanPair; decide
 example : ¬ inv_SpanPair { «len» := 6, «cap» := 5 } := by
   unfold inv_SpanPair; decide
+
+-- Empty dangling slice (`NonNull::dangling()`, `allocId = none`, `len = 0`,
+-- aligned non-zero offset) decodes to `some []` rather than `none`, while a
+-- null dangling pointer (`offsetBytes = 0`) is rejected (`none`).
+example :
+    specDecodeSlice (.int .i8 false)
+      (Spec.specDecodeInt .i8 false)
+      (.slicePtr ⟨none, 1, .isize⟩ 0) ⟨[]⟩ = some [] := rfl
+example :
+    specDecodeSlice (.int .i8 false)
+      (Spec.specDecodeInt .i8 false)
+      (.slicePtr ⟨none, 0, .isize⟩ 0) ⟨[]⟩ = none := rfl
+
+-- Aligned non-null ZST dereference (`allocId = none`) decodes to `some .unit`.
+example :
+    specDerefV2 ⟨[]⟩ .unit (.ptr ⟨none, 1, .isize⟩) = some .unit := rfl
+example :
+    specDerefV2 ⟨[]⟩ .unit (.ptr ⟨none, 0, .isize⟩) = none := rfl
+
+-- Byte-exact `specSpansDiff` subtracts sub-slice reborrows cleanly.
+example :
+    specSpansDiff [(0, 10, 4)] [(0, 10, 2)] = [(0, 12, 1), (0, 13, 1)] := rfl
 
 end Spec.Check

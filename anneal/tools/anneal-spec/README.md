@@ -101,7 +101,9 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | :--- | :--- |
 | `requires(P)` | Behavioral precondition. On an `unsafe fn` it is also the caller's safety obligation. On a safe `fn` it can never excuse undefined behavior. |
 | `safety_requires(P)` | Caller safety obligation of an `unsafe fn` that does not restrict the behavioral domain. Rejected on safe functions. |
-| `ensures(\|ret\| Q)` | Postcondition on normal return. |
+| `ensures(\|ret\| Q)` | Postcondition on normal return (supports single binder `\|r\|` and tuple destructuring `\|(a, b)\|`). |
+| `modifies(p1, p2, ...)` | Caller-memory write frame over `&mut` parameters and mutable dereference places (`specCallerFrameOutside`), requiring all caller-memory bytes outside the named spans to stay unchanged on normal return. Omitting `modifies` emits no automatic caller-memory frame beyond explicit `ensures` clauses. |
+| `after_expiry(\|ret\| Q)` | Reborrow lens obligation on functions returning `&mut`-carrying values (excluding custom `Drop`-capable guard ADTs). Proves returned mutable spans lie within lender spans (`specSpansContained`) and that `Q` holds across arbitrary caller mutations to the returned `&mut` spans once the returned borrow expires (`mut_ref_uniqueness_frame_assumption` disclosed in `non_normative_context.assumptions`). |
 | `terminates`, `may_diverge`, `may_unwind`, `may_panic`, `no_unwind`, `no_panic`, `total` | Effect mask. Total normal return (`terminates := true`, `noUnwind := true`) is the default; `may_diverge` permits divergence (`terminates := false`) while keeping `noUnwind := true`, and `may_unwind` / `may_panic` permit unwinding (`noUnwind := false`). Positive synonyms (`total`, `terminates`, `no_unwind`, `no_panic`) are idempotent. Contradicting `may_diverge` with `terminates`/`total` or `may_unwind`/`may_panic` with `no_unwind`/`no_panic`/`total` is rejected. Bare specs on `-> !` without a precondition or effect opt-out are rejected. `no_abort` is rejected because every contract already rules out aborting. |
 | `max_steps = E` | Upper bound (`Nat`) on deterministic MIR `Step` transitions over unsigned entry arguments (an algorithmic step budget, not physical wall-clock time or hardware cycles). Implies `terminates`, rejects `may_diverge`, and rejects signed values, unary `-`, and subtraction `-` so bounds never silently clamp below zero. |
 | `target = "path"` | Overrides the derived item path, in both attachment forms. Required on inherent `impl` methods. Only characters of a Rust item path are accepted. |
@@ -114,12 +116,17 @@ writes `Spec.lean` (namespace `Spec`) and `spec_span_map.json`.
 | `#[anneal::vacuous_ok(reason = "...")]` | Waives the check that a function precondition or partial singleton model admits an input. |
 
 Expressions: `true`/`false`, `char` and integer literals,
-`T::MIN`/`T::MAX`/`T::BITS`, parameters, the `ensures` binder, `old(e)`, model
-view `e@`, dereference `*e`, field/tuple access, indexing `s[i]` and slicing
-`s[lo..hi]`, `.len()`, `.wf()`, `++`, `!`, unary `-`, `&&`, `||`, `==>`,
-`<==>`, comparisons, bitwise `& | ^ << >>`, `as`, `+ - * / %`, `let`,
-`if/else` (with `else if` chains), `match`, `forall(|x: T| P)`,
-`exists(|x: T| P)`, helper calls, `math(e)`/`math { e }`,
+`T::MIN`/`T::MAX`/`T::BITS`, parameters, the `ensures` / `after_expiry` binder
+(including tuple destructuring `|(a, b)|`), `old(e)`, model view `e@`
+(disambiguated across nested references), dereference `*e` (including aligned
+non-null ZST pointers), pointer projections `.alloc_id()`,
+`.offset_in_alloc()`, `.is_null()`, and `.is_aligned(a)` (disclosing
+`configuredReferenceScope("provenance_alignment_assumption")` in bidirectional
+contexts), field/tuple
+access, indexing `s[i]` and slicing `s[lo..hi]`, `.len()`, `.wf()`, `++`, `!`,
+unary `-`, `&&`, `||`, `==>`, `<==>`, comparisons, bitwise `& | ^ << >>`, `as`,
+`+ - * / %`, `let`, `if/else` (with `else if` chains), `match`,
+`forall(|x: T| P)`, `exists(|x: T| P)`, helper calls, `math(e)`/`math { e }`,
 `wrapping_{add,sub,mul}`, and `no_overflow_{add,sub,mul}` (`0`
 `Classical.choice`).
 
@@ -157,9 +164,9 @@ nonzero constant guards a divisor as a nonzero literal does. No other path is
 accepted: not other constants, not methods such as `usize::max_value()`, and
 not longer paths such as `core::usize::MAX`.
 
-The following parse but are rejected by the profile v1 lowering:
-`old`, `cases`, `modifies`, `ensures_err`, `ensures_unwind`, `after_expiry`,
-`decreases`, `witness`, `must_reject`, references, slices, and generics.
+The following parse but are rejected by the current lowering:
+`cases`, `ensures_err`, `ensures_unwind`, `decreases`, `witness`,
+`must_reject`, and generics.
 
 ## Diagnostics
 
@@ -173,9 +180,11 @@ UTF-8 source and columns count Unicode scalar values.
 | `E_ANNEAL_EAGER_CLAUSE_JOIN` | `&` or `\|` between `bool`s |
 | `E_ANNEAL_AMBIGUOUS_NEGATION` | `!a == b` and `!a != b` |
 | `E_ANNEAL_CHAINED_COMPARISON` | `a < b < c` |
-| `E_ANNEAL_IMPURE_SPEC_EXPR` | assignments, blocks, `match`/`let`/loops, `unsafe` helpers |
+| `E_ANNEAL_IMPURE_SPEC_EXPR` | assignments, blocks, loops, `unsafe` helpers |
 | `E_ANNEAL_UNDECIDABLE_SPEC_IF` | an `if` choosing an integer or `()` whose condition calls a `bool` helper, names a `bool` helper parameter, or compares `()` values |
-| `E_ANNEAL_OLD_IN_PRECONDITION` / `E_ANNEAL_UNSUPPORTED_OLD` | `old(...)` |
+| `E_ANNEAL_OLD_IN_PRECONDITION` / `E_ANNEAL_UNSUPPORTED_OLD` | `old(...)` in preconditions or outside post-state contexts |
+| `E_ANNEAL_AFTER_EXPIRY_GUARD_UNSUPPORTED` / `E_ANNEAL_MODIFIES_NON_MUT_REF` | `after_expiry` on custom `Drop`-guard ADTs or non-`&mut` returns, and `modifies` on non-`&mut` targets |
+| `E_ANNEAL_UNSUPPORTED_DEREF` / `E_ANNEAL_AMBIGUOUS_NESTED_VIEW` / `E_ANNEAL_ALIGNMENT_NOT_POW2` | non-dereferenceable operands, ambiguous nested `@`, and non-power-of-two `.is_aligned(a)` arguments |
 | `E_ANNEAL_SAFETY_REQUIRES_ON_SAFE_FN` | `safety_requires` on a safe function |
 | `E_ANNEAL_SPEC_UNKNOWN_IDENT` / `E_ANNEAL_SPEC_UNKNOWN_FN` | unbound names (with a did-you-mean hint) |
 | `E_ANNEAL_SPEC_TYPE_MISMATCH` / `E_ANNEAL_SPEC_LITERAL_RANGE` / `E_ANNEAL_SPEC_TYPE_ANNOTATION_NEEDED` | ill-typed expressions |

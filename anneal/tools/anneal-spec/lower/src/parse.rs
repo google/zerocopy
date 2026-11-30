@@ -27,9 +27,9 @@ use syn::{
 
 use crate::{
     ast::{
-        BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, ModelCard, ModelDecode, ModelField,
-        ModelItem, ModelSpec, Param, Pat, PatKind, PureFn, RustAdtShape, SpannedClause, SpecFn, Ty,
-        UnOp,
+        BinOp, Clause, ClosureBinder, Effect, Expr, ExprKind, IntConst, IntTy, ModelCard,
+        ModelDecode, ModelField, ModelItem, ModelSpec, Param, Pat, PatKind, PureFn, RustAdtShape,
+        SpannedClause, SpecFn, Ty, UnOp,
     },
     diag::Diagnostic,
 };
@@ -1587,13 +1587,51 @@ fn parse_instantiate(stream: TokenStream, span: Span) -> Result<Vec<Vec<String>>
 fn parse_closure_clause(
     stream: TokenStream,
     span: Span,
-) -> Result<(Option<String>, Expr), Diagnostic> {
+) -> Result<(Option<ClosureBinder>, Expr), Diagnostic> {
     let tts: Vec<TokenTree> = stream.into_iter().collect();
     let is_bar = |t: &TokenTree| matches!(t, TokenTree::Punct(p) if p.as_char() == '|');
-    // `|ret| Q`, `|_| Q`, or `|| Q`; a missing closure head binds nothing.
+    // `|ret| Q`, `|(a, b)| Q`, `|_| Q`, or `|| Q`; a missing closure head
+    // binds nothing.
     let (binder, skip) = match tts.as_slice() {
         [a, TokenTree::Ident(i), b, ..] if is_bar(a) && is_bar(b) => {
-            (if i == "_" { None } else { Some(i.to_string()) }, 3)
+            (if i == "_" { None } else { Some(ClosureBinder::Single(i.to_string())) }, 3)
+        }
+        [a, TokenTree::Group(g), b, ..]
+            if is_bar(a) && is_bar(b) && g.delimiter() == Delimiter::Parenthesis =>
+        {
+            let parts = split_commas_with_trailing(g.stream());
+            if parts.0.is_empty() || (parts.0.len() == 1 && !parts.1) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_SYNTAX",
+                    g.span(),
+                    "expected a tuple destructuring pattern `|(a, b)| ...`",
+                ));
+            }
+            let mut elems = Vec::with_capacity(parts.0.len());
+            let mut seen = BTreeSet::new();
+            for part in parts.0 {
+                match tokenize(part).as_slice() {
+                    [Tok::Ident(id, _)] if id == "_" => elems.push(None),
+                    [Tok::Ident(id, ispan)] => {
+                        if !seen.insert(id.clone()) {
+                            return Err(Diagnostic::new(
+                                "E_ANNEAL_SPEC_SYNTAX",
+                                *ispan,
+                                format!("duplicate tuple return binder `{id}`"),
+                            ));
+                        }
+                        elems.push(Some(id.clone()));
+                    }
+                    _ => {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_SPEC_SYNTAX",
+                            g.span(),
+                            "tuple return patterns must be plain identifiers or `_`",
+                        ));
+                    }
+                }
+            }
+            (Some(ClosureBinder::Tuple(elems)), 3)
         }
         [a, b, ..] if is_bar(a) && is_bar(b) => (None, 2),
         _ => (None, 0),
@@ -2513,9 +2551,38 @@ fn join_path(prefix: &[String], name: &str) -> String {
 fn type_path(ty: &syn::Type) -> Result<String, Diagnostic> {
     match ty {
         syn::Type::Tuple(t) if t.elems.is_empty() => Ok("()".into()),
+        syn::Type::Tuple(t) => {
+            let elems: Result<Vec<String>, Diagnostic> = t.elems.iter().map(type_path).collect();
+            let elems = elems?;
+            if elems.len() == 1 {
+                Ok(format!("({},)", elems[0]))
+            } else {
+                Ok(format!("({})", elems.join(", ")))
+            }
+        }
         syn::Type::Reference(r) => {
             let inner = type_path(&r.elem)?;
-            Ok(if r.mutability.is_some() { format!("&mut {inner}") } else { format!("&{inner}") })
+            if let Some(l) = r.lifetime.as_ref().filter(|l| l.ident != "_") {
+                Ok(if r.mutability.is_some() {
+                    format!("&'{} mut {inner}", l.ident)
+                } else {
+                    format!("&'{} {inner}", l.ident)
+                })
+            } else {
+                Ok(if r.mutability.is_some() {
+                    format!("&mut {inner}")
+                } else {
+                    format!("&{inner}")
+                })
+            }
+        }
+        syn::Type::Ptr(p) => {
+            let inner = type_path(&p.elem)?;
+            Ok(if p.mutability.is_some() {
+                format!("*mut {inner}")
+            } else {
+                format!("*const {inner}")
+            })
         }
         syn::Type::Slice(s) => Ok(format!("[{}]", type_path(&s.elem)?)),
         syn::Type::Path(p)
@@ -2528,14 +2595,44 @@ fn type_path(ty: &syn::Type) -> Result<String, Diagnostic> {
 }
 
 fn trait_path(path: &syn::Path) -> Result<String, Diagnostic> {
-    if path.segments.iter().any(|s| !s.arguments.is_none()) {
-        return Err(Diagnostic::new(
-            "E_ANNEAL_UNSUPPORTED_TYPE",
-            path.span(),
-            "generic traits are not supported before Phase 2a (`#[anneal::trait_spec]`)",
-        ));
+    let mut segs = Vec::with_capacity(path.segments.len());
+    for s in &path.segments {
+        match &s.arguments {
+            syn::PathArguments::None => segs.push(s.ident.to_string()),
+            syn::PathArguments::AngleBracketed(ab) => {
+                let mut lts = Vec::new();
+                for ga in &ab.args {
+                    match ga {
+                        syn::GenericArgument::Lifetime(lt) => {
+                            if lt.ident != "_" {
+                                lts.push(format!("'{}", lt.ident));
+                            }
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "E_ANNEAL_UNSUPPORTED_TYPE",
+                                path.span(),
+                                "generic traits are not supported before Phase 2a (`#[anneal::trait_spec]`)",
+                            ));
+                        }
+                    }
+                }
+                if lts.is_empty() {
+                    segs.push(s.ident.to_string());
+                } else {
+                    segs.push(format!("{}<{}>", s.ident, lts.join(", ")));
+                }
+            }
+            syn::PathArguments::Parenthesized(_) => {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_UNSUPPORTED_TYPE",
+                    path.span(),
+                    "Fn-family trait syntax is not supported in specifications",
+                ));
+            }
+        }
     }
-    Ok(token_path(path.to_token_stream()))
+    Ok(segs.join("::"))
 }
 
 fn self_spec_ty(ty: &syn::Type, module: &[String]) -> Option<Ty> {
@@ -2602,9 +2699,25 @@ fn parse_ext_items(input: ParseStream<'_>) -> syn::Result<Vec<ExtItem>> {
             items.push(ExtItem::Struct(input.parse()?));
         } else if fork.peek(Token![enum]) {
             items.push(ExtItem::Enum(input.parse()?));
-        } else if fork.peek(Token![impl]) {
+        } else if fork.peek(Token![impl])
+            || (fork.peek(Token![unsafe]) && {
+                let f2 = fork.fork();
+                let _ = f2.parse::<Token![unsafe]>();
+                f2.peek(Token![impl])
+            })
+        {
             let _impl_attrs = input.call(Attribute::parse_outer)?;
+            let _unsafety: Option<Token![unsafe]> = input.parse()?;
             input.parse::<Token![impl]>()?;
+            let generics: syn::Generics = input.parse()?;
+            for gp in &generics.params {
+                if !matches!(gp, syn::GenericParam::Lifetime(_)) {
+                    return Err(syn::Error::new(
+                        gp.span(),
+                        "type or const generic `impl` blocks require Phase 2a (`#[anneal::trait_spec]`)",
+                    ));
+                }
+            }
             // Distinguish `impl Trait for Ty` vs inherent `impl Ty`.
             let first_ty: syn::Type = input.parse()?;
             let (trait_path, self_ty) = if input.peek(Token![for]) {
@@ -2617,6 +2730,13 @@ fn parse_ext_items(input: ParseStream<'_>) -> syn::Result<Vec<ExtItem>> {
             } else {
                 (None, first_ty)
             };
+            let _where_clause: Option<syn::WhereClause> = input.parse()?;
+            if let Some(wc) = _where_clause {
+                return Err(syn::Error::new(
+                    wc.span(),
+                    "`where` clauses on `impl` blocks require Phase 2a (`#[anneal::trait_spec]`)",
+                ));
+            }
             let content;
             syn::braced!(content in input);
             items.push(ExtItem::Impl(ExtImpl {

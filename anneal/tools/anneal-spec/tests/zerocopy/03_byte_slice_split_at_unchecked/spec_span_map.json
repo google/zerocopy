@@ -1,0 +1,76 @@
+{
+  "columns": "1-based Unicode scalar values",
+  "entries": [
+    {
+      "lean_decl": "Spec.fn0_id",
+      "lean_line_end": 138,
+      "lean_line_start": 135,
+      "rust": {
+        "end_byte": 1116,
+        "file": "tests/zerocopy/03_byte_slice_split_at_unchecked/spec.rs",
+        "hi_col": 71,
+        "hi_line": 25,
+        "lo_col": 9,
+        "lo_line": 25,
+        "start_byte": 1054
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_sig",
+      "lean_line_end": 143,
+      "lean_line_start": 140,
+      "rust": {
+        "end_byte": 1116,
+        "file": "tests/zerocopy/03_byte_slice_split_at_unchecked/spec.rs",
+        "hi_col": 71,
+        "hi_line": 25,
+        "lo_col": 9,
+        "lo_line": 25,
+        "start_byte": 1054
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_safety",
+      "lean_line_end": 148,
+      "lean_line_start": 145,
+      "rust": {
+        "end_byte": 526,
+        "file": "tests/zerocopy/03_byte_slice_split_at_unchecked/spec.rs",
+        "hi_col": 47,
+        "hi_line": 12,
+        "lo_col": 13,
+        "lo_line": 12,
+        "start_byte": 492
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_post",
+      "lean_line_end": 154,
+      "lean_line_start": 150,
+      "rust": {
+        "end_byte": 1033,
+        "file": "tests/zerocopy/03_byte_slice_split_at_unchecked/spec.rs",
+        "hi_col": 14,
+        "hi_line": 23,
+        "lo_col": 13,
+        "lo_line": 13,
+        "start_byte": 540
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_contract",
+      "lean_line_end": 161,
+      "lean_line_start": 156,
+      "rust": {
+        "end_byte": 1045,
+        "file": "tests/zerocopy/03_byte_slice_split_at_unchecked/spec.rs",
+        "hi_col": 11,
+        "hi_line": 24,
+        "lo_col": 9,
+        "lo_line": 11,
+        "start_byte": 464
+      }
+    }
+  ],
+  "schema_version": 1
+}

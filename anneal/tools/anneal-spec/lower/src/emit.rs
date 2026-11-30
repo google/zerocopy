@@ -343,7 +343,8 @@ pub fn emit(
         w.push("");
         w.runtime_def(
             "specDerefV2",
-            "/-- Profile v2 typed thin-pointer or reference dereference in `cm`. -/\n\
+            "/-- Profile v2 typed thin-pointer or reference dereference in `cm` (supporting\n\
+             both provenance-backed allocations and aligned non-null ZST pointers). -/\n\
              noncomputable def specDerefV2 (_cm__anneal : CallerMemory)\n    \
              (_ty__anneal : MirTy) (_v__anneal : Val) : Option Val :=\n  \
              match _v__anneal with\n  \
@@ -352,6 +353,19 @@ pub fn emit(
              { allocId := _id__anneal, offset := _off__anneal.toNat } with\n    \
              | .ok (some _out__anneal) => some _out__anneal\n    \
              | _ => none\n  \
+             | .ptr { allocId := none, offsetBytes := _off__anneal, .. } =>\n    \
+             match layoutOfTyV2 _ty__anneal with\n    \
+             | some _ly__anneal =>\n      \
+             if !Nat.beq _off__anneal.toNat 0 && Nat.beq _ly__anneal.size 0 &&\n          \
+             Nat.beq\n            \
+             (Nat.mod _off__anneal.toNat (Nat.pow 2 _ly__anneal.alignLog2)) 0\n      \
+             then\n        \
+             match decodeValV2 profileV2TargetEndian _ty__anneal [] with\n        \
+             | .ok (some _out__anneal) => some _out__anneal\n        \
+             | _ => none\n      \
+             else\n        \
+             none\n    \
+             | none => none\n  \
              | _ => none",
         );
     }
@@ -444,11 +458,94 @@ pub fn emit(
              | _ => none",
         );
     }
+    if runtime.ptr_of.get() {
+        w.push("");
+        w.runtime_def(
+            "specPtrOf",
+            "/-- Underlying `PtrVal` of a reference, slice reference, or raw pointer\n\
+             `Val`. -/\n\
+             noncomputable def specPtrOf : Val → PtrVal\n  \
+             | .ptr _pv__anneal => _pv__anneal\n  \
+             | .slicePtr _pv__anneal _ => _pv__anneal\n  \
+             | _ => { allocId := none, offsetBytes := 0, width := .isize }",
+        );
+    }
+    if runtime.alloc_id_of.get() {
+        w.push("");
+        w.runtime_def(
+            "specAllocIdOf",
+            "/-- Mathematical allocation identifier of `pv` (`none` when provenance-free). -/\n\
+             def specAllocIdOf (_pv__anneal : PtrVal) : Option Int :=\n  \
+             match _pv__anneal.allocId with\n  \
+             | some _aid__anneal => some (Int.ofNat _aid__anneal)\n  \
+             | none => none",
+        );
+    }
+    if runtime.offset_of.get() {
+        w.push("");
+        w.runtime_def(
+            "specOffsetOf",
+            "/-- Byte offset within the allocation (or raw address) of `pv`. -/\n\
+             def specOffsetOf (_pv__anneal : PtrVal) : Int :=\n  \
+             Int.ofNat _pv__anneal.offsetBytes.toNat",
+        );
+    }
+    if runtime.ptr_is_null.get() {
+        w.push("");
+        w.runtime_def(
+            "specPtrIsNull",
+            "/-- Returns `true` iff `pv` has no provenance and zero byte address. -/\n\
+             def specPtrIsNull (_pv__anneal : PtrVal) : Bool :=\n  \
+             _pv__anneal.allocId.isNone && Nat.beq _pv__anneal.offsetBytes.toNat 0",
+        );
+    }
+    if runtime.ptr_is_aligned.get() {
+        w.push("");
+        w.runtime_def(
+            "specPtrIsAligned",
+            "/-- Provenance-aware alignment check for `2 ^ k` bytes in `cm`. -/\n\
+             noncomputable def specPtrIsAligned (_cm__anneal : CallerMemory)\n    \
+             (_pv__anneal : PtrVal) (_k__anneal : Nat) : Bool :=\n  \
+             match _pv__anneal.allocId with\n  \
+             | some _aid__anneal =>\n    \
+             match findAllocation _aid__anneal _cm__anneal.allocations with\n    \
+             | some _alloc__anneal =>\n      \
+             isAligned _alloc__anneal _pv__anneal.offsetBytes.toNat _k__anneal\n    \
+             | none => false\n  \
+             | none =>\n    \
+             Nat.beq (Nat.mod _pv__anneal.offsetBytes.toNat (Nat.pow 2 _k__anneal)) 0",
+        );
+    }
+    if runtime.slice_len.get() {
+        w.push("");
+        w.runtime_def(
+            "specSliceLen",
+            "/-- Element count metadata of a slice reference or slice pointer `Val`. -/\n\
+             def specSliceLen : Val → Nat\n  \
+             | .slicePtr _ _len__anneal => _len__anneal.toNat\n  \
+             | _ => 0",
+        );
+    }
+    if runtime.tuple_elem.get() {
+        w.push("");
+        w.runtime_def(
+            "specTupleElem",
+            "/-- Extracts the `idx`-th component of a `.tuple` `Val` (`.unit` otherwise). -/\n\
+             noncomputable def specTupleElem (_v__anneal : Val) (_idx__anneal : Nat) :\n    \
+             Val :=\n  \
+             match _v__anneal with\n  \
+             | .tuple _vs__anneal =>\n    \
+             match Trusted.MirSemantics.getElem? _vs__anneal _idx__anneal with\n    \
+             | some _e__anneal => _e__anneal\n    \
+             | none => .unit\n  \
+             | _ => .unit",
+        );
+    }
     if runtime.decode_array.get() {
         w.push("");
         w.runtime_def(
             "specDecodeArray",
-            "/-- Canonical `[T; n]` array decoder combinator (`0` `._unsafe_rec`). -/\n\
+            "/-- Canonical `[T; n]` array decoder combinator. -/\n\
              noncomputable def specDecodeArray {_α__anneal : Type}\n    \
              (_dec__anneal : Val → CallerMemory → Option _α__anneal)\n    \
              (_n__anneal : Nat) (_v__anneal : Val) (_cm__anneal : CallerMemory) :\n    \
@@ -473,8 +570,8 @@ pub fn emit(
         w.push("");
         w.runtime_def(
             "specDecodeSlice",
-            "/-- Canonical `&[T]` and `&mut [T]` slice decoder combinator (`0`\n\
-             `._unsafe_rec`). -/\n\
+            "/-- Canonical `&[T]` and `&mut [T]` slice decoder combinator\n\
+             (supporting aligned non-null empty and ZST slices). -/\n\
              noncomputable def specDecodeSlice {_α__anneal : Type}\n    \
              (_elemTy__anneal : MirTy)\n    \
              (_dec__anneal : Val → CallerMemory → Option _α__anneal)\n    \
@@ -504,7 +601,151 @@ pub fn emit(
              | _, _ => none\n          \
              | _ => none)\n        \
              _len__anneal.toNat) _off__anneal.toNat\n  \
+             | .slicePtr { allocId := none, offsetBytes := _off__anneal, .. }\n      \
+             _len__anneal, some _ly__anneal =>\n    \
+             if !Nat.beq _off__anneal.toNat 0 &&\n        \
+             Nat.beq\n          \
+             (Nat.mod _off__anneal.toNat (Nat.pow 2 _ly__anneal.alignLog2)) 0\n    \
+             then\n      \
+             if Nat.beq _len__anneal.toNat 0 then\n        \
+             some []\n      \
+             else if Nat.beq _ly__anneal.size 0 then\n        \
+             match decodeValV2 profileV2TargetEndian _elemTy__anneal [] with\n        \
+             | .ok (some _ev__anneal) =>\n          \
+             match _dec__anneal _ev__anneal _cm__anneal with\n          \
+             | some _x__anneal =>\n            \
+             some (@Nat.rec (fun _ => List _α__anneal) []\n              \
+             (fun _ _ih__anneal => _x__anneal :: _ih__anneal)\n              \
+             _len__anneal.toNat)\n          \
+             | none => none\n        \
+             | _ => none\n      \
+             else\n        \
+             none\n    \
+             else\n      \
+             none\n  \
              | _, _ => none",
+        );
+    }
+    if runtime.mut_spans.get() {
+        w.push("");
+        w.decl_kind(
+            "SpecByteSpan",
+            "abbrev",
+            "/-- Mutable byte window `(allocId, offset, len)` in `CallerMemory`. -/\n\
+             abbrev SpecByteSpan : Type := AllocId × Nat × Nat",
+            0,
+            Span::call_site(),
+        );
+        w.entries.pop();
+        w.push("");
+        w.runtime_def(
+            "specMutSpans",
+            "/-- Extracts mutable byte windows across references, tuples, arrays, and\n\
+             options. -/\n\
+             noncomputable def specMutSpans (_ty__anneal : MirTy) (_v__anneal : Val) :\n    \
+             List SpecByteSpan :=\n  \
+             @List.rec (Bool × AllocId × Nat × Nat) (fun _ => List SpecByteSpan)\n    \
+             []\n    \
+             (fun _hd__anneal _ _ih__anneal =>\n      \
+             if _hd__anneal.1 then\n        \
+             (_hd__anneal.2.1, _hd__anneal.2.2.1, _hd__anneal.2.2.2) :: _ih__anneal\n      \
+             else\n        \
+             _ih__anneal)\n    \
+             (refAccessSpans _ty__anneal _v__anneal)",
+        );
+        w.push("");
+        w.runtime_def(
+            "specReadCallerByte",
+            "/-- Reads byte `idx` of live allocation `aid` in `cm` (`none` otherwise). -/\n\
+             noncomputable def specReadCallerByte (_cm__anneal : CallerMemory)\n    \
+             (_aid__anneal : AllocId) (_idx__anneal : Nat) : Option AllocByte :=\n  \
+             match findAllocation _aid__anneal _cm__anneal.allocations with\n  \
+             | some _alloc__anneal =>\n    \
+             if _alloc__anneal.live then\n      \
+             Trusted.MirSemantics.getElem? _alloc__anneal.bytes _idx__anneal\n    \
+             else\n      \
+             none\n  \
+             | none => none",
+        );
+        w.push("");
+        w.runtime_def(
+            "specByteInSpans",
+            "/-- Returns `true` iff `(aid, idx)` lies inside a window of `spans`. -/\n\
+             noncomputable def specByteInSpans (_spans__anneal : List SpecByteSpan)\n    \
+             (_aid__anneal : AllocId) (_idx__anneal : Nat) : Bool :=\n  \
+             @List.rec SpecByteSpan (fun _ => Bool)\n    \
+             false\n    \
+             (fun _s__anneal _ _ih__anneal =>\n      \
+             (Nat.beq _s__anneal.1 _aid__anneal &&\n        \
+             Nat.ble _s__anneal.2.1 _idx__anneal &&\n        \
+             Nat.blt _idx__anneal (_s__anneal.2.1 + _s__anneal.2.2)) ||\n      \
+             _ih__anneal)\n    \
+             _spans__anneal",
+        );
+        w.push("");
+        w.runtime_def(
+            "specCallerFrameOutside",
+            "/-- Frame condition asserting every caller byte outside `modSpans` is\n\
+             unchanged between `cm1` and `cm2`. -/\n\
+             noncomputable def specCallerFrameOutside\n    \
+             (_modSpans__anneal : List SpecByteSpan)\n    \
+             (_cm1__anneal _cm2__anneal : CallerMemory) : Prop :=\n  \
+             ∀ (_aid__anneal : AllocId) (_idx__anneal : Nat),\n    \
+             specByteInSpans _modSpans__anneal _aid__anneal _idx__anneal = false →\n      \
+             specReadCallerByte _cm1__anneal _aid__anneal _idx__anneal =\n        \
+             specReadCallerByte _cm2__anneal _aid__anneal _idx__anneal",
+        );
+        w.push("");
+        w.runtime_def(
+            "specAgreeOn",
+            "/-- Asserts `cm1` and `cm2` agree on every byte inside `keptSpans` (excluding\n\
+             allocations retired in `retiredAllocs`), leaving other allocations free. -/\n\
+             noncomputable def specAgreeOn (_keptSpans__anneal : List SpecByteSpan)\n    \
+             (_retiredAllocs__anneal : List AllocId)\n    \
+             (_cm1__anneal _cm2__anneal : CallerMemory) : Prop :=\n  \
+             ∀ (_aid__anneal : AllocId) (_off__anneal _len__anneal : Nat),\n    \
+             (_aid__anneal, _off__anneal, _len__anneal) ∈ _keptSpans__anneal →\n      \
+             _aid__anneal ∉ _retiredAllocs__anneal →\n        \
+             ∀ (_k__anneal : Nat), _k__anneal < _len__anneal →\n          \
+             specReadCallerByte _cm1__anneal _aid__anneal\n              \
+             (_off__anneal + _k__anneal) =\n            \
+             specReadCallerByte _cm2__anneal _aid__anneal\n              \
+             (_off__anneal + _k__anneal)",
+        );
+    }
+    if runtime.after_expiry_frame.get() {
+        w.push("");
+        w.runtime_def(
+            "specSpansContained",
+            "/-- Asserts every byte in `inner` lies inside `outer`. -/\n\
+             def specSpansContained (_inner__anneal _outer__anneal : List SpecByteSpan) :\n    \
+             Prop :=\n  \
+             ∀ (_aid__anneal : AllocId) (_off__anneal _len__anneal : Nat),\n    \
+             (_aid__anneal, _off__anneal, _len__anneal) ∈ _inner__anneal →\n      \
+             ∀ (_k__anneal : Nat), _k__anneal < _len__anneal →\n        \
+             specByteInSpans _outer__anneal _aid__anneal\n            \
+             (_off__anneal + _k__anneal) = true",
+        );
+        w.push("");
+        w.runtime_def(
+            "specSpansDiff",
+            "/-- Byte-exact set difference `lenders \\\\ retSpans`. -/\n\
+             noncomputable def specSpansDiff (_lenders__anneal _retSpans__anneal : List SpecByteSpan) :\n    \
+             List SpecByteSpan :=\n  \
+             @List.rec SpecByteSpan (fun _ => List SpecByteSpan)\n    \
+             []\n    \
+             (fun _s__anneal _ _ihList__anneal =>\n      \
+             (@Nat.rec (fun _ => Nat → List SpecByteSpan)\n        \
+             (fun _ => _ihList__anneal)\n        \
+             (fun _ _ihNat__anneal _curOff__anneal =>\n          \
+             let _rest__anneal := _ihNat__anneal (_curOff__anneal + 1)\n          \
+             if specByteInSpans _retSpans__anneal _s__anneal.1 _curOff__anneal\n          \
+             then\n            \
+             _rest__anneal\n          \
+             else\n            \
+             (_s__anneal.1, _curOff__anneal, 1) :: _rest__anneal)\n        \
+             _s__anneal.2.2) _s__anneal.2.1)\n    \
+             _lenders__anneal",
         );
     }
     if runtime.seq_index.get() {
@@ -1033,7 +1274,7 @@ pub fn emit(
                 &format!("fn{k}_post"),
                 &decl,
                 f.file,
-                clause_span(&|c| matches!(c, C::Ensures { .. })),
+                clause_span(&|c| matches!(c, C::Ensures { .. } | C::AfterExpiry { .. })),
             );
         }
         if let Some(ms) = &l.max_steps {
@@ -1165,6 +1406,20 @@ pub fn emit(
         });
     }
 
+    let mut assumptions = Vec::new();
+    if runtime.neg_ptr_is_aligned.get() {
+        assumptions.push("provenance_alignment_assumption");
+        gap_lean_prefix
+            .push(".configuredReferenceScope \"provenance_alignment_assumption\"".into());
+        gap_tags.push("configuredReferenceScope(provenance_alignment_assumption)".into());
+    }
+    if runtime.after_expiry_frame.get() {
+        assumptions.push("mut_ref_uniqueness_frame_assumption");
+        gap_lean_prefix
+            .push(".configuredReferenceScope \"mut_ref_uniqueness_frame_assumption\"".into());
+        gap_tags.push("configuredReferenceScope(mut_ref_uniqueness_frame_assumption)".into());
+    }
+
     for tag in DOWNSTREAM_GAP_TAGS {
         gap_tags.push((*tag).to_string());
     }
@@ -1245,6 +1500,7 @@ pub fn emit(
         &gap_tags,
         &law_heads,
         any_max_steps,
+        &assumptions,
     );
 
     if module {

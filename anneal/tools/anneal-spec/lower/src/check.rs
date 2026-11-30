@@ -19,8 +19,8 @@ use proc_macro2::Span;
 
 use crate::{
     ast::{
-        BinOp, Clause, Effect, Expr, ExprKind, IntConst, IntTy, ModelCard, ModelItem, Param, Pat,
-        PatKind, PureFn, RustAdtShape, SpecFn, Ty, UnOp,
+        BinOp, Clause, ClosureBinder, Effect, Expr, ExprKind, IntConst, IntTy, ModelCard,
+        ModelItem, Param, Pat, PatKind, PureFn, RustAdtShape, SpecFn, Ty, UnOp,
     },
     diag::Diagnostic,
     resolve::{
@@ -144,6 +144,16 @@ pub struct Uses {
     pub decode_unit: Cell<bool>,
     pub decode_option: Cell<bool>,
     pub decode_pair: Cell<bool>,
+    pub ptr_of: Cell<bool>,
+    pub alloc_id_of: Cell<bool>,
+    pub offset_of: Cell<bool>,
+    pub ptr_is_null: Cell<bool>,
+    pub ptr_is_aligned: Cell<bool>,
+    pub neg_ptr_is_aligned: Cell<bool>,
+    pub slice_len: Cell<bool>,
+    pub tuple_elem: Cell<bool>,
+    pub mut_spans: Cell<bool>,
+    pub after_expiry_frame: Cell<bool>,
     pub decode_array: Cell<bool>,
     pub decode_slice: Cell<bool>,
     pub seq_index: Cell<bool>,
@@ -167,6 +177,16 @@ impl Uses {
         self.decode_unit.set(self.decode_unit.get() | other.decode_unit.get());
         self.decode_option.set(self.decode_option.get() | other.decode_option.get());
         self.decode_pair.set(self.decode_pair.get() | other.decode_pair.get());
+        self.ptr_of.set(self.ptr_of.get() | other.ptr_of.get());
+        self.alloc_id_of.set(self.alloc_id_of.get() | other.alloc_id_of.get());
+        self.offset_of.set(self.offset_of.get() | other.offset_of.get());
+        self.ptr_is_null.set(self.ptr_is_null.get() | other.ptr_is_null.get());
+        self.ptr_is_aligned.set(self.ptr_is_aligned.get() | other.ptr_is_aligned.get());
+        self.neg_ptr_is_aligned.set(self.neg_ptr_is_aligned.get() | other.neg_ptr_is_aligned.get());
+        self.slice_len.set(self.slice_len.get() | other.slice_len.get());
+        self.tuple_elem.set(self.tuple_elem.get() | other.tuple_elem.get());
+        self.mut_spans.set(self.mut_spans.get() | other.mut_spans.get());
+        self.after_expiry_frame.set(self.after_expiry_frame.get() | other.after_expiry_frame.get());
         self.decode_array.set(self.decode_array.get() | other.decode_array.get());
         self.decode_slice.set(self.decode_slice.get() | other.decode_slice.get());
         self.seq_index.set(self.seq_index.get() | other.seq_index.get());
@@ -248,6 +268,9 @@ enum Binding {
     /// A `#[anneal::pure]` helper parameter (`bool` parameters lower to
     /// `Prop` without `Decidable`).
     HelperParam(String, Ty),
+    /// A projected MIR `Val` expression (e.g.
+    /// `specTupleElem _ret__anneal idx`).
+    RawExpr(String, Ty),
     /// An already-decoded specification/model value (`let`, `match` pattern
     /// binder, quantifier binder, or `self` in `invariant`).
     Value(String, Ty),
@@ -267,6 +290,7 @@ pub struct Env<'a> {
     pub uses: &'a Uses,
     in_requires: bool,
     in_old: bool,
+    in_neg_or_iff: bool,
     mode_a: bool,
     active_cm: &'static str,
 }
@@ -578,6 +602,15 @@ fn elem_decoder_expr(
             let d = elem_decoder_expr(elem, namespace, models, uses)?;
             Ok(format!("({namespace}.specDecodeArray {d} {n})"))
         }
+        Ty::Ref { inner, .. } => match inner.as_ref() {
+            Ty::Slice(elem) => {
+                uses.decode_slice.set(true);
+                let elem_mir = mir_ty_expr(elem, namespace, models);
+                let d = elem_decoder_expr(elem, namespace, models, uses)?;
+                Ok(format!("({namespace}.specDecodeSlice ({elem_mir}) {d})"))
+            }
+            _ => Err("unsupported reference element type in decoder"),
+        },
         Ty::Adt { path, .. } => {
             uses.models.borrow_mut().insert(path.clone());
             let m = &models[path];
@@ -1012,6 +1045,7 @@ pub fn check_models(
                 uses: runtime,
                 in_requires: false,
                 in_old: false,
+                in_neg_or_iff: false,
                 mode_a: true,
                 active_cm: "_cm__anneal",
             };
@@ -1141,6 +1175,7 @@ pub fn check_models(
                 uses: runtime,
                 in_requires: false,
                 in_old: false,
+                in_neg_or_iff: false,
                 mode_a: false,
                 active_cm: "_cm__anneal",
             };
@@ -1198,6 +1233,7 @@ impl<'a> Env<'a> {
             uses,
             in_requires: false,
             in_old: false,
+            in_neg_or_iff: false,
             mode_a: false,
             active_cm,
         }
@@ -1226,9 +1262,14 @@ impl<'a> Env<'a> {
             uses,
             in_requires: false,
             in_old: false,
+            in_neg_or_iff: true,
             mode_a: h.inline_exec,
             active_cm: "_cm__anneal",
         }
+    }
+
+    fn with_neg_or_iff(&self) -> Self {
+        Env { names: self.names.clone(), in_neg_or_iff: true, ..*self }
     }
 
     fn record_ty_models(&self, ty: &Ty) {
@@ -1349,6 +1390,18 @@ impl<'a> Env<'a> {
                 self.record_ty_models(ty);
                 let term = "_ret__anneal".to_string();
                 self.project_mir_val(term, ty, span, math)
+            }
+            Binding::RawExpr(expr_lean, ty) => {
+                if self.in_old {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_OLD_IN_PRECONDITION",
+                        span,
+                        "`old(...)` cannot reference the return value",
+                    ));
+                }
+                self.uses.out.set(true);
+                self.record_ty_models(ty);
+                self.project_mir_val(expr_lean.clone(), ty, span, math)
             }
         }
     }
@@ -1589,19 +1642,21 @@ impl<'a> Env<'a> {
         match &e.kind {
             ExprKind::Paren(_) => unreachable!(),
             ExprKind::Unary(UnOp::Not, inner) => {
-                let (sub_p, sub_wd) = self.lower_prop_with_wd(inner, pol.flip(), facts)?;
+                let neg_env = self.with_neg_or_iff();
+                let (sub_p, sub_wd) = neg_env.lower_prop_with_wd(inner, pol.flip(), facts)?;
                 Ok((format!("(¬ {sub_p})"), sub_wd))
             }
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or | BinOp::Implies | BinOp::Iff), l, r) => {
                 if *op == BinOp::Iff {
+                    let iff_env = self.with_neg_or_iff();
                     // Check whether either side hoists witnesses; if neither
                     // does, preserve exact `(a ↔ b)` shape for scalar specs!
                     let mut hl = Vec::new();
                     let mut wl = Vec::new();
                     let mut hr = Vec::new();
                     let mut wr = Vec::new();
-                    let lp = self.lower_inner(l, false, facts, &mut hl, &mut wl)?;
-                    let rp = self.lower_inner(r, false, facts, &mut hr, &mut wr)?;
+                    let lp = iff_env.lower_inner(l, false, facts, &mut hl, &mut wl)?;
+                    let rp = iff_env.lower_inner(r, false, facts, &mut hr, &mut wr)?;
                     let Low::Prop(la) = lp else {
                         return Err(type_error(
                             l.span,
@@ -1619,17 +1674,22 @@ impl<'a> Env<'a> {
                         all_wd.extend(wr);
                         return Ok((format!("({la} ↔ {rb})"), conj_true_absorb(&all_wd)));
                     }
-                    let (fwd_l, wd1) = self.lower_prop_with_wd(l, pol.flip(), facts)?;
-                    let (fwd_r, wd2) = self.lower_prop_with_wd(r, pol, facts)?;
-                    let (bwd_r, _) = self.lower_prop_with_wd(r, pol.flip(), facts)?;
-                    let (bwd_l, _) = self.lower_prop_with_wd(l, pol, facts)?;
+                    let (fwd_l, wd1) = iff_env.lower_prop_with_wd(l, pol.flip(), facts)?;
+                    let (fwd_r, wd2) = iff_env.lower_prop_with_wd(r, pol, facts)?;
+                    let (bwd_r, _) = iff_env.lower_prop_with_wd(r, pol.flip(), facts)?;
+                    let (bwd_l, _) = iff_env.lower_prop_with_wd(l, pol, facts)?;
                     return Ok((
                         format!("(({fwd_l} → {fwd_r}) ∧ ({bwd_r} → {bwd_l}))"),
                         conj_true_absorb(&[wd1, wd2]),
                     ));
                 }
                 let l_pol = if *op == BinOp::Implies { pol.flip() } else { pol };
-                let (la, wd_l) = self.lower_prop_with_wd(l, l_pol, facts)?;
+                let lhs_env = Env {
+                    names: self.names.clone(),
+                    in_neg_or_iff: self.in_neg_or_iff || *op == BinOp::Implies,
+                    ..*self
+                };
+                let (la, wd_l) = lhs_env.lower_prop_with_wd(l, l_pol, facts)?;
                 let mark = facts.len();
                 if matches!(op, BinOp::And | BinOp::Implies) {
                     self.collect_facts(l, facts);
@@ -1651,7 +1711,8 @@ impl<'a> Env<'a> {
                 Ok((format!("({la} {sym} {rb})"), conj_true_absorb(&[wd_l, wd_guarded_r])))
             }
             ExprKind::If { cond, then_br, else_br } => {
-                let (c_prop, wd_c) = self.lower_prop_with_wd(cond, Polarity::Positive, facts)?;
+                let (c_prop, wd_c) =
+                    self.with_neg_or_iff().lower_prop_with_wd(cond, Polarity::Positive, facts)?;
                 let mark = facts.len();
                 self.collect_facts_branch(cond, true, facts);
                 let then_res = self.lower_prop_with_wd(then_br, pol, facts);
@@ -1730,9 +1791,10 @@ impl<'a> Env<'a> {
         };
         let mut h_val = Vec::new();
         let mut wd_val = Vec::new();
+        let val_env = self.with_neg_or_iff();
         let low_v = match &resolved_ann {
             Some(exp_ty) => {
-                let (term, wds) = self.lower_typed_value_inner(val, exp_ty, &mut h_val)?;
+                let (term, wds) = val_env.lower_typed_value_inner(val, exp_ty, &mut h_val)?;
                 wd_val.extend(wds);
                 match exp_ty {
                     Ty::Bool => Low::Prop(format!("({term} = true)")),
@@ -1742,7 +1804,7 @@ impl<'a> Env<'a> {
                     other => Low::Term(term, other.clone()),
                 }
             }
-            None => self.lower_inner(val, false, facts, &mut h_val, &mut wd_val)?,
+            None => val_env.lower_inner(val, false, facts, &mut h_val, &mut wd_val)?,
         };
         let lean_b = lean_ident(name);
         let (let_rhs, bind_ty) = match low_v {
@@ -1869,6 +1931,9 @@ impl<'a> Env<'a> {
         expected: &Ty,
         hoisted: &mut Vec<HoistedStep>,
     ) -> Result<(String, Vec<String>), Diagnostic> {
+        if *expected == Ty::Bool && !self.in_neg_or_iff {
+            return self.with_neg_or_iff().lower_typed_value_inner(e, expected, hoisted);
+        }
         if let ExprKind::Paren(inner) = &e.kind {
             return self.lower_typed_value_inner(inner, expected, hoisted);
         }
@@ -1909,14 +1974,15 @@ impl<'a> Env<'a> {
             }
             let known: BTreeSet<String> = self.models.keys().cloned().collect();
             let mut wds = Vec::new();
+            let val_env = self.with_neg_or_iff();
             let (let_rhs, bind_ty) = if let Some(ann) = ty {
                 let rty = resolve_ty(ann, self.module, self.crate_slug, &known, *name_span)?;
-                let (v_term, vwds) = self.lower_typed_value_inner(val, &rty, hoisted)?;
+                let (v_term, vwds) = val_env.lower_typed_value_inner(val, &rty, hoisted)?;
                 wds.extend(vwds);
                 (v_term, rty)
             } else {
                 let mut facts = Vec::new();
-                let low_v = self.lower_inner(val, false, &mut facts, hoisted, &mut wds)?;
+                let low_v = val_env.lower_inner(val, false, &mut facts, hoisted, &mut wds)?;
                 match low_v {
                     Low::Prop(p) => (p, Ty::Bool),
                     Low::Int(t, ity) => (t, ity),
@@ -1952,7 +2018,7 @@ impl<'a> Env<'a> {
                 return Ok((p, wds));
             }
             let mut wds = Vec::new();
-            let c_bool = self.lower_computable_bool(cond, hoisted, &mut wds)?;
+            let c_bool = self.with_neg_or_iff().lower_computable_bool(cond, hoisted, &mut wds)?;
             let (t_val, twds) = self.lower_typed_value_inner(then_br, expected, hoisted)?;
             let (e_val, ewds) = self.lower_typed_value_inner(else_br, expected, hoisted)?;
             let twd = conj_true_absorb(&twds);
@@ -2138,7 +2204,8 @@ impl<'a> Env<'a> {
                     Binding::Arg(_, ty)
                     | Binding::Ret(ty)
                     | Binding::HelperParam(_, ty)
-                    | Binding::Value(_, ty) => Err(type_error(
+                    | Binding::Value(_, ty)
+                    | Binding::RawExpr(_, ty) => Err(type_error(
                         e.span,
                         format!(
                             "`max_steps` expects a non-negative integer, found `{}`",
@@ -2436,7 +2503,8 @@ impl<'a> Env<'a> {
                 }
             }
             UnOp::Not => {
-                let sub = self.lower_inner(inner, math, facts, hoisted, wd_out)?;
+                let sub =
+                    self.with_neg_or_iff().lower_inner(inner, math, facts, hoisted, wd_out)?;
                 match sub {
                     Low::Prop(p) => Ok(Low::Prop(format!("(¬ {p})"))),
                     Low::Int(x, Ty::Int(t)) => {
@@ -2574,7 +2642,7 @@ impl<'a> Env<'a> {
         wd_out: &mut Vec<String>,
     ) -> Result<Low, Diagnostic> {
         let outer_undec = self.uses.undecidable.take();
-        let cond_res = self.lower_prop_with_wd(c, Polarity::Positive, facts);
+        let cond_res = self.with_neg_or_iff().lower_prop_with_wd(c, Polarity::Positive, facts);
         let cond_undec = self.uses.undecidable.take();
         let (c_prop, wd_c) = match cond_res {
             Ok(v) => v,
@@ -2877,6 +2945,25 @@ impl<'a> Env<'a> {
                 }
                 Ok(term_to_low(format!("({cur})"), &ts[idx], math))
             }
+            Low::RawVal { val_lean, ty: Ty::Tuple(ts), is_old } => {
+                let Ok(idx) = field.parse::<usize>() else {
+                    return Err(type_error(span, format!("invalid tuple index `.{field}`")));
+                };
+                if idx >= ts.len() {
+                    return Err(type_error(
+                        span,
+                        format!(
+                            "tuple index `.{idx}` out of bounds for `{}`",
+                            Ty::Tuple(ts).describe()
+                        ),
+                    ));
+                }
+                self.uses.tuple_elem.set(true);
+                let elem_val = format!("({}.specTupleElem {val_lean} {idx})", self.namespace);
+                let env_proj =
+                    Env { names: self.names.clone(), in_old: is_old || self.in_old, ..*self };
+                env_proj.project_mir_val(elem_val, &ts[idx], span, math)
+            }
             Low::RawVal { ty, .. } => Err(Diagnostic::new(
                 "E_ANNEAL_SPEC_UNSUPPORTED_EXPR",
                 span,
@@ -2930,12 +3017,14 @@ impl<'a> Env<'a> {
                         let u_usize = IntTy { bits: 64, signed: false, pointer_sized: true };
                         Ok(Low::Int(len_int, if math { Ty::Math } else { Ty::Int(u_usize) }))
                     }
-                    Low::RawVal { ty: Ty::Ref { inner, .. }, .. }
-                        if matches!(inner.as_ref(), Ty::Slice(_)) =>
-                    {
-                        let viewed = self.hoist_view(recv, span, false, facts, hoisted, wd_out)?;
-                        let Low::Term(t, _) = viewed else { unreachable!() };
-                        let len_int = format!("(Int.ofNat (List.length {t}))");
+                    Low::RawVal {
+                        val_lean,
+                        ty: Ty::Ref { inner, .. } | Ty::RawPtr { inner, .. },
+                        ..
+                    } if matches!(inner.as_ref(), Ty::Slice(_)) => {
+                        self.uses.slice_len.set(true);
+                        let len_int =
+                            format!("(Int.ofNat ({}.specSliceLen {val_lean}))", self.namespace);
                         let u_usize = IntTy { bits: 64, signed: false, pointer_sized: true };
                         Ok(Low::Int(len_int, if math { Ty::Math } else { Ty::Int(u_usize) }))
                     }
@@ -2944,6 +3033,101 @@ impl<'a> Env<'a> {
                         span,
                         format!("`.len()` is not supported on {}", describe(&other)),
                     )),
+                }
+            }
+            "concat" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_ARITY",
+                        span,
+                        format!("`.concat(...)` takes 1 argument, but {} were given", args.len()),
+                    ));
+                }
+                self.binary(BinOp::Concat, recv, &args[0], span, math, facts, hoisted, wd_out)
+            }
+            "alloc_id" | "offset_in_alloc" | "is_null" | "is_aligned" => {
+                let exp_arity = usize::from(method == "is_aligned");
+                if args.len() != exp_arity {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_ARITY",
+                        span,
+                        format!(
+                            "`.{method}(...)` takes {exp_arity} argument(s), but {} were given",
+                            args.len()
+                        ),
+                    ));
+                }
+                let rlow = self.lower_inner(recv, false, facts, hoisted, wd_out)?;
+                let (pv_lean, is_old) = match rlow {
+                    Low::RawVal { val_lean, ty: Ty::Ref { .. } | Ty::RawPtr { .. }, is_old } => {
+                        self.uses.ptr_of.set(true);
+                        (format!("({}.specPtrOf {val_lean})", self.namespace), is_old)
+                    }
+                    Low::Term(pv, Ty::RawPtr { .. }) => (pv, self.in_old),
+                    other => {
+                        return Err(type_error(
+                            recv.span,
+                            format!(
+                                "`.{method}(...)` expects a reference or raw pointer, found {}",
+                                describe(&other)
+                            ),
+                        ));
+                    }
+                };
+                match method {
+                    "alloc_id" => {
+                        self.uses.alloc_id_of.set(true);
+                        Ok(Low::Term(
+                            format!("({}.specAllocIdOf {pv_lean})", self.namespace),
+                            Ty::Option(Box::new(Ty::Math)),
+                        ))
+                    }
+                    "offset_in_alloc" => {
+                        self.uses.offset_of.set(true);
+                        let u_usize = IntTy { bits: 64, signed: false, pointer_sized: true };
+                        Ok(Low::Int(
+                            format!("({}.specOffsetOf {pv_lean})", self.namespace),
+                            if math { Ty::Math } else { Ty::Int(u_usize) },
+                        ))
+                    }
+                    "is_null" => {
+                        self.uses.ptr_is_null.set(true);
+                        Ok(Low::Prop(format!(
+                            "({}.specPtrIsNull {pv_lean} = true)",
+                            self.namespace
+                        )))
+                    }
+                    _ => {
+                        let Some(lit) = const_int_lit(&args[0]) else {
+                            return Err(type_error(
+                                args[0].span,
+                                "`.is_aligned(align)` requires a constant power-of-two integer literal",
+                            ));
+                        };
+                        if lit.neg || lit.mag == 0 || !lit.mag.is_power_of_two() {
+                            return Err(type_error(
+                                args[0].span,
+                                format!(
+                                    "alignment `{lit}` in `.is_aligned(...)` must be a positive power of two"
+                                ),
+                            ));
+                        }
+                        let k = lit.mag.trailing_zeros();
+                        self.uses.ptr_is_aligned.set(true);
+                        if !self.in_requires && self.in_neg_or_iff {
+                            self.uses.neg_ptr_is_aligned.set(true);
+                        }
+                        let cm = if is_old || self.in_old || self.in_requires {
+                            self.uses.q.set(true);
+                            "_q__anneal.callerMem"
+                        } else {
+                            self.active_cm
+                        };
+                        Ok(Low::Prop(format!(
+                            "({}.specPtrIsAligned {cm} {pv_lean} {k} = true)",
+                            self.namespace
+                        )))
+                    }
                 }
             }
             "wrapping_add" | "wrapping_sub" | "wrapping_mul" if args.len() == 1 => {
@@ -3081,7 +3265,8 @@ impl<'a> Env<'a> {
         hoisted: &mut Vec<HoistedStep>,
         wd_out: &mut Vec<String>,
     ) -> Result<Low, Diagnostic> {
-        let scr_low = self.lower_inner(scrutinee, false, facts, hoisted, wd_out)?;
+        let scr_low =
+            self.with_neg_or_iff().lower_inner(scrutinee, false, facts, hoisted, wd_out)?;
         let (scr_term, scr_ty) = low_to_value_term(scr_low, scrutinee.span)?;
         let mut lean_arms = Vec::with_capacity(arms.len());
         let mut arm_ty: Option<Ty> = None;
@@ -3249,8 +3434,28 @@ impl<'a> Env<'a> {
                 Ok(Low::Prop(p))
             }
             BinOp::Concat => {
-                let a = self.lower_inner(l, false, facts, hoisted, wd_out)?;
-                let b = self.lower_inner(r, false, facts, hoisted, wd_out)?;
+                let mut a = self.lower_inner(l, false, facts, hoisted, wd_out)?;
+                if let Low::RawVal { val_lean, ty, is_old } = a {
+                    let cm = if is_old || self.in_old || self.in_requires {
+                        self.uses.q.set(true);
+                        "_q__anneal.callerMem"
+                    } else {
+                        self.active_cm
+                    };
+                    a = self
+                        .hoist_decode_from_val(val_lean, &ty, cm, is_old, l.span, false, hoisted)?;
+                }
+                let mut b = self.lower_inner(r, false, facts, hoisted, wd_out)?;
+                if let Low::RawVal { val_lean, ty, is_old } = b {
+                    let cm = if is_old || self.in_old || self.in_requires {
+                        self.uses.q.set(true);
+                        "_q__anneal.callerMem"
+                    } else {
+                        self.active_cm
+                    };
+                    b = self
+                        .hoist_decode_from_val(val_lean, &ty, cm, is_old, r.span, false, hoisted)?;
+                }
                 match (a, b) {
                     (Low::Term(x, Ty::Seq(ta)), Low::Term(y, Ty::Seq(tb))) if ta == tb => {
                         Ok(Low::Term(format!("(List.append {x} {y})"), Ty::Seq(ta)))
@@ -3266,7 +3471,11 @@ impl<'a> Env<'a> {
                 }
             }
             _ if op.is_comparison() => {
-                let (a, b) = self.lower_pair(l, r, math, facts, hoisted, wd_out)?;
+                let (a, b) = if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.with_neg_or_iff().lower_pair(l, r, math, facts, hoisted, wd_out)?
+                } else {
+                    self.lower_pair(l, r, math, facts, hoisted, wd_out)?
+                };
                 self.compare(op, a, b, span)
             }
             _ => self.binary_bits_or_arith(op, l, r, span, math, facts, hoisted, wd_out),
@@ -3732,7 +3941,11 @@ impl<'a> Env<'a> {
         arity(sig.params.len())?;
         let mut lowered = Vec::new();
         for (arg, pty) in args.iter().zip(&sig.params) {
-            let mut low = self.lower_inner(arg, false, facts, hoisted, wd_out)?;
+            let mut low = if *pty == Ty::Bool {
+                self.with_neg_or_iff().lower_inner(arg, false, facts, hoisted, wd_out)?
+            } else {
+                self.lower_inner(arg, false, facts, hoisted, wd_out)?
+            };
             if matches!(pty, Ty::Int(_) | Ty::Math) && is_untyped(&low) {
                 low = settle(low, pty)?;
             }
@@ -4122,6 +4335,246 @@ fn auto_inv_prop_for_val(
     }
 }
 
+fn ty_carries_mut_ref(ty: &Ty, models: &BTreeMap<String, CheckedModel>) -> bool {
+    match ty {
+        Ty::Ref { mutable: true, .. } => true,
+        Ty::Ref { mutable: false, inner } => ty_carries_mut_ref(inner, models),
+        Ty::Tuple(ts) => ts.iter().any(|t| ty_carries_mut_ref(t, models)),
+        Ty::Array(el, _) | Ty::Option(el) => ty_carries_mut_ref(el, models),
+        Ty::Adt { path, .. } => models.get(path).is_some_and(|m| match &m.carrier {
+            ModelCarrier::Abbrev(inner) => ty_carries_mut_ref(inner, models),
+            ModelCarrier::Struct(fs) => fs.iter().any(|(_, ft)| ty_carries_mut_ref(ft, models)),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn ty_has_drop_guard_adt(ty: &Ty) -> bool {
+    match ty {
+        Ty::Adt { .. } => true,
+        Ty::Tuple(ts) => ts.iter().any(ty_has_drop_guard_adt),
+        Ty::Array(el, _) | Ty::Option(el) => ty_has_drop_guard_adt(el),
+        Ty::Result(ok, err) => ty_has_drop_guard_adt(ok) || ty_has_drop_guard_adt(err),
+        // References (`&T` / `&mut T`) have trivial no-op drop glue even when
+        // `T` is a modeled ADT.
+        Ty::Ref { .. } | Ty::RawPtr { .. } => false,
+        _ => false,
+    }
+}
+
+fn record_uses_models_for_ty(ty: &Ty, uses: &Uses) {
+    match ty {
+        Ty::Adt { path, .. } => {
+            uses.models.borrow_mut().insert(path.clone());
+        }
+        Ty::Ref { inner, .. }
+        | Ty::RawPtr { inner, .. }
+        | Ty::Slice(inner)
+        | Ty::Array(inner, _)
+        | Ty::Option(inner)
+        | Ty::Seq(inner) => record_uses_models_for_ty(inner, uses),
+        Ty::Tuple(ts) => ts.iter().for_each(|t| record_uses_models_for_ty(t, uses)),
+        Ty::Result(a, b) => {
+            record_uses_models_for_ty(a, uses);
+            record_uses_models_for_ty(b, uses);
+        }
+        _ => {}
+    }
+}
+
+fn lower_modifies_place(
+    pl: &Expr,
+    pspan: Span,
+    f: &SpecFn,
+    namespace: &str,
+    models: &BTreeMap<String, CheckedModel>,
+    uses: &Uses,
+) -> Result<String, Diagnostic> {
+    match &pl.kind {
+        ExprKind::Ident(n) => {
+            let Some((idx, p)) = f.params.iter().enumerate().find(|(_, p)| &p.name == n) else {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_SPEC_UNKNOWN_IDENT",
+                    pspan,
+                    format!("cannot find parameter `{n}` in `modifies(...)`"),
+                ));
+            };
+            if !ty_carries_mut_ref(&p.ty, models) {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_MODIFIES_NON_MUT_REF",
+                    pspan,
+                    format!("`modifies({n})` requires `{n}` to carry a `&mut` borrow"),
+                ));
+            }
+            uses.q.set(true);
+            uses.arg.set(true);
+            uses.mut_spans.set(true);
+            record_uses_models_for_ty(&p.ty, uses);
+            Ok(format!(
+                "({namespace}.specMutSpans ({}) (specArg _q__anneal {idx}))",
+                mir_ty_expr(&p.ty, namespace, models)
+            ))
+        }
+        ExprKind::Unary(UnOp::Deref, inner) | ExprKind::Paren(inner) => {
+            lower_modifies_place(inner, pspan, f, namespace, models, uses)
+        }
+        ExprKind::Field(base, fld) => {
+            if let ExprKind::Ident(n) = &base.kind {
+                let Some((idx, p)) = f.params.iter().enumerate().find(|(_, p)| &p.name == n) else {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_UNKNOWN_IDENT",
+                        pspan,
+                        format!("cannot find parameter `{n}` in `modifies(...)`"),
+                    ));
+                };
+                if let (Ty::Tuple(ts), Ok(fidx)) = (&p.ty, fld.parse::<usize>()) {
+                    if fidx >= ts.len() {
+                        return Err(type_error(
+                            pspan,
+                            format!(
+                                "tuple index `.{fidx}` out of bounds for `{}`",
+                                p.ty.describe()
+                            ),
+                        ));
+                    }
+                    let ety = &ts[fidx];
+                    if !ty_carries_mut_ref(ety, models) {
+                        return Err(Diagnostic::new(
+                            "E_ANNEAL_MODIFIES_NON_MUT_REF",
+                            pspan,
+                            format!(
+                                "`modifies({n}.{fidx})` requires `.{fidx}` to carry a `&mut` borrow"
+                            ),
+                        ));
+                    }
+                    uses.q.set(true);
+                    uses.arg.set(true);
+                    uses.tuple_elem.set(true);
+                    uses.mut_spans.set(true);
+                    record_uses_models_for_ty(ety, uses);
+                    return Ok(format!(
+                        "({namespace}.specMutSpans ({}) \
+                         ({namespace}.specTupleElem (specArg _q__anneal {idx}) {fidx}))",
+                        mir_ty_expr(ety, namespace, models)
+                    ));
+                }
+            }
+            Err(Diagnostic::new(
+                "E_ANNEAL_UNSUPPORTED_CLAUSE",
+                pspan,
+                "unsupported field place in `modifies(...)`",
+            ))
+        }
+        _ => Err(Diagnostic::new(
+            "E_ANNEAL_UNSUPPORTED_CLAUSE",
+            pspan,
+            "unsupported place expression in `modifies(...)`",
+        )),
+    }
+}
+
+fn bind_closure_return<'a>(
+    binder: &ClosureBinder,
+    ret_ty: &Ty,
+    namespace: &str,
+    span: Span,
+    env: &mut Env<'a>,
+) -> Result<Vec<String>, Diagnostic> {
+    if *ret_ty == Ty::Never {
+        return Err(Diagnostic::new(
+            "E_ANNEAL_UNSUPPORTED_TYPE",
+            span,
+            "`-> !` functions never return normally, so return binders are unavailable",
+        ));
+    }
+    let mut inserted = Vec::new();
+    match binder {
+        ClosureBinder::Single(b) => {
+            if b.contains("__anneal") {
+                return Err(Diagnostic::new(
+                    "E_ANNEAL_RESERVED_PARAM_NAME",
+                    span,
+                    format!(
+                        "`{b}` cannot name a return binder: identifiers containing `__anneal` \
+                         are reserved by Anneal specification lowering"
+                    ),
+                )
+                .help("rename the return binder"));
+            }
+            if b != "_" {
+                if env.names.contains_key(b.as_str()) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SHADOWING",
+                        span,
+                        format!("the return binder `{b}` shadows a parameter"),
+                    ));
+                }
+                env.names.insert(b.clone(), Binding::Ret(ret_ty.clone()));
+                inserted.push(b.clone());
+            }
+        }
+        ClosureBinder::Tuple(bs) => {
+            let Ty::Tuple(ts) = ret_ty else {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "tuple return binder has {} elements, but function returns `{}`",
+                        bs.len(),
+                        ret_ty.describe()
+                    ),
+                ));
+            };
+            if ts.len() != bs.len() {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "tuple return binder has {} elements, but function returns `{}`",
+                        bs.len(),
+                        ret_ty.describe()
+                    ),
+                ));
+            }
+            env.uses.out.set(true);
+            env.uses.tuple_elem.set(true);
+            let mut seen = BTreeSet::new();
+            for (idx, (b_opt, ety)) in bs.iter().zip(ts.iter()).enumerate() {
+                let Some(b) = b_opt else { continue };
+                if b.contains("__anneal") {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_RESERVED_PARAM_NAME",
+                        span,
+                        format!(
+                            "`{b}` cannot name a return binder: identifiers containing `__anneal` \
+                             are reserved by Anneal specification lowering"
+                        ),
+                    )
+                    .help("rename the return binder"));
+                }
+                if b == "_" {
+                    continue;
+                }
+                if env.names.contains_key(b.as_str()) || !seen.insert(b.clone()) {
+                    return Err(Diagnostic::new(
+                        "E_ANNEAL_SPEC_SHADOWING",
+                        span,
+                        format!("the return binder `{b}` shadows an existing parameter or binder"),
+                    ));
+                }
+                env.names.insert(
+                    b.clone(),
+                    Binding::RawExpr(
+                        format!("({namespace}.specTupleElem _ret__anneal {idx})"),
+                        ety.clone(),
+                    ),
+                );
+                inserted.push(b.clone());
+            }
+        }
+    }
+    Ok(inserted)
+}
+
 /// Checks and lowers one specified function.
 pub fn lower_fn(
     f: &SpecFn,
@@ -4173,25 +4626,15 @@ pub fn lower_fn(
     let f = &f_resolved;
 
     for p in &f.params {
-        if let Ty::Adt { path, .. } = &p.ty {
-            runtime.models.borrow_mut().insert(path.clone());
-        } else if let Ty::Ref { inner, .. } = &p.ty {
-            if let Ty::Adt { path, .. } = inner.as_ref() {
-                runtime.models.borrow_mut().insert(path.clone());
-            }
-        }
+        record_uses_models_for_ty(&p.ty, runtime);
     }
-    if let Ty::Adt { path, .. } = &f.ret {
-        runtime.models.borrow_mut().insert(path.clone());
-    } else if let Ty::Ref { inner, .. } = &f.ret {
-        if let Ty::Adt { path, .. } = inner.as_ref() {
-            runtime.models.borrow_mut().insert(path.clone());
-        }
-    }
+    record_uses_models_for_ty(&f.ret, runtime);
 
     let mut requires = Vec::new();
     let mut safety_only = Vec::new();
     let mut ensures = Vec::new();
+    let mut modifies_places = Vec::new();
+    let mut after_expiries = Vec::new();
     let mut no_auto_invariant = false;
     let (mut terminates, mut no_unwind) = (DEFAULT_TERMINATES, DEFAULT_NO_UNWIND);
     let mut terminates_claim: Option<&'static str> = None;
@@ -4226,39 +4669,10 @@ pub fn lower_fn(
             Clause::NoAutoInvariant => no_auto_invariant = true,
             Clause::Modifies(places) => {
                 for (pl, pspan) in places {
-                    match &pl.kind {
-                        ExprKind::Ident(n) => match f.params.iter().find(|p| &p.name == n) {
-                            Some(p) if matches!(p.ty, Ty::Ref { mutable: true, .. }) => {
-                                errors.push(Diagnostic::new(
-                                    "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                                    *pspan,
-                                    "`modifies(...)` write frames are not yet supported",
-                                ));
-                            }
-                            Some(_) => errors.push(Diagnostic::new(
-                                "E_ANNEAL_MODIFIES_NON_MUT_REF",
-                                *pspan,
-                                format!("`modifies({n})` requires `{n}` to carry a `&mut` borrow"),
-                            )),
-                            None => errors.push(Diagnostic::new(
-                                "E_ANNEAL_SPEC_UNKNOWN_IDENT",
-                                *pspan,
-                                format!("cannot find parameter `{n}` in `modifies(...)`"),
-                            )),
-                        },
-                        _ => errors.push(Diagnostic::new(
-                            "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                            *pspan,
-                            "`modifies(...)` write frames are not yet supported",
-                        )),
-                    }
+                    modifies_places.push((pl, *pspan));
                 }
             }
-            Clause::AfterExpiry { .. } => errors.push(Diagnostic::new(
-                "E_ANNEAL_UNSUPPORTED_CLAUSE",
-                c.span,
-                "`after_expiry(...)` clauses are not yet supported",
-            )),
+            Clause::AfterExpiry { binder, body } => after_expiries.push((binder, body, c.span)),
             Clause::MaxSteps(e) => {
                 if max_steps.is_some() {
                     errors.push(Diagnostic::new(
@@ -4458,46 +4872,153 @@ pub fn lower_fn(
             }
         }
     }
-    for (binder, body, span) in &ensures {
-        if let Some(b) = binder {
-            if b.contains("__anneal") {
-                errors.push(
-                    Diagnostic::new(
-                        "E_ANNEAL_RESERVED_PARAM_NAME",
-                        *span,
-                        format!(
-                            "`{b}` cannot name an `ensures` return binder: identifiers containing \
-                             `__anneal` are reserved by Anneal specification lowering"
-                        ),
-                    )
-                    .help("rename the return binder"),
-                );
-                continue;
+    if !modifies_places.is_empty() {
+        let mut mod_spans = Vec::with_capacity(modifies_places.len());
+        for (pl, pspan) in &modifies_places {
+            match lower_modifies_place(pl, *pspan, f, namespace, models, &post_uses) {
+                Ok(sp) => mod_spans.push(sp),
+                Err(d) => errors.push(d),
             }
-            if f.ret == Ty::Never {
-                errors.push(Diagnostic::new(
-                    "E_ANNEAL_UNSUPPORTED_TYPE",
-                    *span,
-                    "`-> !` functions never return normally, so `ensures` cannot bind a return value",
-                ));
-                continue;
-            }
-            if post_env.names.contains_key(b.as_str()) {
-                errors.push(Diagnostic::new(
-                    "E_ANNEAL_SPEC_SHADOWING",
-                    *span,
-                    format!("the return binder `{b}` shadows a parameter"),
-                ));
-                continue;
-            }
-            post_env.names.insert(b.clone(), Binding::Ret(f.ret.clone()));
         }
+        if !mod_spans.is_empty() {
+            let joined = mod_spans
+                .into_iter()
+                .reduce(|a, b| format!("(List.append {a} {b})"))
+                .expect("non-empty modifies_places");
+            post_parts.push(format!(
+                "({namespace}.specCallerFrameOutside {joined} _q__anneal.callerMem _mem__anneal)"
+            ));
+        }
+    }
+    for (binder, body, span) in &ensures {
+        let inserted = if let Some(b) = binder {
+            match bind_closure_return(b, &f.ret, namespace, *span, &mut post_env) {
+                Ok(ins) => ins,
+                Err(d) => {
+                    errors.push(d);
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         match post_env.lower_prop(body, &mut facts.clone()) {
             Ok(p) => post_parts.push(p),
             Err(d) => errors.push(d),
         }
-        if let Some(b) = binder {
+        for b in inserted {
             post_env.names.remove(b.as_str());
+        }
+    }
+    if !after_expiries.is_empty() {
+        let (_, _, first_span) = after_expiries[0];
+        if ty_has_drop_guard_adt(&f.ret) {
+            errors.push(Diagnostic::new(
+                "E_ANNEAL_AFTER_EXPIRY_GUARD_UNSUPPORTED",
+                first_span,
+                "`after_expiry` does not support custom `Drop` guard return types",
+            ));
+        } else if !ty_carries_mut_ref(&f.ret, models) {
+            errors.push(Diagnostic::new(
+                "E_ANNEAL_AFTER_EXPIRY_GUARD_UNSUPPORTED",
+                first_span,
+                "`after_expiry` requires the return type to carry a `&mut` borrow",
+            ));
+        } else {
+            let lender_spans: Vec<String> = f
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| ty_carries_mut_ref(&p.ty, models))
+                .map(|(idx, p)| {
+                    post_uses.q.set(true);
+                    post_uses.arg.set(true);
+                    post_uses.mut_spans.set(true);
+                    record_uses_models_for_ty(&p.ty, &post_uses);
+                    format!(
+                        "({namespace}.specMutSpans ({}) (specArg _q__anneal {idx}))",
+                        mir_ty_expr(&p.ty, namespace, models)
+                    )
+                })
+                .collect();
+            if lender_spans.is_empty() {
+                errors.push(Diagnostic::new(
+                    "E_ANNEAL_MODIFIES_NON_MUT_REF",
+                    first_span,
+                    "`after_expiry` requires at least one `&mut` lender parameter",
+                ));
+            } else {
+                post_uses.out.set(true);
+                post_uses.mut_spans.set(true);
+                post_uses.after_expiry_frame.set(true);
+                record_uses_models_for_ty(&f.ret, &post_uses);
+                let ret_mir = mir_ty_expr(&f.ret, namespace, models);
+                let w_ret = format!("({namespace}.specMutSpans ({ret_mir}) _ret__anneal)");
+                let w_lenders = lender_spans
+                    .into_iter()
+                    .reduce(|a, b| format!("(List.append {a} {b})"))
+                    .expect("non-empty lender_spans");
+                post_parts.push(format!("({namespace}.specSpansContained {w_ret} {w_lenders})"));
+
+                let mut exp_env = Env::for_fn(
+                    f,
+                    namespace,
+                    crate_slug,
+                    models,
+                    helpers,
+                    &post_uses,
+                    "_cmAfter__anneal",
+                );
+                let mut exp_conjs = Vec::with_capacity(after_expiries.len());
+                for (binder, body, span) in &after_expiries {
+                    let inserted = if let Some(b) = binder {
+                        match bind_closure_return(b, &f.ret, namespace, *span, &mut exp_env) {
+                            Ok(ins) => ins,
+                            Err(d) => {
+                                errors.push(d);
+                                continue;
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    match exp_env.lower_prop(body, &mut facts.clone()) {
+                        Ok(p) => exp_conjs.push(p),
+                        Err(d) => errors.push(d),
+                    }
+                    for b in inserted {
+                        exp_env.names.remove(b.as_str());
+                    }
+                }
+                if !exp_conjs.is_empty() {
+                    let exp_body = conj(&exp_conjs).expect("non-empty exp_conjs");
+                    let ret_inv_guard = if !no_auto_invariant {
+                        auto_inv_prop_for_val(
+                            "_ret__anneal",
+                            "_cmAfter__anneal",
+                            &f.ret,
+                            namespace,
+                            models,
+                            &post_uses,
+                        )
+                    } else {
+                        None
+                    };
+                    let inner_imp = match ret_inv_guard {
+                        Some(ri) => format!("{ri} → {exp_body}"),
+                        None => exp_body,
+                    };
+                    post_parts.push(format!(
+                        "(∀ (_cmAfter__anneal : CallerMemory), \
+                         validCallerMemory _cmAfter__anneal = true → \
+                         {namespace}.specAgreeOn ({namespace}.specSpansDiff {w_lenders} {w_ret}) \
+                         ([] : List AllocId) \
+                         _mem__anneal _cmAfter__anneal → \
+                         refsValidInMem (entryMemoryWithCaller _cmAfter__anneal) ({ret_mir}) \
+                         _ret__anneal = true → {inner_imp})"
+                    ));
+                }
+            }
         }
     }
     runtime.merge_from(&pre_uses);
@@ -4682,7 +5203,7 @@ pub fn lower_helper(
         let eq_op = if rret == Ty::Bool { BinOp::Iff } else { BinOp::Eq };
         let clauses = vec![crate::ast::SpannedClause {
             clause: Clause::Ensures {
-                binder: Some("_res".into()),
+                binder: Some(ClosureBinder::Single("_res".into())),
                 body: Expr {
                     kind: ExprKind::Binary(eq_op, Box::new(ret_lhs), Box::new(helper_call.clone())),
                     span: h_res.span,
@@ -4712,7 +5233,6 @@ pub fn lower_helper(
         if let Ok(mut lf) =
             lower_fn(&synth_fn, namespace, crate_slug, models, &no_pre_helpers, runtime)
         {
-            // If `pure_pre_<suffix>` exists, also enforce it as `behaviorPre`!
             if pre_lean.is_some() {
                 let pre_u = Uses::default();
                 let mut pre_env = Env::for_fn(

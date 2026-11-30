@@ -180,4 +180,18 @@ anneal::external_spec! {
         s: &mut SpanPair,
         buf: &[u8],
     ) -> u8;
+
+    #[anneal::spec(
+        safety_requires(mid <= s.len() && !s.is_null()),
+        modifies(s),
+        ensures(|(l, r)|
+            l@ == old(s)@[0..mid]
+            && r@ == old(s)@[mid..old(s).len()]
+            && (l.is_aligned(2usize) <==> old(s).is_aligned(2usize))
+            && l.alloc_id() == old(s).alloc_id()
+            && r.offset_in_alloc() == wrapping_add(old(s).offset_in_alloc(), mid)
+        ),
+        after_expiry(|(l, r)| s@ == l@ ++ r@),
+    )]
+    unsafe fn split_slice_mut(s: &mut [u8], mid: usize) -> (&mut [u8], &mut [u8]);
 }

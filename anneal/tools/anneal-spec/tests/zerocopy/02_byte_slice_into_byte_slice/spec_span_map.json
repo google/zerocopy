@@ -1,0 +1,174 @@
+{
+  "columns": "1-based Unicode scalar values",
+  "entries": [
+    {
+      "lean_decl": "Spec.fn0_id",
+      "lean_line_end": 207,
+      "lean_line_start": 204,
+      "rust": {
+        "end_byte": 788,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 45,
+        "hi_line": 20,
+        "lo_col": 9,
+        "lo_line": 20,
+        "start_byte": 752
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_sig",
+      "lean_line_end": 212,
+      "lean_line_start": 209,
+      "rust": {
+        "end_byte": 788,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 45,
+        "hi_line": 20,
+        "lo_col": 9,
+        "lo_line": 20,
+        "start_byte": 752
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_post",
+      "lean_line_end": 218,
+      "lean_line_start": 214,
+      "rust": {
+        "end_byte": 731,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 14,
+        "hi_line": 18,
+        "lo_col": 13,
+        "lo_line": 13,
+        "start_byte": 521
+      }
+    },
+    {
+      "lean_decl": "Spec.fn0_contract",
+      "lean_line_end": 224,
+      "lean_line_start": 220,
+      "rust": {
+        "end_byte": 743,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 11,
+        "hi_line": 19,
+        "lo_col": 9,
+        "lo_line": 11,
+        "start_byte": 474
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_id",
+      "lean_line_end": 229,
+      "lean_line_start": 226,
+      "rust": {
+        "end_byte": 1208,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 45,
+        "hi_line": 33,
+        "lo_col": 9,
+        "lo_line": 33,
+        "start_byte": 1172
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_sig",
+      "lean_line_end": 234,
+      "lean_line_start": 231,
+      "rust": {
+        "end_byte": 1208,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 45,
+        "hi_line": 33,
+        "lo_col": 9,
+        "lo_line": 33,
+        "start_byte": 1172
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_post",
+      "lean_line_end": 240,
+      "lean_line_start": 236,
+      "rust": {
+        "end_byte": 1151,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 14,
+        "hi_line": 31,
+        "lo_col": 13,
+        "lo_line": 26,
+        "start_byte": 921
+      }
+    },
+    {
+      "lean_decl": "Spec.fn1_contract",
+      "lean_line_end": 246,
+      "lean_line_start": 242,
+      "rust": {
+        "end_byte": 1163,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 11,
+        "hi_line": 32,
+        "lo_col": 9,
+        "lo_line": 24,
+        "start_byte": 874
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_id",
+      "lean_line_end": 251,
+      "lean_line_start": 248,
+      "rust": {
+        "end_byte": 1710,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 53,
+        "hi_line": 48,
+        "lo_col": 9,
+        "lo_line": 48,
+        "start_byte": 1666
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_sig",
+      "lean_line_end": 256,
+      "lean_line_start": 253,
+      "rust": {
+        "end_byte": 1710,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 53,
+        "hi_line": 48,
+        "lo_col": 9,
+        "lo_line": 48,
+        "start_byte": 1666
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_post",
+      "lean_line_end": 262,
+      "lean_line_start": 258,
+      "rust": {
+        "end_byte": 1645,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 42,
+        "hi_line": 46,
+        "lo_col": 13,
+        "lo_line": 40,
+        "start_byte": 1372
+      }
+    },
+    {
+      "lean_decl": "Spec.fn2_contract",
+      "lean_line_end": 268,
+      "lean_line_start": 264,
+      "rust": {
+        "end_byte": 1657,
+        "file": "tests/zerocopy/02_byte_slice_into_byte_slice/spec.rs",
+        "hi_col": 11,
+        "hi_line": 47,
+        "lo_col": 9,
+        "lo_line": 37,
+        "start_byte": 1297
+      }
+    }
+  ],
+  "schema_version": 1
+}
