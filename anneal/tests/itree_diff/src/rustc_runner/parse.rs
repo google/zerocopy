@@ -138,3 +138,93 @@ fn is_non_unix_abort_exit_code(exit_code: Option<i32>) -> bool {
         )
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outcome::{TerminalOutcome, TraceVal};
+
+    const TRACE_UNIT: &str = concat!(
+        "ANNEAL_ITREE_TRACE_JSON:",
+        r#"{"outcome_kind":"returned","ret":{"kind":"unit"},"boundary_slots":[[16]],"#,
+        r#""caller_locals_preserved":true,"untouched_alloc_bytes_preserved":true,"#,
+        r#""padding_mask_respected":true,"violations":[],"events":[]}"#
+    );
+    const PRE_ABORT: &str = concat!(
+        "ANNEAL_ITREE_PRE_ABORT:",
+        r#"{"outcome_kind":"aborted","boundary_slots":[[48]],"#,
+        r#""caller_locals_preserved":true,"untouched_alloc_bytes_preserved":true,"#,
+        r#""padding_mask_respected":true,"violations":[],"events":[]}"#
+    );
+
+    fn run(
+        exit: Option<i32>,
+        sig: Option<i32>,
+        out: &str,
+        unix: bool,
+        slots: Option<usize>,
+    ) -> AuthorityRunResult {
+        parse_rustc_run_output_for_platform_and_args("rustc", exit, sig, out, "", 1, unix, slots)
+    }
+
+    fn assert_unexpected_term(res: AuthorityRunResult) {
+        assert!(
+            res.tool_error
+                .as_deref()
+                .is_some_and(|e| e.contains("unexpected host binary termination"))
+        );
+    }
+
+    #[test]
+    fn normal_exit_checks_expected_entry_slots_and_rejects_signal() {
+        let ok = parse_rustc_run_output_with_expected_args(
+            "rustc",
+            Some(0),
+            None,
+            TRACE_UNIT,
+            "",
+            1,
+            Some(0),
+        );
+        assert_eq!(ok.tool_error, None);
+        assert!(matches!(ok.outcome, TerminalOutcome::Returned { ret: TraceVal::Unit, .. }));
+
+        let mismatch = run(Some(0), None, TRACE_UNIT, true, Some(1));
+        assert!(mismatch.tool_error.is_some());
+
+        for is_unix in [true, false] {
+            assert_unexpected_term(run(Some(0), Some(6), TRACE_UNIT, is_unix, Some(0)));
+        }
+    }
+
+    #[test]
+    fn unix_abort_requires_sigabrt_and_pre_abort_line() {
+        let ok =
+            parse_rustc_run_output_for_platform("rustc", None, Some(6), PRE_ABORT, "", 1, true);
+        assert_eq!(ok.tool_error, None);
+        assert!(matches!(ok.outcome, TerminalOutcome::Aborted { .. }));
+
+        for (sig, out) in [(Some(6), ""), (Some(9), PRE_ABORT), (Some(11), PRE_ABORT)] {
+            assert_unexpected_term(run(None, sig, out, true, None));
+        }
+    }
+
+    #[test]
+    fn non_unix_abort_checks_exit_codes_signal_absence_and_pre_abort_line() {
+        for code in [0xC000_0409u32 as i32, 0xC000_001Du32 as i32, 0x8000_0003u32 as i32, 3] {
+            let ok = run(Some(code), None, PRE_ABORT, false, None);
+            assert_eq!(ok.tool_error, None);
+            assert!(matches!(ok.outcome, TerminalOutcome::Aborted { .. }));
+        }
+
+        for (exit, sig, out) in [
+            (Some(3), Some(6), PRE_ABORT),
+            (Some(1), None, PRE_ABORT),
+            (Some(101), None, PRE_ABORT),
+            (None, None, PRE_ABORT),
+            (Some(3), None, ""),
+        ] {
+            assert_unexpected_term(run(exit, sig, out, false, None));
+        }
+    }
+}
