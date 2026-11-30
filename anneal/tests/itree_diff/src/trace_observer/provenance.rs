@@ -166,3 +166,61 @@ impl Drop for ScopedAllocationGuard<'_> {
         self.table.unregister_allocation(self.alloc_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_bounds_zst_and_reverse_precedence() {
+        let mut t = ShadowProvenanceTable::new();
+        let a = t.register_allocation("buf", 0x1000, 4, false);
+        assert_eq!(t.resolve_addr(0x1000, false).unwrap().alloc_id, a);
+        assert_eq!(t.resolve_addr(0x1000, false).unwrap().offset, 0);
+        assert_eq!(t.resolve_addr(0x1003, false).unwrap().offset, 3);
+        assert_eq!(t.resolve_addr(0x1004, false), None);
+        assert_eq!(t.resolve_addr(0x1004, true).unwrap().offset, 4);
+        assert_eq!(t.resolve_addr(0x1005, true), None);
+
+        let z = t.register_allocation("zst", 0x2000, 0, false);
+        let zr = t.resolve_addr(0x2000, false).unwrap();
+        assert_eq!((zr.alloc_id, zr.offset), (z, 0));
+        assert_eq!(t.resolve_addr(0x2001, false), None);
+
+        let _old = t.register_allocation("old", 0x3000, 8, false);
+        let new = t.register_allocation("new", 0x3002, 4, true);
+        let ov = t.resolve_addr(0x3003, false).unwrap();
+        assert_eq!((ov.alloc_id, ov.offset, ov.mutable), (new, 1, true));
+        assert_eq!(ov.tag, "new");
+    }
+
+    #[test]
+    fn unregister_scoped_guard_and_decode_pointer_bytes() {
+        let mut t = ShadowProvenanceTable::new();
+        let val: u32 = 0x1234;
+        let addr = core::ptr::from_ref(&val).addr();
+        let scoped_id = {
+            let g = t.register_scoped_ref("local", &val, false);
+            let id = g.alloc_id();
+            let hit = g.table().resolve_addr(addr, false).unwrap();
+            assert_eq!(hit.alloc_id, id);
+            id
+        };
+        assert_eq!(t.resolve_addr(addr, false), None);
+        assert!(!t.unregister_allocation(scoped_id));
+        assert!(!t.unregister_allocation(999));
+
+        let id = t.register_allocation("heap", 0x4000, 16, true);
+        assert_eq!(t.decode_pointer_bytes(&[Some(0)], false), None);
+        let raw_addr = 0x4008usize.to_le_bytes();
+        let mut raw: Vec<Option<u8>> = raw_addr.map(Some).into();
+        let got = t.decode_pointer_bytes(&raw, false).unwrap();
+        assert_eq!((got.alloc_id, got.offset, got.mutable), (id, 8, true));
+        assert_eq!(got.tag, "heap");
+        raw[0] = None;
+        assert_eq!(t.decode_pointer_bytes(&raw, false), None);
+
+        assert!(t.unregister_allocation(id));
+        assert!(!t.unregister_allocation(id));
+    }
+}
