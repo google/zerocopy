@@ -52,6 +52,7 @@ fn overlapping_contracts_require_matching_receipts_and_ratchet_catches_loss() {
             claim: Some("c_a".into()),
             format: anneal_spec_lower::Format::V2Module,
             crate_slug: Some("demo".into()),
+            ..Default::default()
         },
     )
     .ok()

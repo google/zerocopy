@@ -44,6 +44,30 @@ class UnitsAndSourcesCases:
             link.symlink_to(unit / "Spec.lean")
             with self.assertRaisesRegex(RuntimeError, "symlink disallowed"):
                 verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir)
+            link.unlink()
+
+            # `spec-surface.golden.json` and `proof.spec_closure` must be
+            # paired.
+            golden = unit / "spec-surface.golden.json"
+            golden.write_text("{}\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "undeclared files"):
+                verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir)
+
+            req_path = unit / "request.json"
+            req = json.loads(req_path.read_text(encoding="utf-8"))
+            req["proof"]["spec_closure"] = "other.json"
+            req_path.write_text(json.dumps(req), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "proof.spec_closure must be"):
+                verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir)
+
+            req["proof"]["spec_closure"] = "spec-surface.golden.json"
+            req_path.write_text(json.dumps(req), encoding="utf-8")
+            found = verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir)
+            self.assertEqual([u.name for u, _ in found], ["02_unit_pointer_metadata"])
+
+            golden.unlink()
+            with self.assertRaisesRegex(RuntimeError, "missing declared spec-surface.golden.json"):
+                verify_anneal_spec_zerocopy.discover_spec_units(proofs_dir, src_dir)
 
     def test_spec_sources_unit_lowers_crate_files_from_crate_root(self):
         with tempfile.TemporaryDirectory() as tmp:

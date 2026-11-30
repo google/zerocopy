@@ -199,6 +199,111 @@ class RunSuiteCases:
                     proofs_dir, src_dir
                 )
 
+    def test_verify_unit_binds_envelope_root_and_spec_closure_sha256(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec_root, proofs_dir, src_dir, unit = make_fixture(root)
+            args = SimpleNamespace(
+                src_root=spec_root,
+                src_dir=src_dir,
+                cli=root / "cargo-anneal",
+                capture=root / "capture",
+                sysroot=root / "sysroot",
+                lean=root / "lean",
+                lower=root / "lower",
+                timeout=30,
+            )
+
+            def run_with_receipt(receipt):
+                def fake_run(cmd, **_kwargs):
+                    if "--check" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, "", "")
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps(receipt), ""
+                    )
+
+                return fake_run
+
+            # Legacy unit (no `proof.spec_closure`) rejects an envelope receipt
+            # and rejects an undeclared `spec-surface.golden.json` on disk.
+            req = json.loads((unit / "request.json").read_text(encoding="utf-8"))
+            env_receipt = make_receipt(spec_closure_sha256="a" * 64)
+            env_receipt["audit"] = dict(
+                env_receipt["audit"],
+                canonicalRoot="Trusted.Framework.UnitMirEnvelopeTheorem",
+                mirProfileVersion=1,
+            )
+            art_legacy = root / "art-legacy"
+            art_legacy.mkdir()
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=run_with_receipt(env_receipt),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "unexpected envelope canonicalRoot"
+                ):
+                    verify_anneal_spec_zerocopy.verify_unit(
+                        args, unit, req, art_legacy
+                    )
+
+            golden_bytes = b'{"envelope_summary": {"entries": []}}\n'
+            golden_sha = hashlib.sha256(golden_bytes).hexdigest()
+            (unit / "spec-surface.golden.json").write_bytes(golden_bytes)
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=run_with_receipt(make_receipt()),
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "present without proof.spec_closure"
+                ):
+                    verify_anneal_spec_zerocopy.verify_unit(
+                        args, unit, req, art_legacy
+                    )
+
+            # Paired `spec_closure` unit accepts matching envelope + digest,
+            # and rejects legacy-root downgrade or digest mismatch.
+            req["proof"]["spec_closure"] = "spec-surface.golden.json"
+            (unit / "request.json").write_text(json.dumps(req), encoding="utf-8")
+            good_env = make_receipt(spec_closure_sha256=golden_sha)
+            good_env["audit"] = dict(
+                good_env["audit"],
+                canonicalRoot="Trusted.Framework.UnitMirEnvelopeTheorem",
+                mirProfileVersion=1,
+            )
+            art_ok = root / "art-ok"
+            art_ok.mkdir()
+            with mock.patch(
+                "verify_anneal_spec_zerocopy.subprocess.run",
+                side_effect=run_with_receipt(good_env),
+            ):
+                name, rec = verify_anneal_spec_zerocopy.verify_unit(
+                    args, unit, req, art_ok
+                )
+            self.assertEqual(name, unit.name)
+            self.assertEqual(rec["status"], "selected_unit_verified")
+
+            for label, bad_receipt, pattern in (
+                ("downgrade", make_receipt(), "expected envelope canonicalRoot"),
+                (
+                    "sha_mismatch",
+                    dict(good_env, spec_closure_sha256="b" * 64),
+                    "spec_closure_sha256=",
+                ),
+            ):
+                art_bad = root / f"art-{label}"
+                art_bad.mkdir()
+                with self.subTest(case=label):
+                    with mock.patch(
+                        "verify_anneal_spec_zerocopy.subprocess.run",
+                        side_effect=run_with_receipt(bad_receipt),
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, pattern):
+                            verify_anneal_spec_zerocopy.verify_unit(
+                                args, unit, req, art_bad
+                            )
+
     def test_contract_uniqueness_rejects_duplicates_and_orphans(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
