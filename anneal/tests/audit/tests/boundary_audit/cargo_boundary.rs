@@ -32,6 +32,8 @@ fn rejects_cargo_workspace_members_and_path_deps_outside_trusted() {
         "tools/anneal-cpp/Cargo.lock",
         "tools/anneal-cpp/lower-common/Cargo.toml",
         "tools/anneal-cpp/lower-cpp/Cargo.toml",
+        "tools/anneal-mir-eval/Cargo.toml",
+        "tools/anneal-mir-eval/Cargo.lock",
         "tools/anneal-scaffold/Cargo.toml",
         "tools/anneal-scaffold/Cargo.lock",
         "tools/anneal-scaffold/scaffold/Cargo.toml",

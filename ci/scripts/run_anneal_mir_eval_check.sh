@@ -80,7 +80,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SCRATCH_ROOT}/anneal-mir-eval-tar
 mkdir -p "$CARGO_TARGET_DIR"
 
 STABLE="${PIN_RUST_TOOLCHAINS__STABLE}"
-MANIFEST=tools/anneal-mir-eval/Cargo.toml
+MANIFEST=anneal/tools/anneal-mir-eval/Cargo.toml
 
 cargo "+${STABLE}" clippy --locked --offline \
   --manifest-path "$MANIFEST" \

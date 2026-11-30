@@ -471,8 +471,8 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             "tools/install-cargo-show-asm.sh",
             "tools/update-expected-test-output.sh",
             "tools/doc.sh", "tools/release_notes.py", "tools/issue_hygiene.py",
-            "tools/anneal-mir-eval/Cargo.toml",
-            "tools/anneal-mir-eval/src/eval.rs",
+            "anneal/tools/anneal-mir-eval/Cargo.toml",
+            "anneal/tools/anneal-mir-eval/src/eval.rs",
             "anneal/tools/anneal-spec/src/lib.rs",
             "exocrate/x/helper.sh", "exocrate/x/helper.py",
             "exocrate/x/default.nix", "exocrate/x/config.yml",
@@ -1127,7 +1127,7 @@ class Gate2DeltaTransportTests(unittest.TestCase):
             "anneal/tools/anneal-scaffold/Cargo.lock",
             "anneal/tools/anneal-cpp/Cargo.lock",
             "exocrate/Cargo.lock",
-            "tools/anneal-mir-eval/Cargo.lock",
+            "anneal/tools/anneal-mir-eval/Cargo.lock",
         ):
             with self.subTest(cache_lock=cache_lock):
                 self.assertEqual(

@@ -16,5 +16,3 @@ publish = false
 [dependencies]
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
-
-[workspace]

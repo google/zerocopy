@@ -82,16 +82,16 @@ and random inputs without caller safety preconditions).
 
 ```bash
 # List bodies in a captured manifest
-cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
+cargo run --manifest-path anneal/tools/anneal-mir-eval/Cargo.toml -- \
   list path/to/capture.json
 
 # Evaluate a specific body with concrete arguments (or --query <query.json>)
-cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
+cargo run --manifest-path anneal/tools/anneal-mir-eval/Cargo.toml -- \
   eval path/to/capture.json --body 0 --arg "[10,20,30,40]" --arg 2 \
   [--endian big|little] [--strict-v1 | --profile-v2] [--trace]
 
 # Probe bodies for concrete undefined behavior counterexamples
-cargo run --manifest-path tools/anneal-mir-eval/Cargo.toml -- \
+cargo run --manifest-path anneal/tools/anneal-mir-eval/Cargo.toml -- \
   probe path/to/capture.json --all --cases 256 \
   [--endian big|little] [--strict-v1 | --profile-v2] [--include-unsafe]
 ```

@@ -211,6 +211,36 @@ class SmokeAndSpecCases:
         ):
             self.assertIn(needle, script)
 
+    def test_tools_anneal_mir_eval_check_is_scoped_and_offline(self):
+        checks = {c["id"]: c for c in self.checks_cfg["checks"]}
+        check = checks["tools-anneal-mir-eval"]
+        self.assertEqual(
+            check["command"], ["./ci/scripts/run_anneal_mir_eval_check.sh"]
+        )
+        self.assertEqual(check["caches"], ["anneal-mir-eval-cargo-v1"])
+        self.assertEqual(
+            self.checks_cfg["caches"]["anneal-mir-eval-cargo-v1"]["cargo_locked"],
+            {"workspace": "anneal/tools/anneal-mir-eval/Cargo.toml"},
+        )
+        self.assertIn(
+            {
+                "kind": "cargo_workspace",
+                "manifest_path": "anneal/tools/anneal-mir-eval/Cargo.toml",
+            },
+            check["inputs"],
+        )
+        ci_test_globs = [
+            glob
+            for entry in checks["anneal-ci-tests"]["inputs"]
+            for glob in entry.get("include", [])
+        ]
+        self.assertIn("ci/scripts/run_anneal_mir_eval_check.sh", ci_test_globs)
+        script = (
+            REPO_ROOT / "ci/scripts/run_anneal_mir_eval_check.sh"
+        ).read_text()
+        self.assertIn("export CARGO_NET_OFFLINE=true", script)
+        self.assertIn("MANIFEST=anneal/tools/anneal-mir-eval/Cargo.toml", script)
+
     def test_tools_anneal_cpp_check_is_scoped_and_offline(self):
         checks = {c["id"]: c for c in self.checks_cfg["checks"]}
         check = checks["tools-anneal-cpp"]

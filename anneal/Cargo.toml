@@ -27,6 +27,7 @@ members = [
 ]
 exclude = [
     "tools/anneal-cpp",
+    "tools/anneal-mir-eval",
     "tools/anneal-scaffold",
     "tools/anneal-spec",
 ]

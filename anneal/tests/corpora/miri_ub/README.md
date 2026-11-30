@@ -39,19 +39,19 @@ RUSTFLAGS="-L ${SYSROOT}/lib -C link-arg=-Wl,-rpath,${SYSROOT}/lib" \
   cargo +nightly-2026-05-31 build --release --locked \
     --manifest-path anneal/Cargo.toml -p anneal-rustc-capture
 cargo build --release --locked \
-  --manifest-path tools/anneal-mir-eval/Cargo.toml
+  --manifest-path anneal/tools/anneal-mir-eval/Cargo.toml
 
 # Tier B (offline curated in-repo regression corpus):
 python3 -I -B anneal/ci/run_miri_ub_oracle.py --tier-b --no-network \
   --capture-bin anneal/target/release/anneal-rustc-capture \
-  --eval-bin tools/anneal-mir-eval/target/release/anneal-mir-eval \
+  --eval-bin anneal/tools/anneal-mir-eval/target/release/anneal-mir-eval \
   --sysroot "${SYSROOT}"
 
 # Tier A (SHA-256-pinned upstream rust-lang/miri tests/fail corpus; pass
 # --archive /path/to/miri.tar.gz --no-network for offline runs):
 python3 -I -B anneal/ci/run_miri_ub_oracle.py --tier-a \
   --capture-bin anneal/target/release/anneal-rustc-capture \
-  --eval-bin tools/anneal-mir-eval/target/release/anneal-mir-eval \
+  --eval-bin anneal/tools/anneal-mir-eval/target/release/anneal-mir-eval \
   --sysroot "${SYSROOT}"
 ```
 

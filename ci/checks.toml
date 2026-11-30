@@ -202,7 +202,7 @@ cargo_locked = { workspace = "exocrate/Cargo.toml" }
 
 [caches.anneal-mir-eval-cargo-v1]
 mount = "/cargo-home"
-cargo_locked = { workspace = "tools/anneal-mir-eval/Cargo.toml" }
+cargo_locked = { workspace = "anneal/tools/anneal-mir-eval/Cargo.toml" }
 
 [caches.anneal-spec-cargo-v1]
 mount = "/cargo-home"
@@ -805,9 +805,9 @@ image = "zc-stable-msrv"
 runner = "ubuntu-24.04"
 pins = ["rust-toolchains"]
 caches = ["anneal-mir-eval-cargo-v1"]
-writable_dirs = ["tools/anneal-mir-eval/target"]
+writable_dirs = ["anneal/tools/anneal-mir-eval/target"]
 inputs = [
-  { kind = "cargo_workspace", manifest_path = "tools/anneal-mir-eval/Cargo.toml" },
+  { kind = "cargo_workspace", manifest_path = "anneal/tools/anneal-mir-eval/Cargo.toml" },
   { kind = "glob", include = ["ci/scripts/run_anneal_mir_eval_check.sh"] },
 ]
 env = { CARGO_HOME = "/cargo-home" }
@@ -1036,6 +1036,7 @@ inputs = [
     "ci/checks.toml",
     "ci/docker/anneal-tc.Dockerfile",
     "ci/scripts/run_anneal_cpp_check.sh",
+    "ci/scripts/run_anneal_mir_eval_check.sh",
     "ci/scripts/run_anneal_scaffold_check.sh",
     "ci/scripts/run_anneal_spec_check.sh",
     "zerocopy/Cargo.toml",

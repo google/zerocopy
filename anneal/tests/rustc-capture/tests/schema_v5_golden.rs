@@ -8,7 +8,7 @@
 
 //! Verify canonical Schema v5 capture output against the committed golden
 //! manifest in `anneal/tests/corpora/schema_v5_golden.json` (pinned by SHA-256
-//! alongside the `tools/anneal-mir-eval` fixture copy).
+//! alongside the `anneal/tools/anneal-mir-eval` fixture copy).
 
 // The packaged compiler has only its native standard library. The typed
 // capture profile requires the x86-64 Linux standard library.
@@ -55,9 +55,9 @@ pub unsafe fn ptr_add(p: *const u8) -> *const u8 {
 
 const GOLDEN_JSON: &str = include_str!("../../corpora/schema_v5_golden.json");
 
-// Keep in sync with `tools/anneal-mir-eval/tests/schema_v5_golden.rs` and
-// `tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json` until a
-// follow-up CI configuration change mounts one shared fixture across both
+// Keep in sync with `anneal/tools/anneal-mir-eval/tests/schema_v5_golden.rs`
+// and `anneal/tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json` until
+// a follow-up CI configuration change mounts one shared fixture across both
 // hermetic sandboxes.
 const EXPECTED_SCHEMA_V5_GOLDEN_SHA256: &str =
     "056bf8b63b8f736d2d20f88ca9ea175446e5e36b9d4994b3a2bfe72d708acee0";
@@ -209,7 +209,7 @@ fn schema_v5_golden_matches_live_capture_serialization() {
         sha256_hex(GOLDEN_JSON.as_bytes()),
         EXPECTED_SCHEMA_V5_GOLDEN_SHA256,
         "anneal/tests/corpora/schema_v5_golden.json digest changed; update \
-         EXPECTED_SCHEMA_V5_GOLDEN_SHA256 and the tools/anneal-mir-eval \
+         EXPECTED_SCHEMA_V5_GOLDEN_SHA256 and the anneal/tools/anneal-mir-eval \
          fixture copy in lockstep"
     );
 
@@ -220,7 +220,7 @@ fn schema_v5_golden_matches_live_capture_serialization() {
         "live anneal-rustc-capture Schema v5 output drifted from \
          anneal/tests/corpora/schema_v5_golden.json; update both \
          anneal/tests/corpora/schema_v5_golden.json and \
-         tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json \
+         anneal/tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json \
          (plus EXPECTED_SCHEMA_V5_GOLDEN_SHA256 in both crates) in lockstep"
     );
 }

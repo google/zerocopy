@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Optional Leg 3 differential runner against `tools/anneal-mir-eval`.
+//! Optional Leg 3 differential runner against `anneal/tools/anneal-mir-eval`.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},

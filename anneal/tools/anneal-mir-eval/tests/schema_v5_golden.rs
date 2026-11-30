@@ -8,8 +8,8 @@
 
 //! Verify Schema v5 decode, re-serialization, and evaluation parity against
 //! the committed golden manifest in
-//! `tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json` (pinned by
-//! SHA-256 alongside the `anneal-rustc-capture-tests` fixture copy).
+//! `anneal/tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json` (pinned
+//! by SHA-256 alongside the `anneal-rustc-capture-tests` fixture copy).
 
 #[path = "schema_v5_golden/index_projection_and_metadata.rs"]
 mod index_projection_and_metadata;
@@ -32,7 +32,7 @@ const EXPECTED_SCHEMA_V5_GOLDEN_SHA256: &str =
     "056bf8b63b8f736d2d20f88ca9ea175446e5e36b9d4994b3a2bfe72d708acee0";
 
 /// Minimal FIPS 180-4 SHA-256 helper for test-only fixture pinning without
-/// adding crates to `tools/anneal-mir-eval/Cargo.toml`.
+/// adding crates to `anneal/tools/anneal-mir-eval/Cargo.toml`.
 fn sha256_hex(msg: &[u8]) -> String {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
@@ -106,7 +106,7 @@ fn schema_v5_golden_round_trips_and_evaluates() {
     assert_eq!(
         sha256_hex(GOLDEN_JSON.as_bytes()),
         EXPECTED_SCHEMA_V5_GOLDEN_SHA256,
-        "tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json digest changed; \
+        "anneal/tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json digest changed; \
          update EXPECTED_SCHEMA_V5_GOLDEN_SHA256 and anneal/tests/corpora/schema_v5_golden.json \
          in lockstep"
     );
@@ -144,7 +144,7 @@ fn schema_v5_golden_round_trips_and_evaluates() {
     assert_eq!(
         round_tripped, raw,
         "anneal-mir-eval Schema v5 decode/re-serialize drifted from \
-         tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json"
+         anneal/tools/anneal-mir-eval/tests/fixtures/schema_v5_golden.json"
     );
 
     // Exercise the decoded Schema v5 program through the concrete evaluator.

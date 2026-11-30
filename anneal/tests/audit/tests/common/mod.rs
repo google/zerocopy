@@ -63,6 +63,8 @@ pub fn copy_cargo_workspace(root: &Path) {
         "tools/anneal-cpp/Cargo.lock",
         "tools/anneal-cpp/lower-common/Cargo.toml",
         "tools/anneal-cpp/lower-cpp/Cargo.toml",
+        "tools/anneal-mir-eval/Cargo.toml",
+        "tools/anneal-mir-eval/Cargo.lock",
         "tools/anneal-spec/Cargo.toml",
         "tools/anneal-spec/Cargo.lock",
         "tools/anneal-spec/obligations/Cargo.toml",

@@ -35,12 +35,12 @@ case "$FMT_DOMAIN" in
     # Keep in sync with `ci/check_fmt.sh`, which explains `--all`.
     for manifest in \
       anneal/tools/anneal-cpp/Cargo.toml \
+      anneal/tools/anneal-mir-eval/Cargo.toml \
       anneal/tools/anneal-scaffold/Cargo.toml \
       anneal/tools/anneal-spec/Cargo.toml \
       tools/cargo-zerocopy/Cargo.toml \
       tools/generate-readme/Cargo.toml \
-      tools/ui-runner/Cargo.toml \
-      tools/anneal-mir-eval/Cargo.toml; do
+      tools/ui-runner/Cargo.toml; do
       cargo +"$NIGHTLY" fmt --manifest-path "$manifest" --all --check >&2
     done
     ;;
