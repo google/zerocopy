@@ -130,3 +130,90 @@ pub(super) fn resolve_cargo_for_sysroot_with_env_and_suffix(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(p: &Path) -> PathBuf {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"").unwrap();
+        fs::canonicalize(p).unwrap()
+    }
+
+    #[test]
+    fn bundled_cargo_exe_takes_priority_over_env_and_path() {
+        let td = tempfile::tempdir().unwrap();
+        let sr = td.path().join("sr");
+        let bundled = touch(&sr.join("bin/cargo.exe"));
+        let env_cargo = touch(&td.path().join("env/cargo.exe"));
+        let path_dir = td.path().join("path");
+        touch(&path_dir.join("cargo.exe"));
+        let path_var = env::join_paths([&path_dir]).unwrap();
+        let got = resolve_cargo_for_sysroot_with_env_and_suffix(
+            &sr,
+            &|k| match k {
+                "CARGO" => Some(env_cargo.as_os_str().to_os_string()),
+                "PATH" => Some(path_var.clone()),
+                _ => None,
+            },
+            ".exe",
+        );
+        assert_eq!(got, Ok(Some(bundled)));
+    }
+
+    #[test]
+    fn cargo_env_resolves_direct_and_bare_exe_without_bundled_cargo() {
+        let td = tempfile::tempdir().unwrap();
+        let sr = td.path().join("sr");
+        fs::create_dir_all(sr.join("bin")).unwrap();
+        let direct_no_ext = td.path().join("direct/custom-cargo");
+        let direct_exe = touch(&td.path().join("direct/custom-cargo.exe"));
+        let got_direct = resolve_cargo_for_sysroot_with_env_and_suffix(
+            &sr,
+            &|k| (k == "CARGO").then(|| direct_no_ext.as_os_str().to_os_string()),
+            ".exe",
+        );
+        assert_eq!(got_direct, Ok(Some(direct_exe)));
+
+        let path_dir = td.path().join("p");
+        let bare_exe = touch(&path_dir.join("my-cargo.exe"));
+        let path_var = env::join_paths([&path_dir]).unwrap();
+        let got_bare = resolve_cargo_for_sysroot_with_env_and_suffix(
+            &sr,
+            &|k| match k {
+                "CARGO" => Some(OsString::from("my-cargo")),
+                "PATH" => Some(path_var.clone()),
+                _ => None,
+            },
+            ".exe",
+        );
+        assert_eq!(got_bare, Ok(Some(bare_exe)));
+    }
+
+    #[test]
+    fn path_fallback_finds_cargo_exe_or_returns_none() {
+        let td = tempfile::tempdir().unwrap();
+        let sr = td.path().join("sr");
+        let empty = td.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let path_dir = td.path().join("p");
+        let cargo_exe = touch(&path_dir.join("cargo.exe"));
+
+        let missing_pv = env::join_paths([&empty]).unwrap();
+        let none_got = resolve_cargo_for_sysroot_with_env_and_suffix(
+            &sr,
+            &|k| (k == "PATH").then(|| missing_pv.clone()),
+            ".exe",
+        );
+        assert_eq!(none_got, Ok(None));
+
+        let hit_pv = env::join_paths([&empty, &path_dir]).unwrap();
+        let hit_got = resolve_cargo_for_sysroot_with_env_and_suffix(
+            &sr,
+            &|k| (k == "PATH").then(|| hit_pv.clone()),
+            ".exe",
+        );
+        assert_eq!(hit_got, Ok(Some(cargo_exe)));
+    }
+}
