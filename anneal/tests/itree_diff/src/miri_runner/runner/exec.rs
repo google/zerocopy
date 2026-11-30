@@ -109,3 +109,92 @@ impl MiriRunner {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::spec::{CaseCategory, ExpectedCaseClass, LeanProgramSpec, ReturnShape};
+
+    fn dummy_case() -> TraceTestCase {
+        TraceTestCase {
+            id: "m".into(),
+            category: CaseCategory::ScalarBitwise,
+            pure_rust_source: "pub fn entry() {}".into(),
+            traced_rust_source: None,
+            entry_fn: "entry".into(),
+            rust_arg_exprs: vec![],
+            lean_args: vec![],
+            ret_shape: ReturnShape::Unit,
+            lean_program_spec: LeanProgramSpec::CapturedRust {
+                crate_name: "k".into(),
+                select_fn: "entry".into(),
+            },
+            metamorphic_inlined_twin: None,
+            env_schedule: crate::trace_observer::EnvSchedule::default(),
+            fuel: 32,
+            spine_mode: crate::outcome::SpineCompareMode::OutcomeOnly,
+            expected_class: ExpectedCaseClass::Agree,
+            expected_ub: None,
+            expected_conservative: None,
+            disclosed_gap: None,
+        }
+    }
+
+    #[test]
+    fn run_case_checks_auth_token_arg_slots_ub_diag_and_launch_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let sys = dir.path().join("sysroot");
+        fs::create_dir_all(sys.join("bin")).unwrap();
+        fs::create_dir_all(sys.join("lib")).unwrap();
+        let miri = dir.path().join("mock-miri");
+        let runner = MiriRunner {
+            label: "lbl".into(),
+            target: "x64".into(),
+            miri_bin: miri.clone(),
+            cargo_bin: None,
+            rust_sysroot: sys.clone(),
+            miri_sysroot: sys,
+        };
+        let case = dummy_case();
+        let call = |b: &str| {
+            let sh = format!(
+                "#!/bin/sh\nremap=''\nprev=''\nfor a in \"$@\"; do\n  \
+                 [ \"$prev\" = '--remap-path-prefix' ] && remap=\"$a\"\n  prev=\"$a\"\ndone\n\
+                 src=\"${{remap%%=*}}\"\ntok=\"${{remap#*=}}\"\n\
+                 [ -n \"$src\" ] && [ -n \"$tok\" ] && [ \"$src\" != \"$tok\" ] || exit 9\n\
+                 [ -f \"$src/harness.rs\" ] && [ -d \"$src/tmp\" ] || exit 8\n{b}\n"
+            );
+            fs::write(&miri, sh).unwrap();
+            fs::set_permissions(&miri, fs::Permissions::from_mode(0o755)).unwrap();
+            runner.run_case(&case)
+        };
+        let pfx =
+            "ANNEAL_ITREE_TRACE_JSON:{\"outcome_kind\":\"returned\",\"ret\":{\"kind\":\"unit\"}";
+        let tail = "\"caller_locals_preserved\":true,\"untouched_alloc_bytes_preserved\":true,\"padding_mask_respected\":true,\"violations\":[],\"events\":[]}";
+        let r_ok = call(&format!("printf '{pfx},\"boundary_slots\":[[16]],{tail}\\n'"));
+        assert_eq!(r_ok.authority, "miri(lbl)");
+        assert!(
+            r_ok.tool_error.is_none() && matches!(r_ok.outcome, TerminalOutcome::Returned { .. })
+        );
+        let bad_slots = call(&format!("printf '{pfx},\"boundary_slots\":[[16],[16]],{tail}\\n'"));
+        assert!(bad_slots.tool_error.is_some());
+        let pre = "printf 'ANNEAL_ITREE_PRE_ENTRY:{\"boundary_slots\":[]}\\n'\n";
+        let sum = "{\"$message_type\":\"diagnostic\",\"level\":\"error\",\"message\":\"aborting due to 1 previous error\"}";
+        let ub = "{\"$message_type\":\"diagnostic\",\"level\":\"error\",\"message\":\"Undefined Behavior: deref\",\"children\":[{\"level\":\"help\",\"message\":\"performed an invalid operation, and caused Undefined Behavior\"}],\"rendered\":\"in ";
+        let unauth = call(&format!(
+            "{pre}printf '%s\\n%s\\n' '{ub}/unauth/harness.rs\"}}' '{sum}' >&2; exit 1"
+        ));
+        assert!(unauth.tool_error.is_some());
+        let r_ub = call(&format!(
+            "{pre}printf '%s\\n%s\\n' '{ub}'\"$tok\"'/harness.rs\"}}' '{sum}' >&2; exit 1"
+        ));
+        assert!(
+            r_ub.tool_error.is_none() && matches!(r_ub.outcome, TerminalOutcome::FaultUb { .. })
+        );
+        let mut missing = runner;
+        missing.miri_bin = dir.path().join("no-such-miri");
+        assert!(missing.run_case(&case).tool_error.unwrap().contains("spawn Miri:"));
+    }
+}
