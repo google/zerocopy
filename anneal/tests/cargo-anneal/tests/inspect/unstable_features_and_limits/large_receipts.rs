@@ -134,3 +134,118 @@ pub(super) fn assert_large_receipt_limits(root: &Path, clean_p: &str, clean_byte
         "{exact_stdout}"
     );
 }
+
+#[test]
+fn max_receipt_bytes_exact_boundaries_diff_stdin_and_ceiling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (clean, ..) = sample_receipt_bundle(&tmp.path().join("art"));
+    let exact_bytes = serde_json::to_vec(&clean).unwrap();
+    let exact_s = exact_bytes.len().to_string();
+    let (exact_p, over_p) = (tmp.path().join("exact.json"), tmp.path().join("over.json"));
+    let mut over_bytes = vec![b' '];
+    over_bytes.extend_from_slice(&exact_bytes);
+    fs::write(&exact_p, &exact_bytes).unwrap();
+    fs::write(&over_p, &over_bytes).unwrap();
+    let (ep, op) = (exact_p.to_str().unwrap(), over_p.to_str().unwrap());
+
+    for (args, stdin) in [
+        (&[ep, "--max-receipt-bytes", &exact_s, "--unknown-fields", "deny"][..], None),
+        (&["--diff", ep, ep, "--max-receipt-bytes", &exact_s, "--unknown-fields", "deny"], None),
+        (
+            &["-", "--max-receipt-bytes", &exact_s, "--unknown-fields", "deny"],
+            Some(&exact_bytes[..]),
+        ),
+    ] {
+        let o = run_inspect(args, stdin);
+        assert_eq!(o.status.code(), Some(0), "{args:?}");
+    }
+
+    let rej = |a: &[&str], s, p1: &str, p2: &str| {
+        let o = run_inspect(a, s);
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.code() == Some(2) && o.stdout.is_empty() && e.contains(p1) && e.contains(p2)
+        );
+    };
+    let hint = "pass `--max-receipt-bytes` up to 1073741824";
+    rej(&[op, "--max-receipt-bytes", &exact_s], None, "regular file exceeds", hint);
+    rej(&["--diff", op, ep, "--max-receipt-bytes", &exact_s], None, "regular file exceeds", hint);
+    rej(&["--diff", ep, op, "--max-receipt-bytes", &exact_s], None, "regular file exceeds", hint);
+    rej(
+        &["-", "--max-receipt-bytes", &exact_s],
+        Some(&over_bytes[..]),
+        "stdin receipt exceeds",
+        hint,
+    );
+
+    let ceil_p = tmp.path().join("ceil.json");
+    fs::File::create(&ceil_p).unwrap().set_len((1u64 << 30) + 1).unwrap();
+    let co = run_inspect(&[ceil_p.to_str().unwrap(), "--max-receipt-bytes", "1073741824"], None);
+    let cerr = String::from_utf8_lossy(&co.stderr);
+    assert!(
+        co.status.code() == Some(2)
+            && cerr.contains("1073741824-byte limit")
+            && !cerr.contains(hint)
+    );
+}
+
+#[test]
+fn max_receipt_bytes_validation_strict_json_and_retained_result_bounds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let art = tmp.path().join("art");
+    let (mut clean, ..) = sample_receipt_bundle(&art);
+    clean.as_object_mut().unwrap().remove("artifacts");
+    let clean_p = tmp.path().join("c.json");
+    fs::write(&clean_p, serde_json::to_vec(&clean).unwrap()).unwrap();
+    let cp = clean_p.to_str().unwrap();
+
+    for (val, pat) in [
+        ("0", "must be at least 1"),
+        ("1073741825", "exceeds hard ceiling"),
+        ("abc", "expected a positive integer"),
+    ] {
+        let o = run_inspect(&[cp, "--max-receipt-bytes", val], None);
+        assert!(
+            o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(pat),
+            "{val}"
+        );
+    }
+
+    let bad_p = tmp.path().join("bad.json");
+    let bp = bad_p.to_str().unwrap();
+    let deep = [b"[".repeat(65), b"0".to_vec(), b"]".repeat(65)].concat();
+    for (raw, pat) in [
+        (b"\xff\xfe" as &[u8], "not valid UTF-8"),
+        (br#"{"a":1,"a":2}"#, "duplicate JSON object key"),
+        (b"{} 1", "trailing tokens"),
+        (&deep[..], "nesting depth exceeds 64"),
+    ] {
+        fs::write(&bad_p, raw).unwrap();
+        let o = run_inspect(&[bp], None);
+        assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(pat));
+    }
+
+    let ad = art.to_str().unwrap();
+    let mut with_art = clean.clone();
+    with_art["artifacts"] = json!(ad);
+    let wp = tmp.path().join("with_art.json");
+    fs::write(&wp, serde_json::to_vec(&with_art).unwrap()).unwrap();
+    let va = [wp.to_str().unwrap(), "--verify-artifacts", ad, "--require-exact-artifacts"];
+
+    fs::write(art.join("result.json"), serde_json::to_vec_pretty(&with_art).unwrap()).unwrap();
+    let bad_ret = run_inspect(&va, None);
+    assert!(
+        bad_ret.status.code() == Some(1)
+            && String::from_utf8_lossy(&bad_ret.stdout).contains("result.json` SHA-256 mismatch")
+    );
+
+    fs::write(art.join("result.json"), serde_json::to_vec(&clean).unwrap()).unwrap();
+    assert_eq!(run_inspect(&va, None).status.code(), Some(0));
+
+    fs::File::create(art.join("result.json")).unwrap().set_len((1u64 << 27) + 1).unwrap();
+    let big_ret = run_inspect(&va, None);
+    assert!(
+        big_ret.status.code() == Some(1)
+            && String::from_utf8_lossy(&big_ret.stdout).contains("exceeds 134217728-byte cap")
+    );
+}
