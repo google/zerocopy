@@ -75,7 +75,7 @@ designated heading or list label.
 ## Drift checks
 
 Run these fail-closed checks when editing an ownership-table file or a
-documentation mirror. Run from `anneal/` with Python 3.10 or newer and
+documentation mirror. Run from `anneal/` with Python 3.11 or newer and
 `markdown-it-py==4.3.0` installed, for example in an activated virtual
 environment (`python3 -m pip install markdown-it-py==4.3.0`). The parser is
 only needed for this maintainer check. Also run
@@ -368,14 +368,25 @@ against its canonical owner and required outcome:
 14. **Conditional delta Gate 2 reviews:**
     [`docs/codex-review.md`](codex-review.md#merge-gates) — lets a later
     Gate 2 round read only the fix since the preceding review, with whole
-    touched definitions, when that preceding review was a complete full panel
-    on the same base with no P0 or P1 finding on its head or tree and the fix
-    is small (at most 400 lines and 30% of the PR), stays within the PR's
-    files, edits no Human review surface item, and leaves the PR outside the
-    TCB and review rules; both Claude and Gemini seats must finish, every
-    earlier finding on the PR must be audited, delta reviews never chain or
-    carry forward across a rebase, and any failed or unverifiable condition
-    means a full review.
+    touched definitions, strictly on non-TCB, non-policy PRs (`"tier0_docs"`
+    or `"tier1_code"`; disabled entirely on all `"tier2b_cli_policy"`,
+    `"tier2a_core_tcb"`, and CODEOWNERS-protected PRs) when that preceding
+    review was a complete full panel on `merge_base == base_sha` with no P0 or
+    P1 finding on its head or tree, any base advance moved strictly forward
+    without review-rule, policy-config, or dot-path changes and stayed
+    disjoint from every PR file (whether unrebased or cleanly rebased), risk
+    tier does not escalate (`tier0_docs < tier1_code`, deriving protected CI
+    build inputs and CODEOWNERS paths from `ci/checks.toml` and
+    `.github/CODEOWNERS` and failing closed if either file is missing,
+    unparseable, touched by the PR, or differs from the evaluator's checkout
+    in the anchor or delta Git tree), and the fix stays within the PR's
+    existing files, regular non-executable `100644` modes, full-blob symmetric
+    line/file/30% caps (at most 400 lines across at most 25 files), strict
+    Human review surface exclusion, and whole-blob waiver/directive/
+    proof-escape exclusions; both Claude and Gemini seats must finish, every
+    earlier Gate 2 finding on the PR must be audited, delta reviews never
+    chain or carry forward across a later rebase, and any failed or
+    unverifiable condition means a full review.
 15. **Fix-only re-push after Gate 2 findings:**
     [`docs/codex-review.md`](codex-review.md#merge-gates) and
     [`change-review`](../skills/change-review/SKILL.md#key-every-result-to-its-inputs)

@@ -8,6 +8,7 @@
 
 """`codex_review` tests for conditional delta Gate 2 reviews."""
 
+import codex_review
 from .support import (
     BASE,
     FakeGitHub,
@@ -80,21 +81,28 @@ class Gate2DeltaReviewTests(unittest.TestCase):
     def test_delta_after_full_panel_passes(self):
         res = self._state([self._anchor(), self._delta()])
         self.assertEqual(res.state, "success", res.reason)
-        for label, anchor, delta in (
+        for label, anchor, delta, verifier in (
             ("explicit_full_anchor", self._anchor(review_mode="full"),
-             self._delta()),
+             self._delta(), None),
             ("clean_anchor", self._anchor(verdict="clean", findings=[]),
-             self._delta(prior_findings_status=[])),
+             self._delta(prior_findings_status=[]), None),
             ("p3_anchor", self._anchor(findings=[dict(self.P2, severity="P3")]),
-             self._delta()),
+             self._delta(), None),
             ("docs_tier", self._anchor(risk_tier="tier0_docs"),
-             self._delta(risk_tier="tier0_docs")),
+             self._delta(risk_tier="tier0_docs"), None),
+            ("tier1_to_docs", self._anchor(risk_tier="tier1_code"),
+             self._delta(risk_tier="tier0_docs"), None),
             ("unclear_prior", self._anchor(),
              self._delta(prior_findings_status=[
-                 {"id": "G2-R1-01", "status": "unclear"}])),
+                 {"id": "G2-R1-01", "status": "unclear"}]), None),
         ):
             with self.subTest(label):
-                self.assertEqual(self._state([anchor, delta]).state, "success")
+                self.assertEqual(
+                    self._state(
+                        [anchor, delta], delta_base_verifier=verifier,
+                    ).state,
+                    "success",
+                )
         # Explicit full mode is valid without any delta fields.
         parse_gate2_payload(gate2_review(review_mode="full")["body"])
         # A delta review with findings fails like any other review.
@@ -245,9 +253,9 @@ class Gate2DeltaReviewTests(unittest.TestCase):
             [earlier, self._anchor(tree_sha="8" * 40), audited])
         self.assertEqual(res.state, "pending", res.reason)
 
-    def test_reconcile_rechecks_when_any_codex_summary_changes(self):
-        # Any non-clean legacy Codex summary rules out a delta round, so an
-        # edit to an older summary during reconciliation forces a recheck.
+    def test_reconcile_decouples_legacy_codex_from_delta_verdict(self):
+        # Legacy Codex summaries do not veto an authentic clean delta review,
+        # nor force a recheck when an older non-finding summary changes.
         reviews = {1: [self._anchor(), self._delta()]}
         old, latest = summary(head=OTHER_HEAD), summary(head=OTHER_HEAD)
         latest["id"] = 20
@@ -258,7 +266,7 @@ class Gate2DeltaReviewTests(unittest.TestCase):
             github = FakeGitHub([pull()], {1: [old, latest]}, reviews=reviews,
                                 changed_comments={1: [edited, latest]})
             res = reconcile(github)[HEAD]
-            self.assertEqual(res.state, "pending", res.reason)
+            self.assertEqual(res.state, "success", res.reason)
 
     def test_reconcile_verifies_anchor_tree(self):
         reviews = {1: [self._anchor(), self._delta()]}
@@ -293,8 +301,14 @@ class Gate2DeltaReviewTests(unittest.TestCase):
             "p1_anchor": [self._anchor(findings=[p1]), self._delta()],
             "p0_anchor": [self._anchor(findings=[dict(p1, severity="P0")]),
                           self._delta()],
-            "tcb_anchor": [self._anchor(risk_tier="tier2a_core_tcb"),
-                           self._delta()],
+            "unverified_tcb_anchor": [self._anchor(risk_tier="tier2a_core_tcb"),
+                                      self._delta(risk_tier="tier2a_core_tcb")],
+            "legacy_tcb_anchor": [self._anchor(risk_tier="tier2_tcb"),
+                                  self._delta()],
+            "tier0_to_tier1": [self._anchor(risk_tier="tier0_docs"),
+                               self._delta(risk_tier="tier1_code")],
+            "tier2b_to_tier2a": [self._anchor(risk_tier="tier2b_cli_policy"),
+                                 self._delta(risk_tier="tier2a_core_tcb")],
             "untiered_anchor": [self._anchor(risk_tier=self.OMIT),
                                 self._delta()],
             "incomplete_anchor": [self._anchor(verdict="incomplete",
@@ -388,16 +402,17 @@ class Gate2DeltaReviewTests(unittest.TestCase):
                 self.assertNotEqual(res.state, "success", res.reason)
         self.assertIn("no preceding full review",
                       self._state(cases["no_anchor"]).reason)
-        # The anchor must postdate a base change on the current base.
+        # The anchor must postdate any base change on the PR.
         res = self._state([self._anchor(), self._delta()],
                           base_changed_at="2026-11-23T01:30:00Z")
         self.assertEqual(res.state, "pending", res.reason)
         self.assertIn("spans a base change", res.reason)
-        # A pair recorded on an earlier base, whose delta review transfers by
-        # one-commit identity, is not judged by the current base's change.
+        # A delta review that transfers by one-commit identity still requires
+        # the anchor to postdate `base_changed_at` (a retarget/force-push at or
+        # after the anchor fails closed, and malformed timestamps fail closed).
         ik = f"one:{'6' * 40}:{TREE}:{'7' * 64}"
-        for changed_at in (None, "2026-11-23T01:30:00Z"):
-            with self.subTest(transferred_base_changed_at=changed_at):
+        for changed_at in (None, "2026-11-23T00:30:00Z"):
+            with self.subTest(transferred_before_anchor=changed_at):
                 res = review_result(
                     "1" * 40, [], base_changed_at=changed_at, reviews=[
                         self._anchor(base_sha=OTHER_BASE),
@@ -406,6 +421,80 @@ class Gate2DeltaReviewTests(unittest.TestCase):
                     historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
                     historical_trees={OTHER_HEAD: OTHER_TREE})
                 self.assertEqual(res.state, "success", res.reason)
+        for changed_at in ("2026-11-23T01:30:00Z", "2026-11-23T03:00:00Z"):
+            with self.subTest(transferred_spans_base_change=changed_at):
+                res = review_result(
+                    "1" * 40, [], base_changed_at=changed_at, reviews=[
+                        self._anchor(base_sha=OTHER_BASE),
+                        self._delta(base_sha=OTHER_BASE, identity_key=ik)],
+                    base_sha=BASE, tree_sha=TREE, identity_key=ik,
+                    historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
+                    historical_trees={OTHER_HEAD: OTHER_TREE})
+                self.assertEqual(res.state, "pending", res.reason)
+                self.assertIn("spans a base change", res.reason)
+        # Regression (B0 -> retarget at T2 -> B1 -> identity-preserving rebase
+        # onto B2 with tree(B2) == tree(B1)): intervening base_changed_at and
+        # malformed base_changed_at must fail closed even when
+        # delta_payload["base_sha"] != base_sha.
+        b0 = "4" * 40
+        b0_anchor = self._anchor(base_sha=b0, merge_base=b0)
+        b1_delta = self._delta(
+            base_sha=OTHER_BASE, merge_base=OTHER_BASE, identity_key=ik,
+        )
+        for changed_at in (None, "2026-11-23T00:30:00Z"):
+            with self.subTest(b0_b1_b2_ok=changed_at):
+                res = review_result(
+                    "1" * 40, [], base_changed_at=changed_at,
+                    reviews=[b0_anchor, b1_delta],
+                    base_sha=BASE, tree_sha=TREE, identity_key=ik,
+                    historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
+                    historical_trees={OTHER_HEAD: OTHER_TREE},
+                    delta_base_verifier=lambda a, d: True)
+                self.assertEqual(res.state, "success", res.reason)
+        for changed_at in ("2026-11-23T01:30:00Z", "2026-11-23T03:00:00Z"):
+            with self.subTest(b0_b1_b2_retargeted=changed_at):
+                res = review_result(
+                    "1" * 40, [], base_changed_at=changed_at,
+                    reviews=[b0_anchor, b1_delta],
+                    base_sha=BASE, tree_sha=TREE, identity_key=ik,
+                    historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
+                    historical_trees={OTHER_HEAD: OTHER_TREE},
+                    delta_base_verifier=lambda a, d: True)
+                self.assertEqual(res.state, "pending", res.reason)
+                self.assertIn("spans a base change", res.reason)
+        bad_ts_res = review_result(
+            "1" * 40, [], base_changed_at="not-a-timestamp",
+            reviews=[b0_anchor, b1_delta],
+            base_sha=BASE, tree_sha=TREE, identity_key=ik,
+            historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
+            historical_trees={OTHER_HEAD: OTHER_TREE},
+            delta_base_verifier=lambda a, d: True)
+        self.assertEqual(bad_ts_res.state, "failure", bad_ts_res.reason)
+        self.assertIn("freshness", bad_ts_res.reason)
+        # Direct `_delta_review_problem` calls also validate `base_changed_at`
+        # fail-closed, and cross-base full reviews fail closed on malformed
+        # `base_changed_at` too.
+        b1_payload, _, _, _ = parse_gate2_payload(b1_delta["body"])
+        self.assertIn(
+            "freshness",
+            codex_review._delta_review_problem(
+                [("review", b0_anchor), ("review", b1_delta)], [],
+                b1_delta, b1_payload, 0, {OTHER_HEAD: OTHER_TREE},
+                BASE, "not-a-timestamp",
+                delta_base_verifier=lambda a, d: True,
+            ) or "",
+        )
+        full_b1 = gate2_review(
+            review_id=22, head_sha=HEAD, base_sha=OTHER_BASE, tree_sha=TREE,
+            identity_key=ik, submitted_at="2026-11-23T02:00:00Z",
+        )
+        bad_full_res = review_result(
+            "1" * 40, [], base_changed_at="not-a-timestamp",
+            reviews=[full_b1], base_sha=BASE, tree_sha=TREE, identity_key=ik,
+            historical_identities={(HEAD, OTHER_BASE): (TREE, ik)},
+        )
+        self.assertEqual(bad_full_res.state, "failure", bad_full_res.reason)
+        self.assertIn("freshness", bad_full_res.reason)
         self.assertEqual(self._state(
             [self._anchor(), self._delta()],
             base_changed_at="2026-11-23T00:30:00Z").state, "success")
@@ -419,8 +508,9 @@ class Gate2DeltaReviewTests(unittest.TestCase):
         res = self._state([self._delta()], comments=[anchor_comment])
         self.assertEqual(res.state, "pending")
         self.assertIn("full PR review", res.reason)
-        # Earlier findings on other heads pass once audited, and a non-clean
-        # legacy Codex summary anywhere on the PR rules out a delta round.
+        # Earlier findings on other heads pass once audited, and legacy Codex
+        # summaries never veto an authentic clean delta review (while still
+        # blocking if the delta review stays pending).
         earlier = self._anchor(
             review_id=19, submitted_at="2026-11-23T00:30:00Z",
             head_sha="9" * 40, tree_sha="8" * 40,
@@ -437,20 +527,118 @@ class Gate2DeltaReviewTests(unittest.TestCase):
             [self._anchor(), self._delta()],
             comments=[summary(head=OTHER_HEAD, has_any_findings=True,
                               has_unresolved_findings=False)]).state,
-            "pending")
-        # A contradictory summary (unresolved but no findings) is not clean.
+            "success")
         self.assertEqual(self._state(
             [self._anchor(), self._delta()],
             comments=[summary(head=OTHER_HEAD,
                               has_unresolved_findings=True)]).state,
-            "pending")
+            "success")
+        self.assertEqual(self._state(
+            [self._anchor(), self._delta(round=1)],
+            comments=[summary(head=HEAD, has_any_findings=True,
+                              has_unresolved_findings=True)]).state,
+            "failure")
+        # Non-finding failures on a delta review with merge_base != base_sha
+        # remain blocking on that head even if a clean delta review follows.
+        bad_delta = self._delta(
+            review_id=21, state="CHANGES_REQUESTED", merge_base=OTHER_BASE,
+            verdict="clean", findings=[],
+        )
+        clean_delta = self._delta(
+            review_id=22, submitted_at="2026-11-23T03:00:00Z",
+            merge_base=OTHER_BASE,
+        )
+        res = self._state(
+            [self._anchor(), bad_delta, clean_delta],
+            delta_base_verifier=lambda a, d: True,
+        )
+        self.assertEqual(res.state, "failure", res.reason)
+        # Positive unrebased delta review (`merge_base != base_sha`) succeeds
+        # end-to-end when `delta_base_verifier` confirms the base advance.
+        unrebased_anchor = self._anchor(
+            base_sha=OTHER_BASE, merge_base=OTHER_BASE,
+        )
+        self.assertEqual(self._state(
+            [unrebased_anchor, clean_delta],
+            delta_base_verifier=lambda a, d: True,
+        ).state, "success")
+        self.assertEqual(self._state(
+            [unrebased_anchor, clean_delta],
+            delta_base_verifier=lambda a, d: False,
+        ).state, "pending")
+
+    def test_same_base_tier0_and_tier1_invoke_verifier_and_fail_closed_on_error(self):
+        # Same-base Tier 0/1 deltas must still invoke `delta_base_verifier` when
+        # supplied (stopping tier under-declaration from skipping path-tier and
+        # scope checks) and fail closed to `pending` when it returns False or
+        # raises `RuntimeError`, `ValueError`, or `OSError`. Tier 2 deltas are
+        # disabled unconditionally and stay `pending` without even invoking the
+        # verifier.
+        for tier in ("tier0_docs", "tier1_code"):
+            anchor = self._anchor(risk_tier=tier)
+            delta = self._delta(risk_tier=tier)
+            with self.subTest(tier=tier, outcome="reject"):
+                calls = []
+
+                def reject(a, d):
+                    calls.append((a["head_sha"], d["head_sha"]))
+                    return False
+
+                res = self._state(
+                    [anchor, delta], delta_base_verifier=reject,
+                )
+                self.assertEqual(res.state, "pending", res.reason)
+                self.assertEqual(calls, [(OTHER_HEAD, HEAD)])
+            with self.subTest(tier=tier, outcome="accept"):
+                calls = []
+
+                def accept(a, d):
+                    calls.append((a["head_sha"], d["head_sha"]))
+                    return True
+
+                res = self._state(
+                    [anchor, delta], delta_base_verifier=accept,
+                )
+                self.assertEqual(res.state, "success", res.reason)
+                self.assertEqual(calls, [(OTHER_HEAD, HEAD)])
+            for exc_cls in (RuntimeError, ValueError, OSError):
+                with self.subTest(tier=tier, exc=exc_cls.__name__):
+                    def boom(a, d, _exc=exc_cls):
+                        raise _exc("boom")
+
+                    res = self._state(
+                        [anchor, delta], delta_base_verifier=boom,
+                    )
+                    self.assertEqual(res.state, "pending", res.reason)
+        for a_tier, d_tier in (
+            ("tier2b_cli_policy", "tier2b_cli_policy"),
+            ("tier2a_core_tcb", "tier2a_core_tcb"),
+            ("tier2a_core_tcb", "tier2b_cli_policy"),
+            ("tier2b_cli_policy", "tier1_code"),
+            ("tier2a_core_tcb", "tier1_code"),
+            ("tier1_code", "tier2b_cli_policy"),
+        ):
+            with self.subTest(disabled_tier=(a_tier, d_tier)):
+                calls = []
+
+                def accept_t2(a, d):
+                    calls.append((a["head_sha"], d["head_sha"]))
+                    return True
+
+                res = self._state(
+                    [self._anchor(risk_tier=a_tier),
+                     self._delta(risk_tier=d_tier)],
+                    delta_base_verifier=accept_t2,
+                )
+                self.assertEqual(res.state, "pending", res.reason)
+                self.assertEqual(calls, [])
 
     def test_delta_review_never_carries_forward(self):
         new_head, new_base, new_tree = "1" * 40, "2" * 40, "3" * 40
         identity = f"one:{'4' * 40}:{new_tree}:{'5' * 64}"
         anchor_ik = f"one:{'6' * 40}:{TREE}:{'7' * 64}"
 
-        def state(latest):
+        def state(latest, extra=()):
             calls = []
 
             def verifier(*args):
@@ -458,14 +646,34 @@ class Gate2DeltaReviewTests(unittest.TestCase):
                 return anchor_ik
 
             res = review_result(
-                new_head, [], reviews=[self._anchor(), latest],
+                new_head, [], reviews=[self._anchor(), *extra, latest],
                 base_sha=new_base, tree_sha=new_tree, identity_key=identity,
                 historical_trees={OTHER_HEAD: OTHER_TREE},
                 carry_forward_verifier=verifier,
             )
-            return res.state, len(calls)
+            return res.state, calls
 
         full = self._delta(review_mode="full", delta_from=self.OMIT)
-        self.assertEqual(state(full), ("success", 1))
+        st, calls = state(full)
+        self.assertEqual((st, len(calls)), ("success", 1))
         # A delta review never reaches the rebase verifier.
-        self.assertEqual(state(self._delta()), ("pending", 0))
+        st_d, calls_d = state(self._delta())
+        self.assertEqual((st_d, len(calls_d)), ("pending", 0))
+        # A non-finding failure on a delta review with a stale `merge_base`
+        # still blocks carry-forward on the anchor head and populates
+        # `other_heads` when recorded on another commit.
+        bad_same_head = self._delta(
+            review_id=19, state="CHANGES_REQUESTED", merge_base=OTHER_BASE,
+            verdict="clean", findings=[],
+        )
+        st_blk, calls_blk = state(full, extra=[bad_same_head])
+        self.assertEqual((st_blk, len(calls_blk)), ("pending", 0))
+        other_bad_head = "8" * 40
+        bad_other_head = self._delta(
+            review_id=19, head_sha=other_bad_head, tree_sha="9" * 40,
+            state="CHANGES_REQUESTED", merge_base=OTHER_BASE,
+            verdict="clean", findings=[],
+        )
+        st_oth, calls_oth = state(full, extra=[bad_other_head])
+        self.assertEqual((st_oth, len(calls_oth)), ("success", 1))
+        self.assertIn(other_bad_head, calls_oth[0][5])

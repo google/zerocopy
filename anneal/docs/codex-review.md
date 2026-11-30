@@ -31,9 +31,13 @@ is the content it would land:
 - For a PR with several commits, the identity is the exact
   `(target_base, head)` SHA pair.
 
-In both cases `merge_base == target_base`: the PR's commits sit directly on
-the head of its target base, which is `main` for a lone PR or the bottom PR of
-a stack, and the head of the PR directly below it otherwise.
+The PR's `target_base` is `main` for a lone PR or the bottom PR of a stack, and
+the head of the PR directly below it while stacked (Gate 4 requires stacked PRs
+to rebase onto `main` before merging once lower PRs land). Normally
+`merge_base == target_base` so the PR's commits sit directly on `target_base`;
+conditional delta reviews may also span an advanced `target_base` before
+rebasing under rule **(a)** below, though a delta review covers only the
+identity it names and never carries forward across a subsequent rebase.
 
 Review evidence recorded on this PR for one identity (review receipts, Gate 2
 reviews, and human approvals) remains valid for every later head of the same PR
@@ -203,40 +207,90 @@ gate whenever the identity changes:
      the round must be a full review instead. A delta review that fails any of
      them never passes the gate, but its findings still block like those of
      any other Gate 2 review:
-     - **(a) Full-panel anchor:** no Gate 2 item or Codex summary on this PR
-       has been deleted, the delta review is the latest Gate 2 item on the PR,
-       and the Gate 2 item immediately before it is an `anneal-gate2-review:v1`
-       PR review, not an issue comment and not itself a delta review, submitted
-       on commit `delta_from` with the same `base_sha` as the delta review (so
-       the fix is never combined with a rebase or retarget). That anchor is a
-       `COMMENT` review whose `reviewer_family` differs from its
-       `author_family`, has verdict `"clean"` or `"findings"`, has no
-       `merge_base` other than its `base_sha`, has a non-empty `panel_seats[]`
-       in which every seat completed with a `"clean"` or `"findings"` verdict
-       (at least one of them cross-family), and reports no blocked `coverage`.
-       Its `tree_sha` is the tree that GitHub reports for commit `delta_from`.
-       Delta reviews therefore never chain, and the delta review's `round` is
-       at least 2.
+     - **(a) Full-panel anchor and verified base advance:** no Gate 2 item or
+       Codex summary on this PR has been deleted, the delta review is the
+       latest Gate 2 item on the PR, and the Gate 2 item immediately before it
+       is an `anneal-gate2-review:v1` PR review, not an issue comment and not
+       itself a delta review, submitted on commit `delta_from` without any
+       intervening base-branch retarget or force-push. That anchor has no
+       `merge_base` other than its `base_sha`. Either both reviews share the
+       same `base_sha` and `merge_base == base_sha`, or the target base moved
+       strictly forward (`anchor.base_sha..base_sha`) without touching any
+       review rule listed under **Rebase-only carry-forward** below (or
+       `ci/checks.toml`, `.github/CODEOWNERS`, or any dot-prefixed file or
+       directory) and stayed disjoint from every PR file, while the PR either
+       kept `merge_base == anchor.base_sha` (unrebased) or rebased cleanly
+       onto a newer ancestor of `base_sha`.
+       That anchor is a `COMMENT` review whose `reviewer_family` differs from
+       its `author_family`, has verdict `"clean"` or `"findings"`, has a
+       non-empty `panel_seats[]` in which every seat completed with a `"clean"`
+       or `"findings"` verdict (at least one of them cross-family), and reports
+       no blocked `coverage`. Its `tree_sha` is the tree that GitHub reports
+       for commit `delta_from`. Delta reviews therefore never chain, and the
+       delta review's `round` is at least 2.
      - **(b) No high-severity findings:** no Gate 2 item recorded on the
        anchor's head or tree reports a P0 or P1 finding.
-     - **(c) Small fix inside the PR:** the fix changes at most 400 lines,
-       edits only files that the PR already changed at `delta_from`, adds no
-       file to the PR, and edits no item on the Human review surface defined
-       in [`AGENTS.md`](../AGENTS.md#code-review-rules) (such as a stated spec
-       or a definition it depends on, a public API or theorem type, a waiver,
-       a trust tier, a dependency, editor or agent config, or a policy
+     - **(c) Small fix inside the PR:** the fix edits only files that the PR
+       already changed at `delta_from`, adds no file to the PR, keeps every
+       PR file a regular non-executable blob (`100644`), changes at most 400
+       symmetric lines (`max(removed, added)` per changed block) across at
+       most 25 files, and edits no item on the Human review surface defined in
+       [`AGENTS.md`](../AGENTS.md#code-review-rules) (such as a stated spec or
+       a definition it depends on, a public API or theorem type, a waiver, a
+       trust tier, a dependency, editor or agent config, or a policy
        relaxation).
      - **(d) Both families:** every seat of the delta review's `panel_seats[]`
        completed with a `"clean"` or `"findings"` verdict, including at least
        one Claude-family seat and one Gemini-family seat.
-     - **(e) Outside the TCB and review rules:** neither the anchor's identity
-       nor the delta review's identity touches a Pass 2 path or trigger in
-       [`trust-review`](../skills/trust-review/SKILL.md) (including any path
-       under `trusted/`) or any review rule listed under **Rebase-only
-       carry-forward** below, and both reviews record this with a `risk_tier`
-       of `"tier0_docs"` or `"tier1_code"`.
-     - **(f) Bounded share of the PR:** the fix's changed lines are at most 30%
-       of the PR's changed lines, excluding generated files.
+     - **(e) Strictly non-TCB, non-policy PRs (`tier0_docs` / `tier1_code`):**
+       both reviews record a non-TCB `risk_tier` (`"tier0_docs"` or
+       `"tier1_code"`), the delta review's tier never exceeds the anchor's
+       (`tier0_docs < tier1_code`), and neither the anchor's identity nor the
+       delta review's identity touches any Tier 2, TCB, CI, workflow,
+       CODEOWNERS, review-policy, skill, vendor, proc-macro, githook, tooling,
+       build/manifest/lock/pin, dot-prefixed, or script/config path. Delta
+       reviews are disabled on all `"tier2b_cli_policy"`, `"tier2a_core_tcb"`,
+       and CODEOWNERS-protected PRs. The evaluator derives protected CI build
+       inputs and ownership rules directly from `ci/checks.toml`
+       (`[tcb.caller].caller_workflows`, `[tcb].extra_executable_paths`,
+       `[pins.*]`, `[images.*]`, `[caches.*]`) and `.github/CODEOWNERS`, fails
+       closed (classifying every path as Tier 2 and rejecting delta reviews)
+       if either file is missing, unreadable, or unparseable, and rejects
+       delta reviews whenever either file appears in the PR's changed paths or
+       differs from the evaluator's checkout in the anchor or delta Git tree.
+       In addition, every path under `anneal/trusted/`, `anneal/ci/`, `ci/`,
+       `zerocopy/ci/`, `anneal/.github/`, `.github/`, `anneal/skills/`,
+       `skills/`, `anneal/vendor/`, `vendor/`, `zerocopy/vendor/`,
+       `zerocopy/zerocopy-derive/`, `zerocopy-derive/`, `githooks/`, `tools/`,
+       or `anneal/tools/`, any dot-prefixed file or directory (such as
+       `.cargo/`, `.vscode/`, `.agents/`, `.dockerignore`, `.envrc`, or
+       `.gitattributes`), any review rule listed under **Rebase-only
+       carry-forward** below, any build/manifest/lock/pin/skill/config file
+       (`Cargo.toml*`, `Cargo.lock*`, `flake.*`, `lakefile*`,
+       `lean-toolchain*`, `rust-toolchain*`, `build.rs`, `Makefile`,
+       `GNUmakefile`, `Justfile`, `Dockerfile`, `*.Dockerfile`,
+       `root-manifest.sha256`, `foundation-lock.json`, `lake-manifest.json`,
+       `library-lock.json`, `bundle-manifest.json`, `miri_oracle_pin.json`,
+       `UPSTREAM_PIN.json`, `SKILL.md`, `rustfmt.toml`, `clippy.toml`,
+       `cargo.sh`, `zerocopy/cargo.sh`,
+       `anneal/tests/cargo-anneal/tests/fixtures/starnix/source.json`),
+       and any `.sh`, `.py`, `.bat`, `.cmd`, `.ps1`, `.nix`, `.yml`, or
+       `.yaml` file classifies as Tier 2 and requires a full Gate 2 panel;
+       remaining code/proof/config paths (`anneal/theory/`,
+       `anneal/correspondence/`, `anneal/tests/`, `exocrate/`,
+       `verification/`, `zerocopy/`, `src/`, `tests/`, or `.rs`, `.lean`,
+       `.toml` outside `.stderr`/`.expected`) classify as `tier1_code`, and
+       other paths classify as `tier0_docs`. Any edited file whose base or
+       head blob anywhere contains a trust-tier directive
+       (`anneal-trust-tier:`), an `anneal::trusted` waiver token (`::`
+       together with `(r#)?anneal` and `(r#)?trusted`), a Lean proof-escape or
+       compiler-override token (`sorry`, `sorryAx`, `admit`, `axiom`,
+       `native_decide`, `bv_decide`, `bv_check`, `implemented_by`, `csimp`,
+       `ofReduceBool`, or `trustCompiler`), or `extern` in a `.lean` file also
+       fails closed and requires a full Gate 2 panel.
+     - **(f) Bounded share of the PR:** the fix's symmetric changed lines are
+       at most 30% of the PR's `+/-` changed lines, excluding generated
+       outputs (`*.stderr`, `*.expected`, and `bundled_theory.json`).
      - **(g) Whole definitions in context:** the reviewers receive every whole
        definition that the fix touches; if they do not fit the reviewer's
        context budget, the round is a full review.
@@ -245,20 +299,23 @@ gate whenever the identity changes:
        status `"closed"`, `"still_open"`, or `"unclear"`, and names every
        `findings[]` entry of every earlier Gate 2 item on this PR, whatever
        head it reviewed. A finding without an `id`, two earlier findings that
-       share an `id`, a malformed earlier Gate 2 item (including one with a
-       malformed or contradictory `identity_key`), or a legacy Codex summary
-       on the PR that is not a completed review without findings rules out a
-       delta round.
+       share an `id`, or a malformed earlier Gate 2 item (including one with a
+       malformed or contradictory `identity_key`) rules out a delta round.
 
-     The evaluator checks (a), (b), (d), and (h) and the `round`, `risk_tier`,
-     and `delta_from` values above; the reviewer must establish (c), the path
-     rule in (e), (f), and (g) from the PR's commits and Review Receipt before
-     posting. Beyond the general payload schema, only a `review_mode` other
-     than `"full"` or `"delta"`, or a `delta_from` that is not a lowercase
-     40-hex SHA or appears outside delta mode, makes a payload malformed; every
-     other delta condition only keeps a delta review that would pass pending.
-     A delta review covers only the identity it names: the rebase-only
-     carry-forward below never applies to it.
+     The evaluator checks (a), (b), (d), (e)'s tier rule, and (h) (and, when
+     reconciling against GitHub, verifies (c)'s `100644` mode, file, and line
+     caps, (e)'s path-tier, config-parity, and whole-blob token bounds, and
+     (f) on every delta review via GitHub comparisons, recursive Git trees,
+     and bounded `<= 4 MiB` blobs; direct callers without that verifier permit
+     only same-base Tier 0/1 rounds); the reviewer must establish (c) through
+     (g), including (c)'s Human review surface rule, from the PR's commits and
+     Review Receipt before posting. Beyond the
+     general payload schema, only a `review_mode` other than `"full"` or
+     `"delta"`, or a `delta_from` that is not a lowercase 40-hex SHA or appears
+     outside delta mode, makes a payload malformed; every other delta condition
+     only keeps a delta review that would pass pending. A delta review covers
+     only the identity it names: the rebase-only carry-forward below never
+     applies to it.
 
      **Rebase-only carry-forward.** A clean full (not delta)
      `anneal-gate2-review:v1` review also covers a later identity of a
@@ -475,8 +532,9 @@ derives `one:<parent_tree>:<tree_sha>:<commit_msg_sha256>` (single-commit PR on
 `base_sha`) or `multi:<base_sha>:<head_sha>` from GitHub's commits API and
 validates `tree_sha`, structured `identity_key`, `reviewer_family !=
 author_family`, `COMMENTED` state, and `findings[]` fail-closed (`merge_base`
-when set must equal `base_sha`; `advisories[]` must be `P3`-only). Clean
-verdicts with a `one:` key transfer
+when set must equal `base_sha` on full reviews, while delta reviews verify any
+`merge_base != base_sha` through the delta base-advance rules; `advisories[]`
+must be `P3`-only). Clean verdicts with a `one:` key transfer
 across `head_sha`/`base_sha` changes only when `merge_base` is absent or equals
 `payload.base_sha` and GitHub confirms that the historical
 `(payload.head_sha, payload.base_sha)` commit has the same `(tree_sha,
@@ -485,8 +543,11 @@ checks with the `commits/{sha}` file patches and raw diff modes and
 `compare/{base}...{base}`;
 a clean review whose `base_sha` equals the current `base_sha`
 (exact head or not) must still postdate the last `base_changed_at` event,
-with or without a matching key, so only transfers from a different,
-GitHub-verified `base_sha` skip that freshness check, and a base change never
+with or without a matching key, so only full-review transfers from a different,
+GitHub-verified `base_sha` skip that freshness comparison (malformed
+`base_changed_at` timestamps always fail closed, and delta reviews still fail
+closed on any `base_changed_at` event at or after their anchor even across
+one-commit identity transfers), and a base change never
 stops a failing review from blocking. Active prior findings on the exact
 `(head_sha, base_sha, tree_sha)` or any historical commit whose GitHub tree
 matches `tree_sha` (including message-only amends, identity-preserving
@@ -500,10 +561,11 @@ base_sha, tree_sha)`, or on any historical commit that GitHub confirms has the
 current `one:` identity (with or without a payload `identity_key`), also remain
 blocking across later clean retries and identity-preserving rewrites. Such a
 failure stops blocking only when it carries a mismatched structured
-`identity_key` or a stale `merge_base`, or when it is an issue comment with
-`id <= deleted_through` (whose historical commit is then never looked up). If
-GitHub cannot resolve the historical commit of such a failure (HTTP 404 or
-422), the evaluator fails closed instead of dropping it. Once a completed
+`identity_key` or a stale `merge_base` on a non-delta review, or when it is an
+issue comment with `id <= deleted_through` (whose historical commit is then
+never looked up). If GitHub cannot resolve the historical commit of such a
+failure (HTTP 404 or 422), the evaluator fails closed instead of dropping it.
+Once a completed
 authentic cross-family `anneal-gate2-review:v1` verdict covers the current
 identity (directly or via rebase-only carry-forward), `ci/codex_review.py`
 treats that Gate 2 verdict as authoritative over legacy
@@ -521,19 +583,16 @@ with `id <= deleted_through`) continue blocking across rewrites; such a summary
 records no tree, so one on a historical commit GitHub cannot resolve (HTTP
 404 or 422) is treated like a finding on a different tree and does not
 block. `review_snapshot` tracks those active summaries alongside the latest
-summary (and every summary while the PR has any Gate 2 item, since a delta
-review depends on all of them), and freshness rules still reject a completed
-review when Codex edits an older summary or supplies only a prose receipt;
-deletion records are no longer updated automatically.
-A delta review that would pass instead stays pending, asking for a full
-review, unless its own fields, the PR's Gate 2 history, and the deletion
-journal satisfy conditions (a), (b), (d), and (h) of the delta review rules
-above, both reviews carry a non-TCB `risk_tier`, and GitHub confirms the
-anchor's tree. Condition (h)'s legacy Codex summary check is deliberately
-stricter than the precedence rule above: a summary that is not clean never
-vetoes a full Gate 2 review, but it does rule out a delta round.
-Treat diagnostic output as evidence and inspect actual Gate 2 reviews before
-making a manual merge decision.
+summary, and freshness rules still reject a completed review when Codex edits
+an older summary or supplies only a prose receipt; deletion records are no
+longer updated automatically. A delta review that would pass instead stays
+pending, asking for a full review, unless its own fields, the PR's Gate 2
+history, the deletion journal, and its comparison and scope checks satisfy the
+delta review rules above and GitHub confirms the anchor's tree; like a full
+Gate 2 review and rebase-only carry-forward, a passing delta review is
+authoritative in `ci/codex_review.py` over legacy Codex summaries while manual
+finding resolution still applies. Treat diagnostic output as evidence and
+inspect actual Gate 2 reviews before making a manual merge decision.
 
 ## Preserve the evaluator and re-enablement criteria
 

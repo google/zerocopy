@@ -27,6 +27,7 @@ from codex_review_tests.gate2_carry_forward_transport import (
 )
 from codex_review_tests.gate2_cross_family import Gate2CrossFamilyTests
 from codex_review_tests.gate2_delta import Gate2DeltaReviewTests
+from codex_review_tests.gate2_delta_transport import Gate2DeltaTransportTests
 from codex_review_tests.policy import PolicyTests
 from codex_review_tests.reconciliation import ReconciliationTests
 from codex_review_tests.transport import TransportTests
@@ -53,6 +54,7 @@ __all__ = [
     "Gate2CarryForwardTransportTests",
     "Gate2CrossFamilyTests",
     "Gate2DeltaReviewTests",
+    "Gate2DeltaTransportTests",
     "HEAD",
     "OTHER_BASE",
     "OTHER_HEAD",
