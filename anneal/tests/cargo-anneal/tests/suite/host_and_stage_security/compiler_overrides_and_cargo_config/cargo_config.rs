@@ -110,3 +110,142 @@ fn verifies_under_hostile_environment_and_cargo_configs() {
     assert_eq!(ok.audit["exactType"], true);
     assert!(ok.taint_reasons.is_empty(), "{ok:?}");
 }
+#[test]
+fn admits_extended_benign_cargo_configs_and_clears_hostile_cargo_env() {
+    let staged = new_workspace("anneal-ext-cfg-").stage().unwrap();
+    let work = staged.work_dir();
+    write_scalar_baseline(work);
+    let lean_dir = work.join("lean");
+    let host_anc = work.join("host-anc");
+    let lca = host_anc.join("lca");
+    let (ws, member) = (lca.join("ws"), lca.join("member"));
+    for d in [host_anc.join(".cargo"), lca.join(".cargo"), ws.clone(), member.join(".cargo")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(
+        host_anc.join(".cargo/config"),
+        "[source.crates-io]\nreplace-with = \"v\"\n[registries.x]\nindex = \"u\"\n\
+         [registry]\ndefault = \"x\"\n[net]\nretry = 1\n",
+    )
+    .unwrap();
+    fs::write(
+        lca.join(".cargo/config"),
+        "[cargo-new]\r\nvcs = \"none\"\r\n[future-incompat-report]\r\nfrequency = \"never\"\r\n",
+    )
+    .unwrap();
+    fs::write(ws.join("Cargo.toml"), "[workspace]\nresolver = \"2\"\nmembers = [\"../member\"]\n")
+        .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"scalar\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         workspace = \"../ws\"\n[lib]\npath = \"lib.rs\"\n",
+    )
+    .unwrap();
+    fs::write(member.join("lib.rs"), SCALAR_SOURCE).unwrap();
+    write_cargo_config(
+        &member,
+        "[term.progress]\nwhen = 'auto'\nwidth = 80\n\
+         [alias]\narr = [\n  \"build\", # c\n  \"--release\",\n]\nempty = []\nneg = -1_000\n",
+    );
+    let manifest = member.join("Cargo.toml");
+    let inv = with_host_cargo_env(
+        &staged,
+        verify_invocation(&[
+            OsStr::new("--manifest-path"),
+            manifest.as_os_str(),
+            OsStr::new("--proof-dir"),
+            lean_dir.as_os_str(),
+        ]),
+    )
+    .env("CARGO_BUILD_RUSTFLAGS", "--cfg=hostile")
+    .env("CARGO_BUILD_RUSTC_WRAPPER", "/nonexistent/wrapper")
+    .env("CARGO_BUILD_TARGET", "wasm32-unknown-unknown")
+    .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "--cfg=hostile")
+    .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "/bin/false")
+    .env("RUSTDOCFLAGS", "--cfg=hostile")
+    .env("RUSTC_LINKER", "/bin/false")
+    .env("CARGO_NET_OFFLINE", "true")
+    .env("RUSTUP_TOOLCHAIN", "nonexistent-hostile-tc");
+    let res = run_verify_inv(&staged, &inv);
+    let ok = expect_verified(&res, "crate_verified", true);
+    assert_eq!(ok.audit["exactType"], true);
+    assert!(ok.taint_reasons.is_empty(), "{ok:?}");
+}
+
+#[test]
+fn rejects_workspace_lca_overrides_and_disallowed_cargo_config_syntax() {
+    let staged = new_workspace("anneal-cfg-rej-").stage().unwrap();
+    let work = staged.work_dir();
+    write_scalar_baseline(work);
+    let lean_dir = work.join("lean");
+    let chk = |manifest: &Path, pat: &str| {
+        let inv = with_host_cargo_env(
+            &staged,
+            verify_invocation(&[
+                OsStr::new("--manifest-path"),
+                manifest.as_os_str(),
+                OsStr::new("--proof-dir"),
+                lean_dir.as_os_str(),
+            ]),
+        );
+        let res = run_verify_inv(&staged, &inv);
+        expect_failed(&res, 1, "unsupported", Some("cargo"), pat);
+    };
+
+    let top = work.join("ws-top");
+    let (ws, member) = (top.join("ws"), top.join("member"));
+    for d in [top.join(".cargo"), ws.join(".cargo"), member.clone()] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(ws.join("Cargo.toml"), "[workspace]\nresolver = \"2\"\nmembers = [\"../member\"]\n")
+        .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"scalar\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         workspace = \"../ws\"\n[lib]\npath = \"lib.rs\"\n",
+    )
+    .unwrap();
+    fs::write(member.join("lib.rs"), SCALAR_SOURCE).unwrap();
+    let m_path = member.join("Cargo.toml");
+    fs::write(ws.join(".cargo/config"), "[net]\noffline = true\n").unwrap();
+    chk(&m_path, "table [net]");
+    fs::remove_dir_all(ws.join(".cargo")).unwrap();
+    fs::write(top.join(".cargo/config.toml"), "[net]\nretry = 1\n").unwrap();
+    chk(&m_path, "table [net]");
+
+    let pkg = work.join("syn-pkg");
+    fs::create_dir_all(pkg.join(".cargo")).unwrap();
+    fs::write(
+        pkg.join("Cargo.toml"),
+        "[package]\nname = \"syn\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         [lib]\npath = \"lib.rs\"\n",
+    )
+    .unwrap();
+    fs::write(pkg.join("lib.rs"), SCALAR_SOURCE).unwrap();
+    let sm = pkg.join("Cargo.toml");
+    for (body, pat) in [
+        ("\u{feff}[alias]\n".as_bytes(), "byte-order mark"),
+        (b"[alias]\nb = \"x\x1b\"\n", "control character"),
+        (b"[[alias]]\n", "array of tables"),
+        (b"[alias]\nb = { x = 1 }\n", "inline table"),
+        (b"[alias]\nb = \"\"\"\nx\"\"\"\n", "multi-line string"),
+        (b"[alias]\n[alias]\n", "duplicate table"),
+        (b"[alias]\nb = \"x\"\nb = \"y\"\n", "duplicate key"),
+        (b"[alias]\nb = [[\"x\"]]\n", "nested array"),
+        (b"[alias]\nb = [\"x\"\n", "unterminated array"),
+        (b"[alias]\nb = [\"x\" \"y\"]\n", "malformed array"),
+        (b"\xff\n", "not UTF-8"),
+        (b"[alias]\n\"b\" = \"x\"\n", "unsupported key"),
+        (b"[alias]\nb\n", "unrecognized line"),
+        (b"[alias]\nb = \"x\" y\n", "unexpected trailing text"),
+        (b"[alias]\nb = 0x10\n", "unsupported value"),
+        (b"[alias]\nb = \"\\q\"\n", "invalid string escape"),
+        (b"[alias]\nb = \"x\n", "unterminated string"),
+    ] {
+        fs::write(pkg.join(".cargo/config.toml"), body).unwrap();
+        chk(&sm, pat);
+    }
+    let big = format!("[alias]\n{}", "# padding line to overflow max config size\n".repeat(1650));
+    fs::write(pkg.join(".cargo/config.toml"), big).unwrap();
+    chk(&sm, "larger than");
+}
