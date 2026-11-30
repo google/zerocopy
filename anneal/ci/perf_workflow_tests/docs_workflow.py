@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from .support import (
     ANNEAL_DIR,
+    ANNEAL_TC_DOCKERFILE_PATH,
     DOCS_WORKFLOW_PATH,
+    INSTALL_ZOLA_ACTION_PATH,
+    RUN_ANNEAL_CHECK_PATH,
     json,
     load_workflow,
     os,
@@ -77,6 +80,76 @@ class DocsWorkflowStaticCases:
             "repos/$REPOSITORY/git/ref/heads/main", deploy["steps"][0]["run"]
         )
         self.assertNotIn("${{", deploy["steps"][0]["run"])
+
+    def test_anneal_landing_page_cotenancy_and_ci_wiring(self):
+        # Verify the pinned Zola installer action verifies a SHA-256 digest and
+        # stays in lockstep with `ci/docker/anneal-tc.Dockerfile`.
+        zola_action = load_workflow(INSTALL_ZOLA_ACTION_PATH)
+        install_step = zola_action["runs"]["steps"][0]
+        zola_version = install_step["env"]["ZOLA_VERSION"]
+        zola_sha = install_step["env"]["ZOLA_SHA256"]
+        self.assertRegex(zola_sha, r"^[0-9a-f]{64}$")
+        self.assertIn("sha256sum --check --strict", install_step["run"])
+
+        dockerfile = ANNEAL_TC_DOCKERFILE_PATH.read_text(encoding="utf-8")
+        self.assertIn(
+            f"zola-{zola_version}-x86_64-unknown-linux-gnu.tar.gz", dockerfile
+        )
+        self.assertIn(zola_sha, dockerfile)
+
+        # Verify `docs.yml` mounts Anneal's landing page at `/anneal/` inside
+        # the shared `zerocopy/target/doc` Pages artifact without clobbering
+        # sibling Rustdoc or `/bench/` outputs.
+        build_steps = self.workflow["jobs"]["build"]["steps"]
+        install_idx = next(
+            i
+            for i, s in enumerate(build_steps)
+            if s.get("uses") == "./.github/actions/install-zola"
+        )
+        site_idx = next(
+            i
+            for i, s in enumerate(build_steps)
+            if s.get("name") == "Build Anneal landing page"
+        )
+        upload_idx = next(
+            i
+            for i, s in enumerate(build_steps)
+            if s.get("uses", "").startswith("actions/upload-pages-artifact@")
+        )
+        self.assertLess(install_idx, site_idx)
+        self.assertLess(site_idx, upload_idx)
+
+        site_step = build_steps[site_idx]
+        self.assertEqual(site_step["working-directory"], "anneal/site")
+        for key in (
+            "ACTIONS_CACHE_URL",
+            "ACTIONS_RESULTS_URL",
+            "ACTIONS_RUNTIME_TOKEN",
+        ):
+            self.assertEqual(site_step["env"].get(key), "")
+        self.assertEqual(
+            site_step["env"]["PAGES_BASE_URL"],
+            "${{ steps.pages.outputs.base_url }}",
+        )
+        self.assertIn('--base-url "${PAGES_BASE_URL%/}/anneal"', site_step["run"])
+        self.assertIn(
+            '--output-dir "${GITHUB_WORKSPACE}/zerocopy/target/doc/anneal"',
+            site_step["run"],
+        )
+        self.assertNotIn("--force", site_step["run"])
+        self.assertNotIn("${{", site_step["run"])
+        self.assertEqual(
+            build_steps[upload_idx]["with"]["path"], "zerocopy/target/doc"
+        )
+
+        # Verify `ci-core` (`anneal-ci-tests` -> `run_anneal_check.sh ci-tests`)
+        # checks and builds the landing page into a temp directory.
+        runner = RUN_ANNEAL_CHECK_PATH.read_text(encoding="utf-8")
+        self.assertIn("zola check --skip-external-links", runner)
+        self.assertIn(
+            "--base-url https://google.github.io/zerocopy/anneal", runner
+        )
+        self.assertIn('--output-dir "$site_out/anneal"', runner)
 
 
 class DocsWorkflowExecutionCases:
