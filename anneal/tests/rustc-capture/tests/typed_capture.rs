@@ -13239,3 +13239,58 @@ pub fn selected(x: u32) -> u32 {
     );
     compile_captured_lean_if_trusted_sources_present(&pure_fix.output.join("Captured.lean"));
 }
+
+#[test]
+fn captures_int_be_and_ne_bytes_methods() {
+    let src = b"\
+        pub fn parse_u32_be(bytes: [u8; 4]) -> u32 {\n\
+            u32::from_be_bytes(bytes)\n\
+        }\n\
+        pub fn encode_u32_be(x: u32) -> [u8; 4] {\n\
+            x.to_be_bytes()\n\
+        }\n\
+        pub fn parse_u32_ne(bytes: [u8; 4]) -> u32 {\n\
+            u32::from_ne_bytes(bytes)\n\
+        }\n\
+        pub fn encode_u32_ne(x: u32) -> [u8; 4] {\n\
+            x.to_ne_bytes()\n\
+        }\n\
+        pub fn roundtrip_signed(a: i16, b: i64) -> (i16, i64) {\n\
+            (i16::from_be_bytes(a.to_be_bytes()), i64::from_ne_bytes(b.to_ne_bytes()))\n\
+        }\n";
+    let cap = Capture::new(src);
+    let out = cap
+        .command()
+        .args([
+            "--select=parse_u32_be",
+            "--select=encode_u32_be",
+            "--select=parse_u32_ne",
+            "--select=encode_u32_ne",
+            "--select=roundtrip_signed",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "be/ne bytes capture failed:\n{}\n{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let manifest = cap.manifest();
+    assert_eq!(manifest["program"]["mir_profile_version"], 2, "{manifest}");
+    let lean_path = cap.output.join("Captured.lean");
+    let lean = std::fs::read_to_string(&lean_path).unwrap();
+    for needle in [
+        "CoreCallOp.intFromBeBytes Trusted.MirAst.IntWidth.i32 false",
+        "CoreCallOp.intToBeBytes Trusted.MirAst.IntWidth.i32 false",
+        "CoreCallOp.intFromNeBytes Trusted.MirAst.IntWidth.i32 false",
+        "CoreCallOp.intToNeBytes Trusted.MirAst.IntWidth.i32 false",
+        "CoreCallOp.intFromBeBytes Trusted.MirAst.IntWidth.i16 true",
+        "CoreCallOp.intToBeBytes Trusted.MirAst.IntWidth.i16 true",
+        "CoreCallOp.intFromNeBytes Trusted.MirAst.IntWidth.i64 true",
+        "CoreCallOp.intToNeBytes Trusted.MirAst.IntWidth.i64 true",
+    ] {
+        assert!(lean.contains(needle), "missing {needle} in:\n{lean}");
+    }
+    compile_captured_lean_if_trusted_sources_present(&lean_path);
+}

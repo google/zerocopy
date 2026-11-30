@@ -3772,6 +3772,94 @@ MIR_SEMANTICS_GUARDS: tuple[MirSemanticsGuard, ...] = (
         needs_wf_helper=False,
     ),
     MirSemanticsGuard(
+        guard_id="step_v2_int_from_be_bytes_array_len",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "execCoreCallOp .intFromBeBytes requires the byte array length to "
+            "equal w.byteSize"
+        ),
+        anchor=(
+            "  | .intFromBeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>\n"
+            "    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||\n"
+            "        !MirTy.beq dstTy (.int w s) then"
+        ),
+        replacement=(
+            "  | .intFromBeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>\n"
+            "    if false ||\n"
+            "        !MirTy.beq dstTy (.int w s) then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_int_from_be_bytes_array_len",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_int_from_ne_bytes_array_len",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "execCoreCallOp .intFromNeBytes requires the byte array length to "
+            "equal w.byteSize"
+        ),
+        anchor=(
+            "  | .intFromNeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>\n"
+            "    if !Nat.beq len w.byteSize || !Nat.beq vs.length w.byteSize ||\n"
+            "        !MirTy.beq dstTy (.int w s) then"
+        ),
+        replacement=(
+            "  | .intFromNeBytes w s, [(.array (.int .i8 false) len, .array vs)] =>\n"
+            "    if false ||\n"
+            "        !MirTy.beq dstTy (.int w s) then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_int_from_ne_bytes_array_len",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_int_to_be_bytes_sig",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "execCoreCallOp .intToBeBytes checks argument width, signedness, "
+            "destination byte-array type, and scalar well-formedness"
+        ),
+        anchor=(
+            "  | .intToBeBytes w s, [(.int argW argS, .scalar sv)] =>\n"
+            "    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||\n"
+            "        s != argS || sv.signed != s ||\n"
+            "        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then"
+        ),
+        replacement=(
+            "  | .intToBeBytes w s, [(.int argW argS, .scalar sv)] =>\n"
+            "    if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_int_to_be_bytes_sig",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
+        guard_id="step_v2_int_to_ne_bytes_sig",
+        target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
+        target_module="Trusted/MirSemantics/Step",
+        description=(
+            "execCoreCallOp .intToNeBytes checks argument width, signedness, "
+            "destination byte-array type, and scalar well-formedness"
+        ),
+        anchor=(
+            "  | .intToNeBytes w s, [(.int argW argS, .scalar sv)] =>\n"
+            "    if !IntWidth.beq w argW || !IntWidth.beq sv.width w ||\n"
+            "        s != argS || sv.signed != s ||\n"
+            "        !MirTy.beq dstTy (.array (.int .i8 false) w.byteSize) || !sv.wf then"
+        ),
+        replacement=(
+            "  | .intToNeBytes w s, [(.int argW argS, .scalar sv)] =>\n"
+            "    if false then"
+        ),
+        fixture_module="StepRefutations",
+        theorem_name="refute_step_v2_int_to_ne_bytes_sig",
+        needs_wf_helper=False,
+    ),
+    MirSemanticsGuard(
         guard_id="step_v2_get_unchecked_index_in_mut",
         target_file="trusted/lean/Trusted/MirSemantics/Step.lean",
         target_module="Trusted/MirSemantics/Step",
@@ -11492,6 +11580,49 @@ EXTRACT_GUARDS: tuple[ExtractGuard, ...] = (
         unit_test_name=(
             "extract::tests::"
             "rodata_global_alloc_reader_enforces_immutability_init_bounds_endian_and_no_provenance"
+        ),
+    ),
+    ExtractGuard(
+        guard_id="extract_core_num_to_ne_bytes_reject_big_endian",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="unit",
+        description="core_num_bytes_op rejects to_ne_bytes on non-little-endian targets",
+        anchor=(
+            '        "to_ne_bytes" => Some(match endian {\n'
+            "            Endian::Little => Ok(ir::CoreCallOp::IntToNeBytes { int_ty: ity }),\n"
+            "            Endian::Big => Err(\n"
+            '                "non-little-endian target native byte order is unsupported for to_ne_bytes".into(),\n'
+            "            ),\n"
+            "        }),"
+        ),
+        replacement=(
+            '        "to_ne_bytes" => Some(Ok(ir::CoreCallOp::IntToNeBytes { int_ty: ity })),'
+        ),
+        unit_test_name=(
+            "extract::tests::"
+            "core_num_bytes_op_enforces_little_endian_for_native_bytes"
+        ),
+    ),
+    ExtractGuard(
+        guard_id="extract_core_num_from_ne_bytes_reject_big_endian",
+        target_file="trusted/rustc-capture/src/extract.rs",
+        mode="unit",
+        description="core_num_bytes_op rejects from_ne_bytes on non-little-endian targets",
+        anchor=(
+            '        "from_ne_bytes" => Some(match endian {\n'
+            "            Endian::Little => Ok(ir::CoreCallOp::IntFromNeBytes { int_ty: ity }),\n"
+            "            Endian::Big => Err(\n"
+            '                "non-little-endian target native byte order is unsupported for from_ne_bytes"\n'
+            "                    .into(),\n"
+            "            ),\n"
+            "        }),"
+        ),
+        replacement=(
+            '        "from_ne_bytes" => Some(Ok(ir::CoreCallOp::IntFromNeBytes { int_ty: ity })),'
+        ),
+        unit_test_name=(
+            "extract::tests::"
+            "core_num_bytes_op_enforces_little_endian_for_native_bytes"
         ),
     ),
     ExtractGuard(

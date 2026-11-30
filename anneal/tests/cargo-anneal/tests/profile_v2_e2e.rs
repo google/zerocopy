@@ -4835,3 +4835,130 @@ fn verifies_zero_sized_mut_refs_to_rodata_and_rejects_nonzero_readonly_mut_refs(
     fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
     run_request(dir.path(), "rodata-nonzero-mut-slice-rejected", &request).expect_proof_failed();
 }
+
+/// Profile v2 E2E test for `{from,to}_{be,ne}_bytes` on unsigned and signed
+/// integers (`u32::from_be_bytes`, `u32::to_be_bytes`, `u32::from_ne_bytes`,
+/// `u32::to_ne_bytes`, `i16::from_be_bytes`, `i16::to_be_bytes`,
+/// `i16::from_ne_bytes`, `i16::to_ne_bytes`), plus a negative check that
+/// swapping big-endian and native-endian byte order fails verification.
+#[test]
+fn verifies_int_be_and_ne_bytes_e2e() {
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(
+        rust_dir.join("lib.rs"),
+        "pub unsafe fn int_be_ne_bytes(x: u32, be_in: [u8; 4], ne_in: [u8; 4], s: i16) -> (u32, [u8; 4], u32, [u8; 4], i16, i16) {\n\
+             let from_be = u32::from_be_bytes(be_in);\n\
+             let to_be = x.to_be_bytes();\n\
+             let from_ne = u32::from_ne_bytes(ne_in);\n\
+             let to_ne = x.to_ne_bytes();\n\
+             let s_be = i16::from_be_bytes(s.to_be_bytes());\n\
+             let s_ne = i16::from_ne_bytes(s.to_ne_bytes());\n\
+             (from_be, to_be, from_ne, to_ne, s_be, s_ne)\n\
+         }\n",
+    )
+    .unwrap();
+
+    let spec = "\
+prelude
+import Trusted.MirSemantics
+namespace Spec
+open Trusted.MirAst Trusted.MirSemantics
+def u8v (b : Nat) : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 b⟩
+def okQuery : Query :=
+  { args :=
+      [.scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,
+       .array [u8v 0x12, u8v 0x34, u8v 0x56, u8v 0x78],
+       .array [u8v 0x78, u8v 0x56, u8v 0x34, u8v 0x12],
+       .scalar ⟨.i16, true, BitVec.ofNat 128 0xfffe⟩],
+    callerMem := ⟨[]⟩ }
+def okOut : TerminalOut :=
+  TerminalOut.returned
+    ⟨.tuple
+      [.scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,
+       .array [u8v 0x12, u8v 0x34, u8v 0x56, u8v 0x78],
+       .scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,
+       .array [u8v 0x78, u8v 0x56, u8v 0x34, u8v 0x12],
+       .scalar ⟨.i16, true, BitVec.ofNat 128 0xfffe⟩,
+       .scalar ⟨.i16, true, BitVec.ofNat 128 0xfffe⟩],
+     ⟨[]⟩⟩
+def safetyPre (_ : String) (q : Query) : Prop := q = okQuery
+def property (p : Program) : Prop :=
+  ∃ (defId : DefId) (body : Body),
+    Trusted.MirSemantics.getElem? p.bodies defId = some body ∧
+    body.identity = \"rust-path-v1::int_be_ne_bytes\" ∧
+    BehaviorV2 (entryProgForBody p defId) okQuery okOut
+def specs : SpecsV2 := ⟨safetyPre, property⟩
+end Spec
+";
+    fs::write(lean_dir.join("Spec.lean"), spec).unwrap();
+    fs::write(
+        lean_dir.join("Proof.lean"),
+        "\
+prelude
+import Spec
+import Expected
+import Anneal.MirWp
+namespace Proof
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+theorem verify : Expected.claim := by
+  have hOk :=
+    spec_and_behaviorV2_of_exec_eq
+      (p := entryProgForBody Captured.program 0)
+      (q := Spec.okQuery)
+      (out := Spec.okOut)
+      (fuel := 80) rfl
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+  · intro defId body hBody
+    cases defId with
+    | zero =>
+      cases hBody
+      refine ⟨rfl, rfl, fun q _ hSafe => ?_⟩
+      have hEq : q = Spec.okQuery := hSafe rfl
+      cases hEq
+      exact hOk.1
+    | succ _ => cases hBody
+  · refine ⟨0, Captured.body_0, rfl, rfl, hOk.2.1⟩
+end Proof
+",
+    )
+    .unwrap();
+
+    let request = json!({
+        "schema_version": 1,
+        "compilation": {
+            "source_root": rust_dir.to_str().unwrap(),
+            "crate_root": "lib.rs",
+            "crate_name": "int_be_ne_bytes_demo",
+            "edition": "2024",
+            "target": "x86_64-unknown-linux-gnu",
+            "cfg": [],
+            "source_files": ["lib.rs"]
+        },
+        "scope": {"kind": "crate"},
+        "proof": {
+            "source_root": lean_dir.to_str().unwrap(),
+            "specification": "Spec.specs",
+            "theorem": "Proof.verify",
+            "sources": [
+                {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+            ]
+        }
+    });
+
+    run_request(dir.path(), "int-be-ne-bytes-ok", &request).expect_ok("crate_verified");
+
+    // Negative: expecting little-endian output from `to_be_bytes` must fail.
+    let bad_spec = spec.replace(
+        ".scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,\n       .array [u8v 0x12, u8v 0x34, u8v 0x56, u8v 0x78],\n       .scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,",
+        ".scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,\n       .array [u8v 0x78, u8v 0x56, u8v 0x34, u8v 0x12],\n       .scalar ⟨.i32, false, BitVec.ofNat 128 0x12345678⟩,",
+    );
+    assert_ne!(bad_spec, spec);
+    fs::write(lean_dir.join("Spec.lean"), bad_spec).unwrap();
+    run_request(dir.path(), "int-be-ne-bytes-wrong-endian", &request).expect_proof_failed();
+}

@@ -2368,6 +2368,34 @@ fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
     Some((ity, method))
 }
 
+/// Map a `core::num` integer byte-conversion method
+/// (`{to,from}_{le,be,ne}_bytes`) onto its [`ir::CoreCallOp`].
+///
+/// Fails closed on non-little-endian targets for `{to,from}_ne_bytes` because
+/// `Trusted.MirSemantics.profileV2TargetEndian` fixes little-endian byte order.
+fn core_num_bytes_op(endian: Endian, ity: IntTy, method: &str) -> Option<Result<ir::CoreCallOp>> {
+    match method {
+        "to_le_bytes" => Some(Ok(ir::CoreCallOp::IntToLeBytes { int_ty: ity })),
+        "from_le_bytes" => Some(Ok(ir::CoreCallOp::IntFromLeBytes { int_ty: ity })),
+        "to_be_bytes" => Some(Ok(ir::CoreCallOp::IntToBeBytes { int_ty: ity })),
+        "from_be_bytes" => Some(Ok(ir::CoreCallOp::IntFromBeBytes { int_ty: ity })),
+        "to_ne_bytes" => Some(match endian {
+            Endian::Little => Ok(ir::CoreCallOp::IntToNeBytes { int_ty: ity }),
+            Endian::Big => Err(
+                "non-little-endian target native byte order is unsupported for to_ne_bytes".into(),
+            ),
+        }),
+        "from_ne_bytes" => Some(match endian {
+            Endian::Little => Ok(ir::CoreCallOp::IntFromNeBytes { int_ty: ity }),
+            Endian::Big => Err(
+                "non-little-endian target native byte order is unsupported for from_ne_bytes"
+                    .into(),
+            ),
+        }),
+        _ => None,
+    }
+}
+
 /// Map a returning call to a sysroot `core` or `alloc` function onto the
 /// closed [`ir::CoreCallOp`] table, refusing every other callee.
 ///
@@ -2393,7 +2421,7 @@ fn parse_core_num_impl_method(path: &str) -> Option<(IntTy, &str)> {
 ///   `is_multiple_of` / `next_multiple_of` / `div_ceil` / `next_power_of_two`
 ///   (unsigned), `checked_{add, mul, sub, shl}`, `saturating_add`,
 ///   `wrapping_{shl, shr}`, `leading_zeros`, `count_ones`, `trailing_zeros`,
-///   `overflowing_{add, sub, mul}`, `to_le_bytes`, and `from_le_bytes`;
+///   `overflowing_{add, sub, mul}`, and `{to, from}_{le, be, ne}_bytes`;
 /// - `core::cmp::{min, max}` on integers, `core::mem::replace`,
 ///   `core::mem::size_of` (types with a modeled Profile v2 layout),
 ///   `core::option::Option::<T>::{is_some, is_none, take, unwrap}`, and
@@ -2494,9 +2522,10 @@ fn core_call_op<'tcx>(
             "overflowing_sub" => Ok(ir::CoreCallOp::NumOverflowingSub(ity)),
             "overflowing_mul" => Ok(ir::CoreCallOp::NumOverflowingMul(ity)),
             "unchecked_sub" if ity == usize_int => Ok(ir::CoreCallOp::UsizeUncheckedSub),
-            "to_le_bytes" => Ok(ir::CoreCallOp::IntToLeBytes { int_ty: ity }),
-            "from_le_bytes" => Ok(ir::CoreCallOp::IntFromLeBytes { int_ty: ity }),
-            _ => Err(format!("unsupported core call `{path}`")),
+            _ => match core_num_bytes_op(tcx.data_layout().endian, ity, method) {
+                Some(res) => res,
+                None => Err(format!("unsupported core call `{path}`")),
+            },
         };
     }
     match path.as_str() {
@@ -6096,5 +6125,61 @@ mod tests {
         let prov_err =
             read_rodata_scalar_from_alloc(&le_dl, &prov_alloc, Size::ZERO, 64).unwrap_err();
         assert!(prov_err.contains("provenance-bearing"), "{prov_err}");
+    }
+
+    #[test]
+    fn core_num_bytes_op_enforces_little_endian_for_native_bytes() {
+        let u32_ity = IntTy {
+            width: IntWidth::I32,
+            signed: false,
+        };
+        let i16_ity = IntTy {
+            width: IntWidth::I16,
+            signed: true,
+        };
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "to_le_bytes"),
+            Some(Ok(ir::CoreCallOp::IntToLeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "from_le_bytes"),
+            Some(Ok(ir::CoreCallOp::IntFromLeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "to_be_bytes"),
+            Some(Ok(ir::CoreCallOp::IntToBeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "from_be_bytes"),
+            Some(Ok(ir::CoreCallOp::IntFromBeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "to_ne_bytes"),
+            Some(Ok(ir::CoreCallOp::IntToNeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "from_ne_bytes"),
+            Some(Ok(ir::CoreCallOp::IntFromNeBytes { int_ty: u32_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Big, i16_ity, "to_be_bytes"),
+            Some(Ok(ir::CoreCallOp::IntToBeBytes { int_ty: i16_ity }))
+        );
+        assert_eq!(
+            core_num_bytes_op(Endian::Big, i16_ity, "from_be_bytes"),
+            Some(Ok(ir::CoreCallOp::IntFromBeBytes { int_ty: i16_ity }))
+        );
+        let to_ne_err = core_num_bytes_op(Endian::Big, u32_ity, "to_ne_bytes")
+            .expect("to_ne_bytes recognized")
+            .unwrap_err();
+        assert!(to_ne_err.contains("non-little-endian"), "{to_ne_err}");
+        let from_ne_err = core_num_bytes_op(Endian::Big, u32_ity, "from_ne_bytes")
+            .expect("from_ne_bytes recognized")
+            .unwrap_err();
+        assert!(from_ne_err.contains("non-little-endian"), "{from_ne_err}");
+        assert_eq!(
+            core_num_bytes_op(Endian::Little, u32_ity, "swap_bytes"),
+            None
+        );
     }
 }

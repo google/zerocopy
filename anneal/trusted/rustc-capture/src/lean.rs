@@ -697,6 +697,26 @@ fn core_call_op(op: &CoreCallOp, indent: usize) -> String {
             int_ty.width.lean_name(),
             int_ty.signed
         ),
+        CoreCallOp::IntToBeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intToBeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntFromBeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFromBeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntToNeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intToNeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
+        CoreCallOp::IntFromNeBytes { int_ty } => format!(
+            "(Trusted.MirAst.CoreCallOp.intFromNeBytes Trusted.MirAst.IntWidth.{} {})",
+            int_ty.width.lean_name(),
+            int_ty.signed
+        ),
         CoreCallOp::ArrayEq { elem, len } => {
             format!("(Trusted.MirAst.CoreCallOp.arrayEq {} {len})", ty_at(elem, indent))
         }

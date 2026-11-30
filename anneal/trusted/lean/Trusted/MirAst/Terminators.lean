@@ -139,13 +139,19 @@ Every other external `Call` remains `.unsupported`.
   (`.shared`) or `core::ptr::mut_ptr::<impl *mut T>::add` (`.mut`) with
   `T = pointee` (`ptrAddInMem`).
 - `.usizeUncheckedSub` is `core::num::<impl usize>::unchecked_sub`.
-- `.intToLeBytes width signed` and `.intFromLeBytes width signed` are
-  `core::num::<impl int>::to_le_bytes` and `from_le_bytes`
+- `.intToLeBytes width signed`, `.intFromLeBytes width signed`,
+  `.intToBeBytes width signed`, `.intFromBeBytes width signed`,
+  `.intToNeBytes width signed`, and `.intFromNeBytes width signed` are
+  `core::num::<impl int>::{to,from}_{le,be,ne}_bytes`
   (`library/core/src/num/{uint_macros,int_macros}.rs`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
   > "Returns the memory representation of this integer as a byte array in
   > little-endian byte order."
+  > "Returns the memory representation of this integer as a byte array in
+  > big-endian (network) byte order."
+  > "Returns the memory representation of this integer as a byte array in
+  > native byte order."
 - `.memSizeOf ty` is `core::mem::size_of::<T>()` for sized Profile v2 types
   (`library/core/src/mem/mod.rs:373-375`, `rust-lang/rust`
   `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`).
@@ -222,6 +228,10 @@ inductive CoreCallOp where
   | usizeUncheckedSub
   | intToLeBytes (width : IntWidth) (signed : Bool)
   | intFromLeBytes (width : IntWidth) (signed : Bool)
+  | intToBeBytes (width : IntWidth) (signed : Bool)
+  | intFromBeBytes (width : IntWidth) (signed : Bool)
+  | intToNeBytes (width : IntWidth) (signed : Bool)
+  | intFromNeBytes (width : IntWidth) (signed : Bool)
   | arrayEq (elem : MirTy) (len : Nat)
   | panicAbort
   | vecNew (elem : MirTy)
