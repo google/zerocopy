@@ -151,3 +151,107 @@ pub(super) fn miri_batch_global_failures_do_not_bisect() {
         ObservedOutcome::ToolError { detail } if detail.contains("internal compiler error")
     )));
 }
+
+#[test]
+fn rust_ident_fn_path_validation_and_split_crate_attrs() {
+    for ok in ["foo_1", "_bar"] {
+        assert!(validate_rust_ident(ok, "id").is_ok(), "{ok}");
+    }
+    for bad in ["", "1bad", "a-b", "a::b", "foo; evil()"] {
+        assert!(validate_rust_ident(bad, "id").is_err(), "{bad}");
+    }
+    for ok in ["foo", "a::b::c_2"] {
+        assert!(validate_rust_fn_path(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", "::a", "a::", "a::::b", "a::1b"] {
+        assert!(validate_rust_fn_path(bad).is_err(), "{bad}");
+    }
+    let src = "#![no_std]\n#![allow(\n  dead_code,\n)]\n// lead\n#[inline]\npub fn f() {}\n";
+    let (attrs, body) = split_crate_attrs(src);
+    assert_eq!(attrs, vec!["#![allow(", "  dead_code,", ")]"]);
+    assert_eq!(body, vec!["// lead", "#[inline]", "pub fn f() {}"]);
+}
+
+#[test]
+fn rust_arg_expr_ret_type_and_miri_ret_prefix_all_shapes() {
+    let min_i32 = MirValue::Int { int_kind: IntKind::I32, bits: (i32::MIN as u32) as u128 };
+    let neg_i8 = MirValue::Int { int_kind: IntKind::I8, bits: (-5i8 as u8) as u128 };
+    let u64v = MirValue::Int { int_kind: IntKind::U64, bits: 42 };
+    let b = MirValue::Bool { value: true };
+    let ch = MirValue::Char { scalar: 'Z' as u32 };
+    let ord = MirValue::Ordering { value: OrderingKind::Greater };
+    let ovf = MirValue::OverflowPair { int_kind: IntKind::I16, bits: 0, overflow: false };
+    let en = MirValue::Enum { enum_type: "MyE".into(), variant: "V".into(), variant_index: 0 };
+
+    for (val, exp) in [
+        (&min_i32, "i32::MIN"),
+        (&neg_i8, "(-5i8)"),
+        (&u64v, "42u64"),
+        (&b, "true"),
+        (&ch, "char::from_u32(90u32).unwrap()"),
+        (&ord, "core::cmp::Ordering::Greater"),
+        (&MirValue::Unit, "()"),
+        (&en, "corpus::MyE::V"),
+    ] {
+        assert_eq!(rust_arg_expr_pub(val).as_deref(), Ok(exp), "{val:?}");
+    }
+    for bad in [
+        MirValue::Char { scalar: 0xD800 },
+        ovf.clone(),
+        MirValue::Enum { enum_type: "1Bad".into(), variant: "V".into(), variant_index: 0 },
+        MirValue::Enum { enum_type: "MyE".into(), variant: "a::b".into(), variant_index: 0 },
+    ] {
+        assert!(rust_arg_expr_pub(&bad).is_err(), "{bad:?}");
+    }
+    for (shape, exp) in [
+        (&u64v, "u64"),
+        (&b, "bool"),
+        (&ch, "char"),
+        (&ord, "core::cmp::Ordering"),
+        (&MirValue::Unit, "()"),
+        (&ovf, "(i16, bool)"),
+    ] {
+        assert_eq!(rust_ret_type_pub(shape).as_deref(), Ok(exp), "{shape:?}");
+    }
+    assert!(rust_ret_type_pub(&en).is_err());
+    assert_eq!(miri_ret_prefix_for_token(None), "ANNEAL_MIRI_RET=");
+    assert_eq!(miri_ret_prefix_for_token(Some("tok")), "ANNEAL_MIRI_RET:tok=");
+    assert_eq!(miri_marker_prefix(MIRI_RUN_PREFIX, Some("tok")), "ANNEAL_MIRI_RUN:tok:");
+}
+
+#[test]
+fn parse_miri_batch_stdout_with_token_authenticates_and_rejects_anomalies() {
+    let pairs = vec![("c0".into(), "f0".into()), ("c1".into(), "f1".into())];
+    let ok_out = "noise\nANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+                  ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n";
+    let parsed = parse_miri_batch_stdout_with_token(ok_out, &pairs, Some("t1")).unwrap();
+    assert_eq!(parsed["c0"].0, ObservedOutcome::Returned { value: MirValue::Unit });
+    assert_eq!(parsed["c1"].0, ObservedOutcome::Returned { value: MirValue::Bool { value: true } });
+    assert_eq!(
+        parsed["c1"].1.as_deref(),
+        Some("ANNEAL_MIRI_RUN:c1:f1|ANNEAL_MIRI_CASE:c1:BOOL:true")
+    );
+
+    let untok = "ANNEAL_MIRI_RUN:c0:f0\nANNEAL_MIRI_CASE:c0:UNIT\n";
+    assert!(parse_miri_batch_stdout_with_token(untok, &pairs[..1], None).is_some());
+
+    for bad in [
+        "ANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+        "ANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n",
+        "ANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c9:f1\nANNEAL_MIRI_CASE:t1:c9:UNIT\n",
+        "ANNEAL_MIRI_RUN:t1:c0:wrong\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+        "ANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:INT:u32:bad\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+        "ANNEAL_MIRI_CASE:c0:UNIT\nANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+        "ANNEAL_MIRI_RET=UNIT\nANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+        "ANNEAL_MIRI_RET:evil=UNIT\nANNEAL_MIRI_RUN:t1:c0:f0\nANNEAL_MIRI_CASE:t1:c0:UNIT\n\
+         ANNEAL_MIRI_RUN:t1:c1:f1\nANNEAL_MIRI_CASE:t1:c1:BOOL:true\n",
+    ] {
+        assert!(parse_miri_batch_stdout_with_token(bad, &pairs, Some("t1")).is_none(), "{bad}");
+    }
+}
