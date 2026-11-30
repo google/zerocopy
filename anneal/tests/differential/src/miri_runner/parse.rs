@@ -200,4 +200,74 @@ mod tests {
         assert_eq!(parse_miri_ret_line("CHAR:97"), Ok(MirValue::Char { scalar: 97 }));
         assert_eq!(parse_miri_ret_line("CHAR:1114111"), Ok(MirValue::Char { scalar: 1114111 }));
     }
+
+    #[test]
+    fn exit_zero_stdout_authenticates_markers_and_handles_special_payloads() {
+        let tok = |out| parse_miri_output_with_token(Some(0), out, "", Some("tok"));
+        for (stdout, expected) in [
+            ("ANNEAL_MIRI_RET:tok=UNIT\nANNEAL_MIRI_RET:tok=UNIT\n", "duplicate"),
+            ("ANNEAL_MIRI_RET=UNIT\n", "unauthenticated"),
+            ("ANNEAL_MIRI_RET:other=UNIT\n", "unauthenticated"),
+            ("no marker here\n", "without"),
+        ] {
+            let out = tok(stdout);
+            assert!(
+                matches!(out, ObservedOutcome::ToolError { ref detail } if detail.contains(expected)),
+                "{stdout:?} -> {out:?}"
+            );
+        }
+        assert!(matches!(tok("ANNEAL_MIRI_RET:tok=PANICKED\n"), ObservedOutcome::Panic { .. }));
+        assert_eq!(
+            tok("ANNEAL_MIRI_RET:tok=UNEXPECTED_RETURN\n"),
+            ObservedOutcome::Returned { value: MirValue::Unit }
+        );
+        assert_eq!(
+            parse_miri_output(Some(0), "ANNEAL_MIRI_RET=INT:u32:7\n", ""),
+            ObservedOutcome::Returned { value: MirValue::Int { int_kind: IntKind::U32, bits: 7 } }
+        );
+    }
+
+    #[test]
+    fn plain_stderr_classifies_branches_precedence_and_line_truncation() {
+        let err_out = |err| parse_miri_output(Some(1), "", err);
+        for ice in [
+            "error: internal compiler error: broken mir\nthread 'main' panicked at x.rs:1\n",
+            "thread 'rustc' panicked at compiler/rustc.rs:9\n",
+        ] {
+            let out = parse_miri_output(Some(101), "", ice);
+            assert!(
+                matches!(out, ObservedOutcome::ToolError { ref detail } if detail.contains("ICE")),
+                "{out:?}"
+            );
+        }
+        assert_eq!(
+            err_out("  error: Undefined Behavior: d \nnote\n"),
+            ObservedOutcome::UndefinedBehavior { detail: "error: Undefined Behavior: d".into() }
+        );
+        assert_eq!(
+            err_out("  error: abnormal termination: sigabrt \n"),
+            ObservedOutcome::AbnormalAbort {
+                detail: "error: abnormal termination: sigabrt".into(),
+            }
+        );
+        assert_eq!(
+            err_out("  error: unsupported operation: ffi \n"),
+            ObservedOutcome::Unsupported { detail: "error: unsupported operation: ffi".into() }
+        );
+        assert_eq!(
+            err_out("  thread 'main' panicked at foo.rs:2 \n"),
+            ObservedOutcome::Panic { detail: "thread 'main' panicked at foo.rs:2".into() }
+        );
+        let fallback = parse_miri_output(None, "", "l1\nl2\nl3\nl4\nl5\nl6\nl7\n");
+        assert!(
+            matches!(
+                fallback,
+                ObservedOutcome::ToolError { ref detail }
+                    if detail.contains("None")
+                        && detail.contains("l1 | l2 | l3 | l4 | l5 | l6")
+                        && !detail.contains("l7")
+            ),
+            "{fallback:?}"
+        );
+    }
 }
