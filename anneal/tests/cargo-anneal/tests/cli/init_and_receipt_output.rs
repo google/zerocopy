@@ -108,3 +108,142 @@ fn init_profile_v2_scaffolds_specs_v2_and_conflicts_with_standalone() {
         assert!(!project.path().join("standalone").exists());
     }
 }
+
+#[test]
+fn init_validates_manifests_select_profile_and_atomicity() {
+    use std::fs;
+    let pkg = "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    for route in [Route::Direct, Route::Cargo] {
+        let dir = tempfile::tempdir().unwrap();
+        let chk = |a: &[&str], rc, out, err| {
+            assert_result(&command(route, dir.path()).args(a).output().unwrap(), rc, out, err);
+        };
+        fs::write(dir.path().join("Cargo.toml"), "[workspace]\n# [package]\n").unwrap();
+        chk(&["init"], 1, "", "virtual workspace");
+        fs::write(dir.path().join("Cargo.toml"), format!("[workspace]\n{pkg}")).unwrap();
+        chk(&["init"], 0, "proof", "");
+
+        let (sub, part, sa) = (dir.path().join("sub"), dir.path().join("p"), dir.path().join("s"));
+        for d in [&sub, &part, &sa] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let sub_m = sub.join("Cargo.toml");
+        fs::write(&sub_m, pkg).unwrap();
+        fs::write(part.join("Proof.lean"), "-- keep\n").unwrap();
+        fs::write(sa.join("request.json"), "{}").unwrap();
+        let (sm, ps, sas) = (sub_m.to_str().unwrap(), part.to_str().unwrap(), sa.to_str().unwrap());
+
+        chk(&["init", "--manifest-path", sm, "--select", "m::f"], 0, "--select m::f", "");
+        assert!(sub.join("proof/Spec.lean").is_file());
+        for bad in ["  ", "a\nb"] {
+            chk(&["init", "--manifest-path", sm, "--select", bad], 1, "", "empty or multiline");
+        }
+        chk(&["init", "--manifest-path", sm, "--proof-dir", ps], 1, "", "refusing to overwrite");
+        assert!(!part.join("Spec.lean").exists());
+        chk(&["init", "--standalone", "--proof-dir", sas], 1, "", "refusing to overwrite");
+        assert!(!sa.join("lib.rs").exists() && !sa.join("Spec.lean").exists());
+        chk(&["init", "--manifest-path", sub.to_str().unwrap()], 1, "", "regular non-symlink file");
+        for a in [
+            &["init", "--profile", "v3"][..],
+            &["init", "--standalone", "--manifest-path", sm],
+            &["init", "--standalone", "--select", "f"],
+        ] {
+            chk(a, 2, "", "");
+        }
+    }
+}
+
+#[test]
+fn init_rejects_bad_proof_dir_paths_and_symlinks() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname=\"d\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
+    )
+    .unwrap();
+    let f = dir.path().join("f");
+    fs::write(&f, b"x").unwrap();
+    let chk = |a: &[&str], rc, err| {
+        assert_result(&command(Route::Direct, dir.path()).args(a).output().unwrap(), rc, "", err);
+    };
+    chk(&["init", "--proof-dir", ""], 2, "");
+    chk(&["init", "--proof-dir", "sub/.."], 1, "ending in '..'");
+    chk(&["init", "--proof-dir", f.to_str().unwrap()], 1, "found non-directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let lm = dir.path().join("l.toml");
+        symlink(dir.path().join("Cargo.toml"), &lm).unwrap();
+        chk(&["init", "--manifest-path", lm.to_str().unwrap()], 1, "regular non-symlink file");
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("Spec.lean"), b"-- keep\n").unwrap();
+        let ld = dir.path().join("ld");
+        symlink(out.path(), &ld).unwrap();
+        for p in [ld.clone(), ld.join(".")] {
+            chk(&["init", "--proof-dir", p.to_str().unwrap()], 1, "symlink");
+        }
+        assert!(!out.path().join("Proof.lean").exists());
+    }
+}
+
+#[test]
+fn cli_dispatch_skill_global_flags_and_colored_stderr_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    for route in [Route::Direct, Route::Cargo] {
+        for (a, rc, out) in [
+            (&["skill"][..], 0, "cargo anneal verify"),
+            (&["skill", "list"], 0, "spec-authoring"),
+            (&["skill", "spec-authoring"], 0, "name: spec-authoring"),
+            (&["skill", "proof-scaling"], 0, "name: proof-scaling"),
+            (&["skill", "--example"], 0, "pub fn zero()"),
+            (&["--version"], 0, "cargo-anneal "),
+            (&["bogus"], 2, ""),
+            (&["skill", "list", "--example"], 2, ""),
+            (&["-q", "-v", "skill"], 2, ""),
+        ] {
+            assert_result(&command(route, dir.path()).args(a).output().unwrap(), rc, out, "");
+        }
+        let col = command(route, dir.path()).args(["--color", "always", "init"]).output().unwrap();
+        assert_result(&col, 1, "", "\x1b[1;31merror:\x1b[0m");
+        let mut nc_cmd = command(route, dir.path());
+        let nocol =
+            nc_cmd.env("FORCE_COLOR", "1").args(["--color", "never", "init"]).output().unwrap();
+        assert_result(&nocol, 1, "", "error:");
+        assert!(!nocol.stderr.contains(&0x1b));
+    }
+}
+
+#[test]
+fn verify_output_color_precedence_and_format_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let req = dir.path().join("req.json");
+    std::fs::write(&req, b"bad\n").unwrap();
+    let run = |extra: &[&str], envs: &[(&str, &str)]| {
+        let mut c = command(Route::Direct, dir.path());
+        c.env_remove("NO_COLOR").env_remove("TERM").env_remove("CI");
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        c.args(["verify", "--request"]).arg(&req).args(extra);
+        #[cfg(not(feature = "setup"))]
+        c.args(["--capture", "cap", "--sysroot", "sys", "--lean", "lean"]);
+        c.output().unwrap()
+    };
+    assert_result(&run(&["--format", "bogus"], &[]), 2, "", "");
+    for envs in [
+        &[("CARGO_TERM_COLOR", "always")][..],
+        &[("CARGO_TERM_COLOR", "always"), ("NO_COLOR", "1")],
+    ] {
+        assert_result(&run(&[], envs), 1, "\x1b[1;31m[FAIL]\x1b[0m", "");
+    }
+    for (extra, envs) in [
+        (&[][..], &[("NO_COLOR", "1"), ("FORCE_COLOR", "1")][..]),
+        (&[], &[("TERM", "dumb"), ("FORCE_COLOR", "1")]),
+        (&["--color", "never"], &[("CARGO_TERM_COLOR", "always"), ("FORCE_COLOR", "1")]),
+    ] {
+        let out = run(extra, envs);
+        assert_result(&out, 1, "[FAIL]", "");
+        assert!(!out.stdout.contains(&0x1b));
+    }
+}
