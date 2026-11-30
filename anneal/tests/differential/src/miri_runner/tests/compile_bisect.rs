@@ -188,3 +188,72 @@ pub(super) fn miri_compile_diagnostic_bisects_subset_harnesses_to_isolate_bad_pr
     assert!(err_ev.is_none());
     assert_eq!(fs::read_to_string(&count_file).unwrap().lines().count(), 1);
 }
+
+#[test]
+fn miri_stderr_classifiers_and_marker_token_cover_json_and_text_branches() {
+    let diag = |extra: &str| format!(r#"{{"$message_type":"diagnostic",{extra}}}"#);
+    for hit in [
+        diag(r#""code":{"code":"E0463"},"message":"missing""#),
+        diag(r#""message":"internal compiler error: boom""#),
+        diag(r#""message":"\u0063an't find crate for x""#),
+        diag(r#""message":"\u0063ould not execute process""#),
+        diag(r#""rendered":"\u0065rror while loading shared libraries""#),
+    ] {
+        assert!(is_miri_global_stderr(&hit), "expected global: {hit}");
+    }
+    assert!(!is_miri_global_stderr(r#"{"$message_type":"artifact","code":{"code":"E0463"}}"#));
+    assert!(!is_miri_global_stderr(&diag(
+        r#""level":"error","message":"Undefined Behavior: null""#
+    )));
+
+    for local in [
+        diag(r#""level":"error","message":"Undefined Behavior: x""#),
+        diag(r#""level":"error","message":"abnormal termination: x""#),
+        diag(r#""level":"error","message":"unsupported operation: x""#),
+        "panicked at src/main.rs:1:1".to_owned(),
+    ] {
+        assert!(is_case_local_runtime_stderr(&local), "expected local: {local}");
+    }
+    assert!(!is_case_local_runtime_stderr(&diag(
+        r#""level":"warning","message":"Undefined Behavior: w""#
+    )));
+    assert!(!is_case_local_runtime_stderr("error[E0308]: mismatched types"));
+
+    let t1 = fresh_miri_marker_token("seed_haystack");
+    assert_eq!(t1.len(), 32);
+    assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()) && !"seed_haystack".contains(&t1));
+    let t2 = fresh_miri_marker_token(&t1);
+    assert_ne!(t1, t2);
+}
+
+#[test]
+fn parse_miri_fuzz_single_output_with_token_checks_markers_and_auth() {
+    let tok = Some("tok");
+    let run = "ANNEAL_MIRI_RUN:tok:c1:f1";
+    let case = "ANNEAL_MIRI_CASE:tok:c1:INT:u32:9";
+    let ret = "ANNEAL_MIRI_RET:tok=INT:u32:9";
+    let ok = format!("{run}\n{case}\n{ret}\n");
+    let (out, ev) = parse_miri_fuzz_single_output_with_token(Some(0), "c1", "f1", &ok, "", tok);
+    assert_eq!(
+        out,
+        ObservedOutcome::Returned { value: MirValue::Int { int_kind: IntKind::U32, bits: 9 } }
+    );
+    assert_eq!(ev.as_deref(), Some("ANNEAL_MIRI_RUN:c1:f1|ANNEAL_MIRI_CASE:c1:INT:u32:9"));
+
+    for (stdout, needle) in [
+        (format!("{run}\n{run}\n{case}\n{ret}\n"), "duplicate"),
+        (format!("{run}\n{case}\n{case}\n{ret}\n"), "duplicate"),
+        (format!("ANNEAL_MIRI_RUN:c1:f1\n{case}\n{ret}\n"), "unauthenticated"),
+        (format!("{run}\nANNEAL_MIRI_CASE:c1:INT:u32:9\n{ret}\n"), "unauthenticated"),
+        (format!("{case}\n{ret}\n"), "missing case marker"),
+        (format!("{run}\n{ret}\n"), "missing `ANNEAL_MIRI_CASE:tok:c1:` payload"),
+    ] {
+        let (err_out, err_ev) =
+            parse_miri_fuzz_single_output_with_token(Some(0), "c1", "f1", &stdout, "", tok);
+        assert!(err_ev.is_none());
+        assert!(
+            matches!(&err_out, ObservedOutcome::ToolError { detail } if detail.contains(needle)),
+            "expected {needle:?} in {err_out:?}"
+        );
+    }
+}
