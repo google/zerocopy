@@ -126,9 +126,7 @@ impl Fixture {
 /// policy refusal from the inspector.
 fn reject_inspected(checker: &mut Checker, request: TargetAuditRequest, text: &str) {
     use anneal_audit::InspectorRequest;
-    let failure = checker
-        .inspect(InspectorRequest::TargetAudit { request })
-        .unwrap_err();
+    let failure = checker.inspect(InspectorRequest::TargetAudit { request }).unwrap_err();
     assert_eq!(failure.code, 1, "{failure}");
     assert_eq!(failure.phase, "target-audit", "{failure}");
     assert!(failure.message.contains(text), "{failure}");
@@ -178,6 +176,10 @@ mod role_and_origin_gates;
 mod spec_and_phase_gates;
 #[path = "target_audit/spec_effects_and_module_index.rs"]
 mod spec_effects_and_module_index;
+#[path = "target_audit/spec_envelope_negative.rs"]
+mod spec_envelope_negative;
+#[path = "target_audit/spec_envelope_positive.rs"]
+mod spec_envelope_positive;
 #[path = "target_audit/spec_g4_vacuity.rs"]
 mod spec_g4_vacuity;
 #[path = "target_audit/spec_preflight_parse_tree.rs"]

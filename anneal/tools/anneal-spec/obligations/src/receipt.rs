@@ -356,8 +356,73 @@ impl Receipt {
             reasons.insert("unrecognized_canonical_root".to_owned());
         }
 
-        let profile_v2 = canonical_root == scope_roots[1];
         let mut conditions = BTreeSet::new();
+        let profile_v2 = if canonical_root == scope_roots[2] {
+            if opt_sha256_field(root, "spec_closure_sha256", "")?.is_none() {
+                return Err("envelope receipt requires `spec_closure_sha256`".into());
+            }
+            let env_obj = obj_field(audit, "specificationEnvelope", "/audit")?;
+            let refutations = str_array(env_obj, "refutations", "/audit/specificationEnvelope")?;
+            if !refutations.is_empty() {
+                return Err(format!(
+                    "envelope receipt carries non-empty `/audit/specificationEnvelope/refutations`: \
+                     {refutations:?}"
+                ));
+            }
+            for stub in str_array(env_obj, "stubs", "/audit/specificationEnvelope")? {
+                conditions.insert(format!("assumed_external_callee:{stub}"));
+            }
+            let entries = env_obj
+                .get("entries")
+                .and_then(Value::as_array)
+                .ok_or("/audit/specificationEnvelope/entries must be an array")?;
+            for (i, entry) in entries.iter().enumerate() {
+                let ptr = format!("/audit/specificationEnvelope/entries/{i}");
+                let entry_obj =
+                    entry.as_object().ok_or_else(|| format!("{ptr} must be an object"))?;
+                let id = str_field(entry_obj, "identity", &ptr)?;
+                if !bool_field(entry_obj, "require_inhabited", &ptr)? {
+                    conditions.insert(format!("waived_inhabitation:{id}"));
+                }
+            }
+            for gap in str_array(env_obj, "gaps", "/audit/specificationEnvelope")? {
+                if gap == "selectedUnitScope" {
+                    conditions.insert("selected_unit_scope".to_owned());
+                } else if gap == "rawLegacySpec" {
+                    conditions.insert("raw_legacy_spec".to_owned());
+                } else if let Some(id) =
+                    gap.strip_prefix("waivedInhabitation(").and_then(|s| s.strip_suffix(')'))
+                {
+                    conditions.insert(format!("waived_inhabitation:{id}"));
+                } else if let Some(id) =
+                    gap.strip_prefix("assumedExternalCallee(").and_then(|s| s.strip_suffix(')'))
+                {
+                    conditions.insert(format!("assumed_external_callee:{id}"));
+                } else if let Some(id) =
+                    gap.strip_prefix("configuredReferenceScope(").and_then(|s| s.strip_suffix(')'))
+                {
+                    conditions.insert(format!("configured_reference_scope:{id}"));
+                } else if gap.starts_with("unbridgedSemantics(") && gap.ends_with(')') {
+                    conditions.insert("unbridged_semantics".to_owned());
+                } else if gap.starts_with("callerMemoryThreadIsolation(") && gap.ends_with(')') {
+                    conditions.insert("caller_memory_thread_isolation".to_owned());
+                } else if gap.starts_with("callerRawPtrAliasing(") && gap.ends_with(')') {
+                    conditions.insert("caller_raw_ptr_aliasing".to_owned());
+                } else if gap.starts_with("unverifiedDownstream(") && gap.ends_with(')') {
+                    // Standard downstream toolchain assumptions; not a proof
+                    // condition.
+                } else {
+                    conditions.insert(format!("envelope_gap:{gap}"));
+                }
+            }
+            match audit.get("mirProfileVersion").and_then(Value::as_u64) {
+                Some(1) => false,
+                Some(2) => true,
+                _ => return Err("envelope receipt `audit.mirProfileVersion` must be 1 or 2".into()),
+            }
+        } else {
+            canonical_root == scope_roots[1]
+        };
         for taint in &taints {
             if taint != SORRY_TAINT {
                 conditions.insert(format!("taint:{taint}"));

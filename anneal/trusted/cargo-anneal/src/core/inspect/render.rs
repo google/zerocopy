@@ -576,6 +576,30 @@ fn render_human(
                     SanitizedInline(&s.canonical_root)
                 );
                 let _ = writeln!(out, "  specification: {}", SanitizedInline(&s.specification));
+                if let Some(env_sum) = &s.specification_envelope {
+                    let law_heads: Vec<String> = env_sum
+                        .law_heads
+                        .iter()
+                        .map(|lh| {
+                            if lh.target_const.is_empty() {
+                                lh.head.clone()
+                            } else {
+                                format!("{}({})", lh.head, lh.target_const)
+                            }
+                        })
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  envelope: entries={}, stubs=[{}], refutations=[{}], claim_shapes=[{}], gaps=[{}], law_heads=[{}], step_bounds={}",
+                        env_sum.entries.len(),
+                        sanitize_inline_string(&env_sum.stubs.join(", ")),
+                        sanitize_inline_string(&env_sum.refutations.join(", ")),
+                        sanitize_inline_string(&env_sum.claim_shapes.join(", ")),
+                        sanitize_inline_string(&env_sum.gaps.join(", ")),
+                        sanitize_inline_string(&law_heads.join(", ")),
+                        env_sum.has_step_bounds,
+                    );
+                }
                 if let Some(pa) = &s.permitted_axioms {
                     let _ = writeln!(
                         out,
@@ -976,11 +1000,8 @@ fn render_ledger(
             let _ = writeln!(out, "digest.request_sha256={}", SanitizedInline(&s.request_sha256));
             let _ = writeln!(out, "digest.capture_sha256={}", SanitizedInline(&s.capture_sha256));
             if let Some(shards_sha) = &s.capture_shards_sha256 {
-                let _ = writeln!(
-                    out,
-                    "digest.capture_shards_sha256={}",
-                    SanitizedInline(shards_sha)
-                );
+                let _ =
+                    writeln!(out, "digest.capture_shards_sha256={}", SanitizedInline(shards_sha));
             }
             let _ = writeln!(
                 out,
@@ -997,16 +1018,62 @@ fn render_ledger(
                 "digest.specification_manifest_sha256={}",
                 SanitizedInline(&s.specification_manifest_sha256)
             );
+            if let Some(sc_sha) = &s.spec_closure_sha256 {
+                let _ = writeln!(out, "digest.spec_closure_sha256={}", SanitizedInline(sc_sha));
+            }
+            if let Some(env_sum) = &s.specification_envelope {
+                let entry_ids: Vec<&str> =
+                    env_sum.entries.iter().map(|e| e.identity.as_str()).collect();
+                let law_heads: Vec<String> = env_sum
+                    .law_heads
+                    .iter()
+                    .map(|lh| {
+                        if lh.target_const.is_empty() {
+                            lh.head.clone()
+                        } else {
+                            format!("{}:{}", lh.head, lh.target_const)
+                        }
+                    })
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "envelope.entries={}",
+                    sanitize_inline_string(&entry_ids.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "envelope.stubs={}",
+                    sanitize_inline_string(&env_sum.stubs.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "envelope.refutations={}",
+                    sanitize_inline_string(&env_sum.refutations.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "envelope.claim_shapes={}",
+                    sanitize_inline_string(&env_sum.claim_shapes.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "envelope.gaps={}",
+                    sanitize_inline_string(&env_sum.gaps.join(","))
+                );
+                let _ = writeln!(
+                    out,
+                    "envelope.law_heads={}",
+                    sanitize_inline_string(&law_heads.join(","))
+                );
+                let _ = writeln!(out, "envelope.has_step_bounds={}", env_sum.has_step_bounds);
+            }
             let _ = writeln!(out, "counts.selected={}", s.selected.len());
             let _ = writeln!(out, "counts.census={}", s.census.len());
             let _ = writeln!(out, "counts.sources={}", s.sources.len());
             if let Some(sh) = &s.shards {
                 let _ = writeln!(out, "counts.shards={}", sh.total_shards);
-                let _ = writeln!(
-                    out,
-                    "shards.id_tree_sha256={}",
-                    SanitizedInline(&sh.id_tree_sha256)
-                );
+                let _ =
+                    writeln!(out, "shards.id_tree_sha256={}", SanitizedInline(&sh.id_tree_sha256));
             }
             let _ = writeln!(out, "counts.spec_warnings={}", s.spec_warnings.len());
         }
@@ -1185,6 +1252,41 @@ fn render_markdown(
             "| Specification Digest | {} |",
             format_gfm_code_cell(&opts.fmt_digest(&s.specification_manifest_sha256))
         );
+        if let Some(sc_sha) = &s.spec_closure_sha256 {
+            let _ = writeln!(
+                out,
+                "| Spec Closure Digest | {} |",
+                format_gfm_code_cell(&opts.fmt_digest(sc_sha))
+            );
+        }
+        if let Some(env_sum) = &s.specification_envelope {
+            let law_heads: Vec<String> = env_sum
+                .law_heads
+                .iter()
+                .map(|lh| {
+                    if lh.target_const.is_empty() {
+                        lh.head.clone()
+                    } else {
+                        format!("{}({})", lh.head, lh.target_const)
+                    }
+                })
+                .collect();
+            let summary_desc = format!(
+                "entries={}, stubs=[{}], refutations=[{}], claim_shapes=[{}], gaps=[{}], law_heads=[{}], step_bounds={}",
+                env_sum.entries.len(),
+                env_sum.stubs.join(", "),
+                env_sum.refutations.join(", "),
+                env_sum.claim_shapes.join(", "),
+                env_sum.gaps.join(", "),
+                law_heads.join(", "),
+                env_sum.has_step_bounds,
+            );
+            let _ = writeln!(
+                out,
+                "| Specification Envelope | {} |",
+                format_gfm_code_cell(&summary_desc)
+            );
+        }
     } else if let ParsedReceipt::Failure(f) = &env.receipt {
         let _ = writeln!(out, "| Phase | {} |", format_gfm_code_cell(&f.phase));
         let _ = writeln!(out, "| Detail | {} |", escape_gfm_cell(&f.detail));
@@ -1648,5 +1750,59 @@ mod tests {
             &RenderOptions { format: InspectFormat::Ledger, ..RenderOptions::default() },
         );
         assert!(ledger.contains("failure.reason=heartbeat_limit_exceeded\n"), "{ledger}");
+    }
+
+    #[test]
+    fn renders_spec_closure_digest_and_envelope_summary_across_formats() {
+        use crate::core::inspect::schema::tests::sample_envelope_v2_json;
+
+        let mut raw = sample_envelope_v2_json();
+        raw["audit"]["specificationEnvelope"]["law_heads"] = json!([
+            { "head": "Eq", "target_const": "Nat" },
+            { "head": "And", "target_const": "" }
+        ]);
+        let env = parse_and_validate_receipt(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+
+        let human = render_inspection(&env, None, &[], &RenderOptions::default());
+        assert!(
+            human.contains(
+                "  envelope: entries=1, stubs=[], refutations=[], claim_shapes=[forallSafety], \
+                 gaps=[unbridgedSemantics(mir_profile_v2)], law_heads=[Eq(Nat), And], \
+                 step_bounds=false\n"
+            ),
+            "{human}"
+        );
+
+        let ledger = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Ledger, ..RenderOptions::default() },
+        );
+        assert!(ledger.contains(&format!("digest.spec_closure_sha256={}\n", "b".repeat(64))));
+        assert!(ledger.contains("envelope.entries=rust-path-v1::zero\n"), "{ledger}");
+        assert!(ledger.contains("envelope.stubs=\n"), "{ledger}");
+        assert!(ledger.contains("envelope.refutations=\n"), "{ledger}");
+        assert!(ledger.contains("envelope.claim_shapes=forallSafety\n"), "{ledger}");
+        assert!(ledger.contains("envelope.gaps=unbridgedSemantics(mir_profile_v2)\n"), "{ledger}");
+        assert!(ledger.contains("envelope.law_heads=Eq:Nat,And\n"), "{ledger}");
+        assert!(ledger.contains("envelope.has_step_bounds=false\n"), "{ledger}");
+
+        let md = render_inspection(
+            &env,
+            None,
+            &[],
+            &RenderOptions { format: InspectFormat::Markdown, ..RenderOptions::default() },
+        );
+        assert!(md.contains("| Spec Closure Digest | `bbbbbbbbbbbb` |"), "{md}");
+        assert!(
+            md.contains(
+                "| Specification Envelope | `entries=1, stubs=[], refutations=[], \
+                 claim_shapes=[forallSafety], gaps=[unbridgedSemantics(mir_profile_v2)], \
+                 law_heads=[Eq(Nat), And], step_bounds=false` |"
+            ),
+            "{md}"
+        );
     }
 }

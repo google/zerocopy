@@ -34,7 +34,13 @@ use serde_json::{Value, json};
 use crate::setup::{ToolOverrides, installed_bundle, resolve_tools};
 use crate::{
     ActiveSandbox, Checker, SandboxMode, TOOLCHAIN, TargetAuditRequest, TargetBindings,
-    TargetModule, TargetProgress, TargetRole, TrustTier, cargo_config, diagnostics,
+    TargetModule, TargetProgress, TargetRole, TrustTier, cargo_config,
+    core::inspect::schema::{
+        SpecClosureGolden, SpecEnvelopeSummary, SpecModuleGolden, SpecUserDecl,
+        canonical_root_is_envelope, is_fatal_envelope_spec_warning,
+        validate_spec_envelope_metadata,
+    },
+    diagnostics,
     output::{
         CardRenderOptions, ColorChoice, FailureCardInput, OutputSession, ResolvedVerifyFormat,
         SanitizedInline, VerifyFormat, VerifyPhase, finish_with_writers, render_failure_card,
@@ -581,6 +587,10 @@ struct RustcArgs {
         value_parser = parse_excluded_trait_arg
     )]
     exclude_trait: Vec<ExcludedTrait>,
+    /// Canonical structured specification-closure golden JSON
+    /// (`spec-surface.golden.json`).
+    #[arg(long, value_name = "PATH")]
+    spec_closure: Option<PathBuf>,
 }
 
 /// CLI arguments for `cargo anneal shard-plan`.
@@ -1120,6 +1130,13 @@ impl Scope {
         }
     }
 
+    const fn envelope_root_theorem(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Crate { .. } => ("CrateMirEnvelopeTheorem", "MirEnvelope"),
+            Self::SelectedUnit { .. } => ("UnitMirEnvelopeTheorem", "MirEnvelope"),
+        }
+    }
+
     const fn verified_status(&self, tainted: bool) -> &'static str {
         match (self, tainted) {
             (Self::Crate { .. }, false) => "crate_verified",
@@ -1149,6 +1166,8 @@ struct Proof {
     specification_module: Option<String>,
     #[serde(default)]
     theorem_module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spec_closure: Option<PathBuf>,
     sources: Vec<ProofSource>,
 }
 
@@ -2216,6 +2235,7 @@ fn cargo_request(args: &VerifyArgs, manifest: &Path) -> Result<(Request, PathBuf
                 theorem: proof_name(),
                 specification_module: None,
                 theorem_module: None,
+                spec_closure: None,
                 sources,
             },
         },
@@ -2347,6 +2367,8 @@ struct PreparedRustcRequest {
     request: Request,
     sources: Vec<SourceIdentity>,
     authored: Vec<StagedAuthored>,
+    spec_file_originals: BTreeMap<String, PathBuf>,
+    loaded_spec_closure: Option<LoadedSpecClosure>,
 }
 
 fn prepare_rustc_request(
@@ -2362,6 +2384,7 @@ fn prepare_rustc_request(
     let mut seen_modules = BTreeSet::new();
     let mut authored = Vec::new();
     let mut proof_sources = Vec::new();
+    let mut spec_file_originals = BTreeMap::new();
     for (entry, role) in rustc
         .spec_file
         .iter()
@@ -2384,6 +2407,9 @@ fn prepare_rustc_request(
         let staged_path = work.join("authored").join(&rel_path);
         write(&staged_path, &bytes)?;
         originals.push((entry.path.clone(), sha256.clone()));
+        if matches!(role, AuthoredRole::Specification) {
+            spec_file_originals.insert(entry.module.clone(), entry.path.clone());
+        }
         proof_sources.push(ProofSource {
             module: entry.module.clone(),
             path: rel_path,
@@ -2421,6 +2447,87 @@ fn prepare_rustc_request(
         ));
     }
 
+    let (spec_closure_rel, loaded_spec_closure) = if let Some(sc_path) = &rustc.spec_closure {
+        let loaded = load_spec_closure_inputs(
+            sc_path,
+            SymlinkPolicy::DereferenceRegular,
+            None,
+            Some(&spec_file_originals),
+            originals,
+        )?;
+        let default_name = PathBuf::from(
+            sc_path
+                .file_name()
+                .ok_or_else(|| error("unsupported", "spec", "invalid spec-closure path"))?,
+        );
+        let companion_paths: BTreeSet<&Path> =
+            loaded.companion_files.values().map(|(rel_gp, _)| rel_gp.as_path()).collect();
+        let default_name_clean = default_name
+            .to_str()
+            .is_some_and(|s| !s.is_empty() && !s.contains('\\') && !s.contains('\0'));
+        let root_rel = if default_name_clean && !companion_paths.contains(default_name.as_path()) {
+            default_name
+        } else if !companion_paths.contains(Path::new("spec-surface.golden.json")) {
+            PathBuf::from("spec-surface.golden.json")
+        } else {
+            let mut idx = 0usize;
+            loop {
+                let cand = if idx == 0 {
+                    PathBuf::from("root.spec-surface.golden.json")
+                } else {
+                    PathBuf::from(format!("root_{idx}.spec-surface.golden.json"))
+                };
+                if !companion_paths.contains(cand.as_path()) {
+                    break cand;
+                }
+                idx += 1;
+            }
+        };
+        stage_spec_closure_into_work(work, &loaded, Some(&root_rel))?;
+        // Preserve each imported specification's `source_path` layout inside
+        // `authored/` and in retained `request.json` so replaying the retained
+        // `request.json` satisfies `verify_spec_closure_sources`'s `ends_with`
+        // suffix check even when the caller's path has a directory prefix
+        // differing from `module.replace('.', "/") + ".lean"`.
+        for ps in &mut proof_sources {
+            if !matches!(ps.role, AuthoredRole::Specification) {
+                continue;
+            }
+            let Some(imp_ref) = loaded.golden.imported_spec_modules.get(&ps.module) else {
+                continue;
+            };
+            let clean_src: PathBuf = clean_relative_path(&imp_ref.source_path)?
+                .components()
+                .filter(|c| !matches!(c, Component::CurDir))
+                .collect();
+            if clean_src != ps.path {
+                let staged_alias = work.join("authored").join(&clean_src);
+                let bytes =
+                    fs::read(work.join("authored").join(&ps.path)).map_err(|e| io("spec", e))?;
+                if staged_alias.exists() {
+                    let existing = fs::read(&staged_alias).map_err(|e| io("spec", e))?;
+                    if existing != bytes {
+                        return Err(error(
+                            "unsupported",
+                            "spec",
+                            format!(
+                                "staged spec-closure source_path collision at `authored/{}` for `{}`",
+                                clean_src.display(),
+                                ps.module
+                            ),
+                        ));
+                    }
+                } else {
+                    write(&staged_alias, &bytes)?;
+                }
+                ps.path = clean_src;
+            }
+        }
+        (Some(root_rel), Some(loaded))
+    } else {
+        (None, None)
+    };
+
     let scope = if rustc.select.is_empty() && rustc.instantiate.is_empty() {
         Scope::Crate { excluded_traits: rustc.exclude_trait.iter().copied().collect() }
     } else {
@@ -2452,10 +2559,17 @@ fn prepare_rustc_request(
             theorem: rustc.theorem.decl.clone(),
             specification_module: rustc.spec_decl.module.clone(),
             theorem_module: rustc.theorem.module.clone(),
+            spec_closure: spec_closure_rel,
             sources: proof_sources,
         },
     };
-    Ok(PreparedRustcRequest { request, sources, authored })
+    Ok(PreparedRustcRequest {
+        request,
+        sources,
+        authored,
+        spec_file_originals,
+        loaded_spec_closure,
+    })
 }
 
 struct SelectedTools {
@@ -2760,6 +2874,9 @@ fn checkout_input_dirs(args: &VerifyArgs) -> Vec<(&'static str, PathBuf)> {
             .chain(rustc.proof_file.iter().map(|proof| &proof.path))
         {
             push_file_dir(&mut checkout_dirs, "authored source directory", path);
+        }
+        if let Some(sc) = &rustc.spec_closure {
+            push_file_dir(&mut checkout_dirs, "spec-closure directory", sc);
         }
     }
     if let Some(req) = &args.request {
@@ -3189,6 +3306,19 @@ fn validate_receipt_out_pre_stage(
             raw_path.display()
         ));
     }
+    if is_valid_spec_closure_filename(&validated.canon_target)
+        || file_name.to_str().is_some_and(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower == "spec-surface.golden.json"
+                || (lower.len() > ".spec-surface.golden.json".len()
+                    && lower.ends_with(".spec-surface.golden.json"))
+        })
+    {
+        return Err(format!(
+            "receipt destination {} must not target a spec-closure golden file",
+            raw_path.display()
+        ));
+    }
 
     let mut direct_inputs: Vec<PathBuf> = Vec::new();
     let mut protected_dirs: Vec<PathBuf> = Vec::new();
@@ -3301,6 +3431,9 @@ fn validate_receipt_out_pre_stage(
         for proof in &rustc.proof_file {
             direct_inputs.push(proof.path.clone());
         }
+        if let Some(sc) = &rustc.spec_closure {
+            direct_inputs.push(sc.clone());
+        }
     }
     for input in &direct_inputs {
         if candidate_aliases_receipt_out(&validated, input) {
@@ -3356,6 +3489,10 @@ fn check_request_inputs_receipt_out_aliasing(
     for input in &request.proof.sources {
         let candidate = declared_file(&proof_root, &input.path)
             .unwrap_or_else(|_| proof_root.join(&input.path));
+        check_receipt_out_candidate(target, &candidate)?;
+    }
+    if let Some(sc) = &request.proof.spec_closure {
+        let candidate = declared_file(&proof_root, sc).unwrap_or_else(|_| proof_root.join(sc));
         check_receipt_out_candidate(target, &candidate)?;
     }
     Ok(())
@@ -3896,6 +4033,487 @@ enum VerifyOutcome {
     FastCheckDevOnly(FastCheckDevOutcome),
 }
 
+struct LoadedSpecClosure {
+    sha256: String,
+    raw_bytes: Vec<u8>,
+    golden: SpecClosureGolden,
+    companions: BTreeMap<String, SpecModuleGolden>,
+    companion_files: BTreeMap<String, (PathBuf, Vec<u8>)>,
+}
+
+fn stage_spec_closure_into_work(
+    work: &Path,
+    loaded: &LoadedSpecClosure,
+    root_rel_in_authored: Option<&Path>,
+) -> Result<()> {
+    write(&work.join("spec-surface.golden.json"), &loaded.raw_bytes)?;
+    let normalize_rel = |p: &Path| -> PathBuf {
+        p.components().filter(|c| !matches!(c, Component::CurDir)).collect()
+    };
+    let mut staged_authored: BTreeMap<PathBuf, &[u8]> = BTreeMap::new();
+    if let Some(root_rel) = root_rel_in_authored {
+        let norm_root = normalize_rel(root_rel);
+        staged_authored.insert(norm_root.clone(), loaded.raw_bytes.as_slice());
+        write(&work.join("authored").join(&norm_root), &loaded.raw_bytes)?;
+    }
+    for (mod_name, (rel_gp, comp_bytes)) in &loaded.companion_files {
+        let norm_gp = normalize_rel(rel_gp);
+        if let Some(existing) = staged_authored.get(&norm_gp) {
+            if *existing != comp_bytes.as_slice() {
+                return Err(error(
+                    "unsupported",
+                    "spec",
+                    format!(
+                        "staged spec-closure path collision at `authored/{}` for `{mod_name}`",
+                        norm_gp.display()
+                    ),
+                ));
+            }
+        } else {
+            staged_authored.insert(norm_gp.clone(), comp_bytes.as_slice());
+            write(&work.join("authored").join(&norm_gp), comp_bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn reconstruct_module_golden_bytes(golden: &SpecModuleGolden) -> Result<Vec<u8>> {
+    if !crate::toolchain::is_sha256_hex(&golden.sha256) {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!("spec-closure module `{}` carries invalid sha256", golden.module),
+        ));
+    }
+    if golden.lines.iter().any(|l| l.contains('\n') || l.contains('\r')) {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!("spec-closure module `{}` line contains embedded newline", golden.module),
+        ));
+    }
+    let mut rendered = golden.lines.join("\n");
+    if golden.trailing_newline {
+        rendered.push('\n');
+    }
+    let bytes = rendered.into_bytes();
+    let actual_sha = sha256_bytes(&bytes);
+    if !actual_sha.eq_ignore_ascii_case(&golden.sha256) {
+        return Err(error(
+            "proof_failed",
+            "spec",
+            format!(
+                "spec-closure module `{}` digest mismatch: golden sha256={}, lines sha256={actual_sha}",
+                golden.module, golden.sha256
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn clean_relative_path(raw: &str) -> Result<&Path> {
+    if raw.is_empty()
+        || raw.contains('\\')
+        || raw.contains('\0')
+        || raw.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!("spec-closure path must be a clean `/` relative path: `{raw}`"),
+        ));
+    }
+    let path = Path::new(raw);
+    let mut has_component = false;
+    for comp in path.components() {
+        if !matches!(comp, Component::Normal(_)) {
+            return Err(error(
+                "unsupported",
+                "spec",
+                format!("spec-closure path must contain only normal relative segments: `{raw}`"),
+            ));
+        }
+        has_component = true;
+    }
+    if path.is_absolute() || !has_component {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!("spec-closure path must be a clean `/` relative path: `{raw}`"),
+        ));
+    }
+    Ok(path)
+}
+
+fn resolve_rustc_companion_golden(
+    sc_orig_path: &Path,
+    spec_orig_path: &Path,
+    golden_path: &str,
+) -> Result<PathBuf> {
+    let clean = clean_relative_path(golden_path)?;
+    if let Some(sc_dir) = sc_orig_path.parent() {
+        let cand = sc_dir.join(clean);
+        if cand.exists() {
+            return Ok(cand);
+        }
+    }
+    let sibling = spec_orig_path.with_extension("spec-surface.golden.json");
+    if sibling.exists() {
+        let lex_sib = normalize_lexical_absolute(&sibling).ok();
+        if lex_sib.as_ref().is_some_and(|p| p.ends_with(clean)) {
+            return Ok(sibling);
+        }
+        let canon_sib = fs::canonicalize(&sibling).map_err(|e| io("spec", e))?;
+        if canon_sib.ends_with(clean) {
+            return Ok(sibling);
+        }
+        if let Some(sc_dir) = sc_orig_path.parent() {
+            let joined = sc_dir.join(clean);
+            if let (Some(ls), Ok(lj)) = (&lex_sib, normalize_lexical_absolute(&joined))
+                && &lj == ls
+            {
+                return Ok(sibling);
+            }
+            if let Ok(canon_joined) = fs::canonicalize(&joined)
+                && canon_joined == canon_sib
+            {
+                return Ok(sibling);
+            }
+        }
+    }
+    Err(error(
+        "unsupported",
+        "spec",
+        format!("cannot resolve companion spec-closure golden `{golden_path}`"),
+    ))
+}
+
+fn is_valid_spec_closure_filename(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+        name == "spec-surface.golden.json"
+            || (name.len() > ".spec-surface.golden.json".len()
+                && name.ends_with(".spec-surface.golden.json"))
+    })
+}
+
+fn load_spec_closure_inputs(
+    sc_path: &Path,
+    symlink_policy: SymlinkPolicy,
+    request_proof_root: Option<&Path>,
+    rustc_spec_files: Option<&BTreeMap<String, PathBuf>>,
+    originals: &mut Vec<(PathBuf, String)>,
+) -> Result<LoadedSpecClosure> {
+    if !is_valid_spec_closure_filename(sc_path) {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!(
+                "spec-closure file `{}` must be named `spec-surface.golden.json` or \
+                 `<name>.spec-surface.golden.json`",
+                sc_path.display()
+            ),
+        ));
+    }
+    let (sc_bytes, sc_sha256) = read_input_file(sc_path, Some(sc_path), symlink_policy, "spec")?;
+    if !originals.iter().any(|(p, _)| p == sc_path) {
+        originals.push((sc_path.to_path_buf(), sc_sha256.clone()));
+    }
+    let strict_sc =
+        crate::core::inspect::strict_json::StrictJsonDom::parse(&sc_bytes).map_err(|e| {
+            error(
+                "unsupported",
+                "spec",
+                format!("malformed spec-closure JSON {}: {e}", sc_path.display()),
+            )
+        })?;
+    let golden: SpecClosureGolden = serde_json::from_value(strict_sc).map_err(|e| {
+        error(
+            "unsupported",
+            "spec",
+            format!("malformed spec-closure JSON {}: {e}", sc_path.display()),
+        )
+    })?;
+    validate_spec_envelope_metadata(&golden.user_declarations, &golden.envelope_summary).map_err(
+        |msg| error("unsupported", "spec", format!("invalid spec-closure metadata: {msg}")),
+    )?;
+    if !golden.envelope_summary.refutations.is_empty() {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!(
+                "MirEnvelopeSpec.refutations is non-empty ({:?}): UB-refutation entries \
+                 witness reachable UB rather than UB-freedom and cannot produce a verified receipt",
+                golden.envelope_summary.refutations
+            ),
+        ));
+    }
+    reconstruct_module_golden_bytes(&golden.root_spec_module)?;
+    let mut companions = BTreeMap::new();
+    let mut companion_files = BTreeMap::new();
+    for (mod_name, imp_ref) in &golden.imported_spec_modules {
+        let _ = clean_relative_path(&imp_ref.source_path)?;
+        let clean_gp = clean_relative_path(&imp_ref.golden_path)?.to_path_buf();
+        if !crate::toolchain::is_sha256_hex(&imp_ref.sha256) {
+            return Err(error(
+                "unsupported",
+                "spec",
+                format!("imported spec module `{mod_name}` carries invalid sha256"),
+            ));
+        }
+        if !is_valid_spec_closure_filename(&clean_gp) {
+            return Err(error(
+                "unsupported",
+                "spec",
+                format!(
+                    "imported spec module `{mod_name}` companion golden `{}` must be named \
+                     `spec-surface.golden.json` or `<name>.spec-surface.golden.json`",
+                    imp_ref.golden_path
+                ),
+            ));
+        }
+        let gp_path = match (request_proof_root, rustc_spec_files) {
+            (Some(proof_root), _) => declared_file(proof_root, &clean_gp)?,
+            (None, Some(spec_map)) => {
+                let Some(orig_spec) = spec_map.get(mod_name) else {
+                    return Err(error(
+                        "proof_failed",
+                        "spec",
+                        format!(
+                            "spec-closure references imported module `{mod_name}` missing from \
+                             --spec-file inputs"
+                        ),
+                    ));
+                };
+                resolve_rustc_companion_golden(sc_path, orig_spec, &imp_ref.golden_path)?
+            }
+            (None, None) => {
+                return Err(error("tool_failed", "spec", "missing spec source mapping"));
+            }
+        };
+        let (comp_bytes, comp_sha) =
+            read_input_file(&gp_path, Some(&gp_path), symlink_policy, "spec")?;
+        if !originals.iter().any(|(p, _)| p == &gp_path) {
+            originals.push((gp_path.clone(), comp_sha));
+        }
+        let strict_comp = crate::core::inspect::strict_json::StrictJsonDom::parse(&comp_bytes)
+            .map_err(|e| {
+                error(
+                    "unsupported",
+                    "spec",
+                    format!("malformed companion golden JSON {}: {e}", gp_path.display()),
+                )
+            })?;
+        let comp: SpecModuleGolden = serde_json::from_value(strict_comp).map_err(|e| {
+            error(
+                "unsupported",
+                "spec",
+                format!("malformed companion golden JSON {}: {e}", gp_path.display()),
+            )
+        })?;
+        if comp.module != *mod_name {
+            return Err(error(
+                "proof_failed",
+                "spec",
+                format!(
+                    "companion golden {} declares module `{}`, expected `{mod_name}`",
+                    gp_path.display(),
+                    comp.module
+                ),
+            ));
+        }
+        if !comp.sha256.eq_ignore_ascii_case(&imp_ref.sha256) {
+            return Err(error(
+                "proof_failed",
+                "spec",
+                format!(
+                    "companion golden `{mod_name}` sha256 ({}) disagrees with \
+                     imported_spec_modules ({})",
+                    comp.sha256, imp_ref.sha256
+                ),
+            ));
+        }
+        reconstruct_module_golden_bytes(&comp)?;
+        companions.insert(mod_name.clone(), comp);
+        companion_files.insert(mod_name.clone(), (clean_gp, comp_bytes));
+    }
+    Ok(LoadedSpecClosure {
+        sha256: sc_sha256,
+        raw_bytes: sc_bytes,
+        golden,
+        companions,
+        companion_files,
+    })
+}
+
+fn verify_spec_closure_sources(
+    loaded: &LoadedSpecClosure,
+    spec_module: &str,
+    spec_bytes: &[u8],
+    modules: &[TargetModule],
+    orig_spec_paths: &BTreeMap<String, PathBuf>,
+    symlink_policy: SymlinkPolicy,
+) -> Result<()> {
+    if loaded.golden.root_spec_module.module != spec_module {
+        return Err(error(
+            "proof_failed",
+            "spec",
+            format!(
+                "spec-closure root_spec_module.module `{}` differs from `{spec_module}`",
+                loaded.golden.root_spec_module.module
+            ),
+        ));
+    }
+    let root_bytes = reconstruct_module_golden_bytes(&loaded.golden.root_spec_module)?;
+    if root_bytes != spec_bytes {
+        return Err(error(
+            "proof_failed",
+            "spec",
+            format!(
+                "spec-closure root_spec_module lines do not match compiled specification `{spec_module}` byte-for-byte"
+            ),
+        ));
+    }
+    let expected_imported: BTreeMap<&str, &TargetModule> = modules
+        .iter()
+        .filter(|m| matches!(m.role, TargetRole::Specification) && m.module != spec_module)
+        .map(|m| (m.module.as_str(), m))
+        .collect();
+    if loaded.golden.imported_spec_modules.len() != expected_imported.len()
+        || !loaded
+            .golden
+            .imported_spec_modules
+            .keys()
+            .all(|k| expected_imported.contains_key(k.as_str()))
+    {
+        let expected_keys: Vec<_> = expected_imported.keys().copied().collect();
+        let actual_keys: Vec<_> =
+            loaded.golden.imported_spec_modules.keys().map(String::as_str).collect();
+        return Err(error(
+            "proof_failed",
+            "spec",
+            format!(
+                "spec-closure imported_spec_modules keys {actual_keys:?} disagree with \
+                 specification modules {expected_keys:?}"
+            ),
+        ));
+    }
+    for (mod_name, imp_ref) in &loaded.golden.imported_spec_modules {
+        let target_mod = expected_imported[mod_name.as_str()];
+        if !imp_ref.sha256.eq_ignore_ascii_case(&target_mod.expected_sha256) {
+            return Err(error(
+                "proof_failed",
+                "spec",
+                format!(
+                    "spec-closure imported module `{mod_name}` sha256 ({}) disagrees with \
+                     compiled specification sha256 ({})",
+                    imp_ref.sha256, target_mod.expected_sha256
+                ),
+            ));
+        }
+        if let Some(orig_path) = orig_spec_paths.get(mod_name) {
+            let expected_suffix = Path::new(&imp_ref.source_path);
+            let canon_orig = fs::canonicalize(orig_path).unwrap_or_else(|_| orig_path.clone());
+            let suffix_matches = match symlink_policy {
+                SymlinkPolicy::DereferenceRegular => {
+                    normalize_lexical_absolute(orig_path)
+                        .is_ok_and(|lex| lex.ends_with(expected_suffix))
+                        || canon_orig.ends_with(expected_suffix)
+                }
+                SymlinkPolicy::Reject => canon_orig.ends_with(expected_suffix),
+            };
+            if !suffix_matches {
+                return Err(error(
+                    "proof_failed",
+                    "spec",
+                    format!(
+                        "spec-closure imported module `{mod_name}` source_path `{}` does not \
+                         match staged path {}",
+                        imp_ref.source_path,
+                        orig_path.display()
+                    ),
+                ));
+            }
+        }
+        let comp = &loaded.companions[mod_name];
+        let comp_bytes = reconstruct_module_golden_bytes(comp)?;
+        let actual_bytes = fs::read(&target_mod.source).map_err(|e| io("spec", e))?;
+        if comp_bytes != actual_bytes {
+            return Err(error(
+                "proof_failed",
+                "spec",
+                format!(
+                    "companion golden `{mod_name}` lines do not match compiled source byte-for-byte"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_spec_closure_audit(
+    loaded: &LoadedSpecClosure,
+    audit: &Value,
+    expected_mir_profile_version: u32,
+) -> Result<()> {
+    let audit_ver = audit
+        .get("mirProfileVersion")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| error("tool_failed", "audit", "missing audit.mirProfileVersion metadata"))?;
+    if audit_ver != u64::from(expected_mir_profile_version) {
+        return Err(error(
+            "tool_failed",
+            "audit",
+            format!(
+                "audit.mirProfileVersion ({audit_ver}) disagrees with captured \
+                 mir_profile_version ({expected_mir_profile_version})"
+            ),
+        ));
+    }
+    let user_decls: Vec<SpecUserDecl> =
+        serde_json::from_value(audit.get("specificationUserDecls").cloned().ok_or_else(|| {
+            error("tool_failed", "audit", "missing audit.specificationUserDecls metadata")
+        })?)
+        .map_err(|e| {
+            error("tool_failed", "audit", format!("malformed audit.specificationUserDecls: {e}"))
+        })?;
+    let env_sum: SpecEnvelopeSummary =
+        serde_json::from_value(audit.get("specificationEnvelope").cloned().ok_or_else(|| {
+            error("tool_failed", "audit", "missing audit.specificationEnvelope metadata")
+        })?)
+        .map_err(|e| {
+            error("tool_failed", "audit", format!("malformed audit.specificationEnvelope: {e}"))
+        })?;
+    validate_spec_envelope_metadata(&user_decls, &env_sum).map_err(|msg| {
+        error("tool_failed", "audit", format!("invalid audit envelope metadata: {msg}"))
+    })?;
+    if !env_sum.refutations.is_empty() {
+        return Err(error(
+            "unsupported",
+            "spec",
+            format!(
+                "audited MirEnvelopeSpec.refutations is non-empty ({:?}): UB-refutation entries \
+                 witness reachable UB rather than UB-freedom and cannot produce a verified receipt",
+                env_sum.refutations
+            ),
+        ));
+    }
+    if user_decls != loaded.golden.user_declarations {
+        return Err(error(
+            "proof_failed",
+            "spec",
+            "spec-closure user_declarations does not match audited specification declarations",
+        ));
+    }
+    if env_sum != loaded.golden.envelope_summary {
+        return Err(error(
+            "proof_failed",
+            "spec",
+            "spec-closure envelope_summary does not match audited MirEnvelopeSpec summary",
+        ));
+    }
+    Ok(())
+}
+
 fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     args: &VerifyArgs,
     work: &Path,
@@ -3906,32 +4524,83 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     let start = Instant::now();
     session.report_phase(VerifyPhase::Stage);
     let mut originals = Vec::new();
-    let (request, base, pre_staged_rust, pre_staged_lean, symlink_policy) =
-        if let Some(VerifySubcommand::Rustc(rustc)) = &args.command {
-            let prepared = prepare_rustc_request(rustc, work, &mut originals)?;
-            reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
-            reject_overwrite_input_aliasing(
-                args,
-                overwrite_inputs,
-                originals.iter().map(|(path, _)| path.clone()),
-            )?;
-            (
-                prepared.request,
-                work.to_path_buf(),
-                Some(prepared.sources),
-                Some(prepared.authored),
-                SymlinkPolicy::DereferenceRegular,
-            )
-        } else {
-            let (request, base) = load_request(args)?;
-            check_request_inputs_receipt_out_aliasing(receipt_out, &base, &request)?;
-            reject_overwrite_input_aliasing(
-                args,
-                overwrite_inputs,
-                request_input_paths(&base, &request),
-            )?;
-            (request, base, None, None, SymlinkPolicy::Reject)
-        };
+    let (
+        request,
+        base,
+        pre_staged_rust,
+        pre_staged_lean,
+        symlink_policy,
+        orig_spec_paths,
+        loaded_spec_closure,
+    ) = if let Some(VerifySubcommand::Rustc(rustc)) = &args.command {
+        let prepared = prepare_rustc_request(rustc, work, &mut originals)?;
+        reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+        reject_overwrite_input_aliasing(
+            args,
+            overwrite_inputs,
+            originals.iter().map(|(path, _)| path.clone()),
+        )?;
+        (
+            prepared.request,
+            work.to_path_buf(),
+            Some(prepared.sources),
+            Some(prepared.authored),
+            SymlinkPolicy::DereferenceRegular,
+            prepared.spec_file_originals,
+            prepared.loaded_spec_closure,
+        )
+    } else {
+        let (request, base) = load_request(args)?;
+        check_request_inputs_receipt_out_aliasing(receipt_out, &base, &request)?;
+        reject_overwrite_input_aliasing(
+            args,
+            overwrite_inputs,
+            request_input_paths(&base, &request),
+        )?;
+        let (orig_spec_paths, loaded_spec_closure) =
+            if let Some(sc_rel) = &request.proof.spec_closure {
+                let sc_rel_str = sc_rel.to_str().ok_or_else(|| {
+                    error("unsupported", "spec", "proof.spec_closure must be valid UTF-8")
+                })?;
+                let clean_sc_rel = clean_relative_path(sc_rel_str)?;
+                let proof_root = root(&base, &request.proof.source_root)?;
+                let mut orig_spec_paths = BTreeMap::new();
+                for input in &request.proof.sources {
+                    if request.proof.source_root == Path::new("authored") {
+                        let in_str = input.path.to_str().ok_or_else(|| {
+                            error(
+                                "unsupported",
+                                "spec",
+                                "proof.sources path must be valid UTF-8",
+                            )
+                        })?;
+                        let _ = clean_relative_path(in_str)?;
+                    }
+                    if matches!(input.role, AuthoredRole::Specification) {
+                        orig_spec_paths.insert(input.module.clone(), proof_root.join(&input.path));
+                    }
+                }
+                let sc_path = declared_file(&proof_root, clean_sc_rel)?;
+                let loaded = load_spec_closure_inputs(
+                    &sc_path,
+                    SymlinkPolicy::Reject,
+                    Some(&proof_root),
+                    None,
+                    &mut originals,
+                )?;
+                reject_receipt_out_originals_aliasing(receipt_out, &originals)?;
+                reject_overwrite_input_aliasing(
+                    args,
+                    overwrite_inputs,
+                    originals.iter().map(|(path, _)| path.clone()),
+                )?;
+                stage_spec_closure_into_work(work, &loaded, Some(clean_sc_rel))?;
+                (orig_spec_paths, Some(loaded))
+            } else {
+                (BTreeMap::new(), None)
+            };
+        (request, base, None, None, SymlinkPolicy::Reject, orig_spec_paths, loaded_spec_closure)
+    };
     // All Rust and Lean verification inputs have passed aliasing checks above.
     // Clear any pre-existing regular file at `--receipt-out` before capture or
     // proof checking begins so a timeout, signal, panic, or later receipt-write
@@ -4227,7 +4896,46 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             originals.push((original, sha256.clone()));
             let source =
                 work.join("authored").join(input.module.replace('.', "/")).with_extension("lean");
-            write(&source, &bytes)?;
+            if source.exists() {
+                let existing = fs::read(&source).map_err(|e| io("proof", e))?;
+                if existing != bytes {
+                    return Err(error(
+                        "unsupported",
+                        "proof",
+                        format!(
+                            "staged authored path collision at `authored/{}.lean` for `{}`",
+                            input.module.replace('.', "/"),
+                            input.module
+                        ),
+                    ));
+                }
+            } else {
+                write(&source, &bytes)?;
+            }
+            if request.proof.source_root == Path::new("authored") {
+                let clean_in: PathBuf =
+                    input.path.components().filter(|c| !matches!(c, Component::CurDir)).collect();
+                let mod_rel = PathBuf::from(format!("{}.lean", input.module.replace('.', "/")));
+                if clean_in != mod_rel {
+                    let staged_alias = work.join("authored").join(&clean_in);
+                    if staged_alias.exists() {
+                        let existing = fs::read(&staged_alias).map_err(|e| io("proof", e))?;
+                        if existing != bytes {
+                            return Err(error(
+                                "unsupported",
+                                "proof",
+                                format!(
+                                    "staged authored path collision at `authored/{}` for `{}`",
+                                    clean_in.display(),
+                                    input.module
+                                ),
+                            ));
+                        }
+                    } else {
+                        write(&staged_alias, &bytes)?;
+                    }
+                }
+            }
             let role = match input.role {
                 AuthoredRole::Specification => {
                     spec_identity.push((input.module.clone(), sha256.clone()));
@@ -4267,18 +4975,49 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         ));
     }
     let spec_bytes = fs::read(&spec_entry.source).map_err(|e| io("spec", e))?;
+    if let Some(ref loaded_sc) = loaded_spec_closure {
+        verify_spec_closure_sources(
+            loaded_sc,
+            &spec_module,
+            &spec_bytes,
+            &modules,
+            &orig_spec_paths,
+            symlink_policy,
+        )?;
+    }
     let expected_is_module = source_starts_with_module_keyword(&captured_bytes)
         && source_starts_with_module_keyword(&spec_bytes);
     // Keep the reviewed specification identity separate from ordinary
     // proof edits. The auditor also checks actual compiled dependencies,
     // so a helper that changes a specification's meaning needs its role.
     let specification_manifest_sha256 = sha256_bytes(&encoded(&spec_identity)?);
-    let (root_name, crate_ctor_ty) =
-        request.scope.root_theorem(manifest.program.mir_profile_version);
+    let is_envelope_request = loaded_spec_closure.is_some();
+    let (root_name, crate_ctor_ty) = if is_envelope_request {
+        request.scope.envelope_root_theorem()
+    } else {
+        request.scope.root_theorem(manifest.program.mir_profile_version)
+    };
+    let canonical_root_name = if is_envelope_request {
+        format!("Trusted.Framework.{root_name}")
+    } else {
+        format!("Trusted.MirSemantics.{root_name}")
+    };
     // Only validated declaration identifiers enter this fixed template. The
     // authored proof package never supplies an expected proposition or model.
     let header = "-- Copyright 2026 The Fuchsia Authors\n--\n-- Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0\n-- <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT\n-- license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.\n-- This file may not be copied, modified, or distributed except according to\n-- those terms.\n\n";
-    let expected = if expected_is_module {
+    let expected = if is_envelope_request {
+        if expected_is_module {
+            format!(
+                "{header}module\nprelude\npublic import Trusted.MirSemantics\npublic import Trusted.Framework.Bridge\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
+                request.proof.specification
+            )
+        } else {
+            format!(
+                "{header}prelude\nimport Trusted.MirSemantics\nimport Trusted.Framework.Bridge\nimport Captured\nimport {spec_module}\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.Framework.{root_name} (_root_.Trusted.Framework.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n",
+                request.proof.specification
+            )
+        }
+    } else if expected_is_module {
         format!(
             "{header}module\nprelude\npublic import Trusted.MirSemantics\npublic import Captured\npublic import {spec_module}\n\n@[expose] public section\n\nnamespace Expected\ndef claim : Prop := _root_.Trusted.MirSemantics.{root_name} (_root_.Trusted.MirSemantics.{crate_ctor_ty}.mk _root_.Captured.program _root_.{})\nend Expected\n\nend\n",
             request.proof.specification
@@ -4304,7 +5043,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         theorem_name: request.proof.theorem.clone(),
         expected_module: "Expected".to_owned(),
         expected_declaration: "Expected.claim".to_owned(),
-        canonical_root: format!("Trusted.MirSemantics.{root_name}"),
+        canonical_root: canonical_root_name,
         subject_declaration: "Captured.program".to_owned(),
         specification_declaration: request.proof.specification.clone(),
         allow_sorry_in_proof: args.allow_sorry_in_proof,
@@ -4373,6 +5112,9 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         let res = checker.run_target_with_progress(&audit_request, map_progress);
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
         let audit = res.map_err(|e| {
+            if is_envelope_request && e.phase == "ndjson-comparator" {
+                return error("unsupported", "audit", e.message).with_sandbox(sandbox_label);
+            }
             handle_failed_target_audit(&checker, work, args.export_lean_lib, sandbox_label, e)
         })?;
         TargetAuditDispatch::Full(audit)
@@ -4646,8 +5388,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     if let Scope::Crate { excluded_traits } = &request.scope
         && !excluded_traits.is_empty()
     {
-        let traits_list =
-            excluded_traits.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
+        let traits_list = excluded_traits.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ");
         assumptions.push(format!(
             "trait impls excluded via --exclude-trait ({traits_list}) are unverified and were \
              proven unreachable from all verified bodies by rustc-capture, which also keeps any \
@@ -4672,6 +5413,16 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     // anti-vacuity specification lint, so the receipt omits `spec_warnings`
     // and defers the lint instead of reporting an empty (clean-looking) list.
     let ndjson_route = audit.get("auditMode").and_then(Value::as_str) == Some("ndjson_comparator");
+    let audit_canonical_root = audit.get("canonicalRoot").and_then(Value::as_str).unwrap_or("");
+    let is_envelope_root = canonical_root_is_envelope(audit_canonical_root) || is_envelope_request;
+    if is_envelope_root && ndjson_route {
+        return Err(error(
+            "unsupported",
+            "audit",
+            "envelope canonical roots are not yet supported on the NDJSON comparator route",
+        )
+        .with_sandbox(Some(active_sandbox.as_str())));
+    }
     if ndjson_route {
         deferred.push("anti-vacuity specification lint (not run by the NDJSON comparator)");
         // Proof `.olean`s never load outside the sandboxed exporter on this
@@ -4765,6 +5516,48 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         let spec_warnings = extract_spec_warnings(&audit)
             .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
         result.as_object_mut().unwrap().insert("spec_warnings".into(), Value::Array(spec_warnings));
+    }
+    if is_envelope_root {
+        let Some(ref loaded_sc) = loaded_spec_closure else {
+            return Err(error(
+                "unsupported",
+                "spec",
+                "envelope canonical root requires a spec-closure golden input",
+            )
+            .with_sandbox(Some(active_sandbox.as_str())));
+        };
+        if !audit.get("specWarnings").is_some_and(Value::is_array) {
+            return Err(error("tool_failed", "audit", "missing audit.specWarnings array")
+                .with_sandbox(Some(active_sandbox.as_str())));
+        }
+        let Some(warnings) = result.get("spec_warnings").and_then(Value::as_array) else {
+            return Err(error(
+                "tool_failed",
+                "audit",
+                "missing spec_warnings array on envelope root",
+            )
+            .with_sandbox(Some(active_sandbox.as_str())));
+        };
+        for warning in warnings {
+            let code = warning.get("code").and_then(Value::as_str).unwrap_or("");
+            if is_fatal_envelope_spec_warning(code) {
+                let decl =
+                    warning.get("declaration").and_then(Value::as_str).unwrap_or("<unknown>");
+                let msg = warning.get("message").and_then(Value::as_str).unwrap_or("");
+                return Err(error(
+                    "proof_failed",
+                    "audit",
+                    format!("fatal specification warning `{code}` on `{decl}`: {msg}"),
+                )
+                .with_sandbox(Some(active_sandbox.as_str())));
+            }
+        }
+        verify_spec_closure_audit(loaded_sc, &audit, manifest.program.mir_profile_version)
+            .map_err(|e| e.with_sandbox(Some(active_sandbox.as_str())))?;
+        result
+            .as_object_mut()
+            .unwrap()
+            .insert("spec_closure_sha256".into(), json!(loaded_sc.sha256));
     }
     if let Some(ref shards) = shards_outcome {
         let obj = result.as_object_mut().unwrap();
@@ -5089,11 +5882,7 @@ fn validate_excluded_census(census: &Value, scope: &Scope) -> Result<Option<Vec<
             }
         }
     }
-    if allowed.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(excluded_items))
-    }
+    if allowed.is_empty() { Ok(None) } else { Ok(Some(excluded_items)) }
 }
 
 /// Extract and validate advisory anti-vacuity warnings from `audit.specWarnings`
@@ -6264,6 +7053,7 @@ const ARTIFACT_ENTRIES: &[(&str, bool)] = &[
     ("request.json", false),
     ("result.json", false),
     ("rust", true),
+    ("spec-surface.golden.json", false),
 ];
 
 /// Check that `path` is an artifact directory that retention may replace.
@@ -6394,6 +7184,14 @@ fn invalidate_success_evidence(dir: &Path) -> std::result::Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot inspect {}: {e}", lean_lib.display())),
     }
+    let spec_closure = dir.join("spec-surface.golden.json");
+    match fs::symlink_metadata(&spec_closure) {
+        Ok(meta) if meta.is_file() => fs::remove_file(&spec_closure)
+            .map_err(|e| format!("cannot remove earlier {}: {e}", spec_closure.display()))?,
+        Ok(_) => return Err(format!("{} is not a regular file", spec_closure.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot inspect {}: {e}", spec_closure.display())),
+    }
     Ok(())
 }
 
@@ -6447,6 +7245,7 @@ fn overwrite_protected_inputs(args: &VerifyArgs) -> Vec<PathBuf> {
         inputs.extend(rustc.source_file.iter().cloned());
         inputs.extend(rustc.spec_file.iter().map(|spec| spec.path.clone()));
         inputs.extend(rustc.proof_file.iter().map(|proof| proof.path.clone()));
+        inputs.extend(rustc.spec_closure.iter().cloned());
     }
     // Read the request as `load_request` does: one that cannot be read or
     // parsed here fails there too, before it can name any input.
@@ -6486,6 +7285,9 @@ fn request_input_paths(base: &Path, request: &Request) -> Vec<PathBuf> {
             declared_file(&proof_root, &input.path)
                 .unwrap_or_else(|_| proof_root.join(&input.path)),
         );
+    }
+    if let Some(sc) = &request.proof.spec_closure {
+        inputs.push(declared_file(&proof_root, sc).unwrap_or_else(|_| proof_root.join(sc)));
     }
     inputs
 }
@@ -8198,6 +9000,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            spec_closure: None,
         };
         let mut originals = Vec::new();
         let prepared = prepare_rustc_request(&rustc, &work, &mut originals).unwrap();
@@ -8248,6 +9051,7 @@ mod tests {
                 select: Vec::new(),
                 instantiate: Vec::new(),
                 exclude_trait: Vec::new(),
+                spec_closure: None,
             }
         };
         assert_eq!(
@@ -8341,9 +9145,7 @@ mod tests {
     #[test]
     fn validate_excluded_census_enforces_scope_and_selected_false() {
         let empty_crate = Scope::Crate { excluded_traits: BTreeSet::new() };
-        let debug_crate = Scope::Crate {
-            excluded_traits: BTreeSet::from([ExcludedTrait::Debug]),
-        };
+        let debug_crate = Scope::Crate { excluded_traits: BTreeSet::from([ExcludedTrait::Debug]) };
         let plain_census = json!([
             {"def_id": 1, "path": "ok", "kind": "Fn", "has_body": true, "selected": true, "required": true}
         ]);
@@ -8527,6 +9329,7 @@ mod tests {
             select: Vec::new(),
             instantiate: Vec::new(),
             exclude_trait: Vec::new(),
+            spec_closure: None,
         };
 
         let work1 = tempfile::tempdir().unwrap();
@@ -10239,6 +11042,355 @@ mod tests {
             let rendered_after = err_after.to_string();
             assert!(rendered_after.contains("--fast-check"), "{rendered_after}");
             assert!(rendered_after.contains(expected_flag), "{rendered_after}");
+        }
+    }
+
+    #[test]
+    fn spec_closure_checkout_overlap_and_clean_relative_path() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        for bad in [
+            "",
+            ".",
+            "./SpecHelper.spec-surface.golden.json",
+            "specs/./SpecHelper.lean",
+            "specs//SpecHelper.lean",
+            "specs/",
+            "/abs/SpecHelper.lean",
+            "../SpecHelper.lean",
+            "specs\\SpecHelper.lean",
+            "specs/a\0b.lean",
+        ] {
+            assert!(
+                clean_relative_path(bad).is_err(),
+                "clean_relative_path must reject `{bad}`"
+            );
+        }
+        for good in ["SpecHelper.lean", "specs/SpecHelper.lean", "Spec.spec-surface.golden.json"] {
+            assert!(
+                clean_relative_path(good).is_ok(),
+                "clean_relative_path must accept `{good}`"
+            );
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sc_dir = tmp.path().join("closures");
+        let cache_dir = sc_dir.join("olean_cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let sc_file = sc_dir.join("spec-surface.golden.json");
+        fs::write(&sc_file, b"{}\n").unwrap();
+        let rust_dir = tmp.path().join("src");
+        fs::create_dir_all(&rust_dir).unwrap();
+        let lib_rs = rust_dir.join("lib.rs");
+        fs::write(&lib_rs, b"").unwrap();
+        let spec_lean = rust_dir.join("Spec.lean");
+        let proof_lean = rust_dir.join("Proof.lean");
+        fs::write(&spec_lean, b"").unwrap();
+        fs::write(&proof_lean, b"").unwrap();
+
+        let argv = [
+            OsStr::new("verify"),
+            OsStr::new("rustc"),
+            lib_rs.as_os_str(),
+            OsStr::new("--crate-name"),
+            OsStr::new("demo"),
+            OsStr::new("--spec-file"),
+            OsStr::new("Spec=Spec.lean"),
+            OsStr::new("--proof-file"),
+            OsStr::new("Proof=Proof.lean"),
+            OsStr::new("--spec-closure"),
+            sc_file.as_os_str(),
+        ];
+        let parsed = Wrapper::try_parse_from(argv).unwrap().verify;
+        let dirs = checkout_input_dirs(&parsed);
+        assert!(
+            dirs.iter().any(|(what, d)| *what == "spec-closure directory" && d == &sc_dir),
+            "checkout_input_dirs must include --spec-closure directory: {dirs:?}"
+        );
+        let err = reject_checkout_overlap(
+            &parsed,
+            "--olean-cache-dir",
+            &cache_dir,
+            std::slice::from_ref(&cache_dir),
+            &[],
+            "cache overlap test",
+        )
+        .unwrap_err();
+        assert!(err.contains("spec-closure directory"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spec_closure_cas_symlink_runfiles_resolve_and_verify() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cas = tmp.path().join("cas");
+        fs::create_dir_all(&cas).unwrap();
+        let root_src = b"prelude\ndef rootSpec : Nat := 0\n";
+        let helper_src = b"prelude\ndef helperVal : Nat := 1\n";
+        let helper_sha = sha256_bytes(helper_src);
+        let root_sha = sha256_bytes(root_src);
+
+        let helper_golden = serde_json::json!({
+            "module": "SpecHelper",
+            "sha256": helper_sha,
+            "trailing_newline": true,
+            "lines": ["prelude", "def helperVal : Nat := 1"]
+        });
+        let helper_golden_bytes = serde_json::to_vec(&helper_golden).unwrap();
+        let helper_golden_sha = sha256_bytes(&helper_golden_bytes);
+
+        let root_golden = serde_json::json!({
+            "root_spec_module": {
+                "module": "Spec",
+                "sha256": root_sha,
+                "trailing_newline": true,
+                "lines": ["prelude", "def rootSpec : Nat := 0"]
+            },
+            "imported_spec_modules": {
+                "SpecHelper": {
+                    "source_path": "specs/SpecHelper.lean",
+                    "golden_path": "specs/SpecHelper.spec-surface.golden.json",
+                    "sha256": helper_sha
+                }
+            },
+            "user_declarations": [],
+            "envelope_summary": {
+                "entries": [],
+                "stubs": [],
+                "refutations": [],
+                "claim_shapes": [],
+                "gaps": [],
+                "law_heads": [],
+                "has_step_bounds": false
+            }
+        });
+        let root_golden_bytes = serde_json::to_vec(&root_golden).unwrap();
+
+        let cas_root_golden = cas.join("blob_root_golden");
+        let cas_helper_src = cas.join("blob_helper_src");
+        let cas_helper_golden = cas.join("blob_helper_golden");
+        fs::write(&cas_root_golden, &root_golden_bytes).unwrap();
+        fs::write(&cas_helper_src, helper_src).unwrap();
+        fs::write(&cas_helper_golden, &helper_golden_bytes).unwrap();
+
+        let runfiles_root = tmp.path().join("runfiles/pkg/root");
+        let runfiles_specs = tmp.path().join("runfiles/pkg/specs");
+        fs::create_dir_all(&runfiles_root).unwrap();
+        fs::create_dir_all(&runfiles_specs).unwrap();
+        let sc_link = runfiles_root.join("spec-surface.golden.json");
+        let helper_link = runfiles_specs.join("SpecHelper.lean");
+        let helper_golden_link = runfiles_specs.join("SpecHelper.spec-surface.golden.json");
+        symlink(&cas_root_golden, &sc_link).unwrap();
+        symlink(&cas_helper_src, &helper_link).unwrap();
+        symlink(&cas_helper_golden, &helper_golden_link).unwrap();
+
+        let resolved = resolve_rustc_companion_golden(
+            &sc_link,
+            &helper_link,
+            "specs/SpecHelper.spec-surface.golden.json",
+        )
+        .expect("CAS symlink sibling companion golden must resolve lexically");
+        assert_eq!(resolved, helper_golden_link);
+
+        let mut spec_map = BTreeMap::new();
+        spec_map.insert("SpecHelper".to_string(), helper_link.clone());
+        let mut originals = Vec::new();
+        let loaded = load_spec_closure_inputs(
+            &sc_link,
+            SymlinkPolicy::DereferenceRegular,
+            None,
+            Some(&spec_map),
+            &mut originals,
+        )
+        .expect("load_spec_closure_inputs must accept CAS symlink runfiles");
+        assert!(originals.iter().any(|(_, sha)| sha == &helper_golden_sha));
+
+        let staged_helper = tmp.path().join("staged/SpecHelper.lean");
+        fs::create_dir_all(staged_helper.parent().unwrap()).unwrap();
+        fs::write(&staged_helper, helper_src).unwrap();
+        let modules = vec![TargetModule {
+            module: "SpecHelper".to_string(),
+            source: staged_helper,
+            expected_sha256: helper_sha,
+            role: TargetRole::Specification,
+        }];
+        verify_spec_closure_sources(
+            &loaded,
+            "Spec",
+            root_src,
+            &modules,
+            &spec_map,
+            SymlinkPolicy::DereferenceRegular,
+        )
+        .expect("verify_spec_closure_sources must match CAS symlink lexical runfiles suffix");
+
+        let err = verify_spec_closure_sources(
+            &loaded,
+            "Spec",
+            root_src,
+            &modules,
+            &spec_map,
+            SymlinkPolicy::Reject,
+        )
+        .expect_err("SymlinkPolicy::Reject must still require canonical suffix match");
+        assert_eq!(err.status, "proof_failed");
+    }
+
+    #[test]
+    fn request_spec_closure_rejects_unclean_paths_matching_inspect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proof_root = tmp.path().join("proof");
+        let sub = proof_root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("spec-surface.golden.json"), b"{}\n").unwrap();
+        let canon_root = fs::canonicalize(&proof_root).unwrap();
+
+        for unclean in [
+            "sub/./spec-surface.golden.json",
+            "sub//spec-surface.golden.json",
+            "./sub/spec-surface.golden.json",
+            "sub\\spec-surface.golden.json",
+        ] {
+            // Confirm `declared_file` alone passes on Unix for `.` and `//`.
+            if !unclean.starts_with("./") && !unclean.contains('\\') {
+                assert!(
+                    declared_file(&canon_root, Path::new(unclean)).is_ok(),
+                    "precondition: declared_file accepts `{unclean}`"
+                );
+            }
+            assert!(
+                clean_relative_path(unclean).is_err(),
+                "clean_relative_path must reject `{unclean}` before staging"
+            );
+            assert!(
+                !crate::inspect::is_valid_retained_spec_closure_rel_path(unclean),
+                "inspect validator must agree in rejecting `{unclean}`"
+            );
+        }
+
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let req_path = tmp.path().join("request.json");
+        fs::write(
+            &req_path,
+            serde_json::json!({
+                "schema_version": 1,
+                "compilation": {
+                    "crate_name": "demo",
+                    "crate_type": "lib",
+                    "edition": "2024",
+                    "crate_root": "src/lib.rs",
+                    "source_root": ".",
+                    "source_files": ["src/lib.rs"],
+                    "cfg": [],
+                    "env": {}
+                },
+                "proof": {
+                    "source_root": "proof",
+                    "sources": [
+                        {"module": "Spec", "path": "Spec.lean", "role": "specification"},
+                        {"module": "Proof", "path": "Proof.lean", "role": "proof"}
+                    ],
+                    "specification": "Spec.specs",
+                    "theorem": "Proof.verify",
+                    "spec_closure": "sub/./spec-surface.golden.json"
+                },
+                "scope": {"kind": "crate"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        fs::write(tmp.path().join("src/lib.rs"), b"pub fn zero() {}\n").unwrap();
+        fs::write(proof_root.join("Spec.lean"), b"prelude\n").unwrap();
+        fs::write(proof_root.join("Proof.lean"), b"prelude\n").unwrap();
+
+        use clap::Parser;
+        use crate::output::{ProgressMode, StreamStyle};
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let args = Wrapper::try_parse_from([
+            OsStr::new("verify"),
+            OsStr::new("--request"),
+            req_path.as_os_str(),
+        ])
+        .unwrap()
+        .verify;
+        let plain = StreamStyle { is_tty: false, ansi_color: false, width: 80 };
+        let mut out = Vec::new();
+        let mut err_buf = Vec::new();
+        let mut session = OutputSession::with_writers(
+            &mut out,
+            &mut err_buf,
+            plain,
+            plain,
+            true,
+            false,
+            ProgressMode::Silent,
+            false,
+        );
+        let mut overwrite_inputs = Vec::new();
+        let err = match run(&args, &work, None, &mut session, &mut overwrite_inputs) {
+            Ok(_) => panic!("verify --request must reject non-canonical proof.spec_closure"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, "unsupported");
+        assert!(err.detail.contains("clean `/` relative path"), "{}", err.detail);
+    }
+
+    #[test]
+    fn receipt_out_pre_stage_rejects_spec_closure_golden_filenames() {
+        use clap::Parser;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            verify: VerifyArgs,
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let req_path = tmp.path().join("malformed.request.json");
+        fs::write(&req_path, b"{not json").unwrap();
+        for name in [
+            "spec-surface.golden.json",
+            "SpecHelper.spec-surface.golden.json",
+            "SPEC-SURFACE.GOLDEN.JSON",
+            "Helper.SPEC-SURFACE.GOLDEN.JSON",
+        ] {
+            let target = tmp.path().join(name);
+            fs::write(&target, b"{\"sentinel\":true}\n").unwrap();
+            let args = Wrapper::try_parse_from([
+                OsStr::new("verify"),
+                OsStr::new("--request"),
+                req_path.as_os_str(),
+                OsStr::new("--receipt-out"),
+                target.as_os_str(),
+            ])
+            .unwrap()
+            .verify;
+            let err = match validate_receipt_out_pre_stage(&args, None) {
+                Ok(_) => panic!("must refuse --receipt-out targeting `{name}`"),
+                Err(err) => err,
+            };
+            assert!(err.contains("spec-closure golden"), "{err}");
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                b"{\"sentinel\":true}\n",
+                "protected golden `{name}` must remain unmodified"
+            );
         }
     }
 }

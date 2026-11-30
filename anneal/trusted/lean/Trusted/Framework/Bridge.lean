@@ -194,6 +194,60 @@ nor proof modules can substitute a synthetic `ExecutionModel`. -/
     (mkEnvelope MirProfileV2 program entries stubs refutations
       claimShapes gaps)
 
+/-- Noncomputable conjunction of specification obligations (`0` `._unsafe_rec`).
+-/
+noncomputable def AllSpecLaws : List Prop → Prop
+  | [] => True
+  | p :: rest => p ∧ AllSpecLaws rest
+
+/-- Profile-unified structured specification bundle
+(`TargetRole::Specification`). Program-independent `laws` has no default so
+explicit law lists cannot be omitted silently, while `stepBounds` defaults to
+`fun _ => []` so `laws` transfers unchanged to future open-crate bundles. -/
+structure MirEnvelopeSpec where
+  entries     : List MirVerifiedEntry := []
+  stubs       : List MirAssumedStub := []
+  refutations : List MirRefutationEntry := []
+  claimShapes : List ClaimShape
+  gaps        : List DisclosedGap
+  laws        : List Prop
+  stepBounds  : Program → List Prop := fun _ => []
+
+/-- Canonical 2-field bundle (`MirEnvelope.mk Captured.program Spec.specs`). -/
+structure MirEnvelope where
+  program : Program
+  specs   : MirEnvelopeSpec
+
+/-- Select the MIR `ExecutionModel` matching `p.mirProfileVersion`:
+`MirProfileV1` for Profile v1 captures (`p.mirProfileVersion = 1`, retaining
+Pass-2 `lean-miri` correspondence and intra-crate `.call`/`.sysrootCall`
+semantics), and `MirProfileV2` otherwise (where `MirProfileV2.programAdmitted`
+enforces `p.mirProfileVersion = 2`, rejecting `0` or `≥ 3` fail-closed). -/
+@[reducible] noncomputable def mirEnvelopeModel (p : Program) :
+    ExecutionModel Program Body MirSignature Query Val CallerMemory :=
+  if Nat.beq p.mirProfileVersion 1 then MirProfileV1 else MirProfileV2
+
+/-- Scope-pinned envelope predicate over `mirEnvelopeModel c.program`
+(`.selectedUnitScope` is defense-in-depth alongside `EnvelopeCommonValid` +
+`mirProgramIsPartialScope`). -/
+@[reducible] def MirEnvelopeHolds
+    (scope : VerificationScope) (c : MirEnvelope) : Prop :=
+  c.program.scope = scope ∧
+  (scope = .unit → .selectedUnitScope ∈ c.specs.gaps) ∧
+  EnvelopeTheorem
+    (mkEnvelope (mirEnvelopeModel c.program) c.program c.specs.entries
+      c.specs.stubs c.specs.refutations c.specs.claimShapes c.specs.gaps) ∧
+  AllSpecLaws c.specs.laws ∧
+  AllSpecLaws (c.specs.stepBounds c.program)
+
+/-- Model-pinned whole-crate structured Pass-1 root obligation. -/
+@[reducible] def CrateMirEnvelopeTheorem : MirEnvelope → Prop :=
+  MirEnvelopeHolds .crate
+
+/-- Model-pinned selected-unit structured Pass-1 root obligation. -/
+@[reducible] def UnitMirEnvelopeTheorem : MirEnvelope → Prop :=
+  MirEnvelopeHolds .unit
+
 end Trusted.Framework
 
 namespace Trusted

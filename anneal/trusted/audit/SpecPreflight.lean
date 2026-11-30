@@ -1473,7 +1473,8 @@ or `decreasingBy`) carry `isOptional := true` because conditional tactics or
 unused termination clauses on non-recursive functions may leave them
 unelaborated. -/
 partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
-    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json) :
+    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json)
+    (extraFields : List (String × Json) := []) :
     Array Json :=
   let k := stx.getKind
   if k == ``Parser.Term.byTactic || k == ``Parser.Term.byTactic' ||
@@ -1482,7 +1483,9 @@ partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
       k == ``Parser.Termination.decreasingBy ||
       k == ``Parser.Tactic.tacticSeq then
     stx.getArgs.foldl
-      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv true c a) acc
+      (fun a c =>
+        collectLetRecSpecDecls modStr declPrefix isPriv true c a extraFields)
+      acc
   else if k == ``Parser.Term.letRecDecl then
     let letInner := stx[2][0]
     let isLetId := letInner.isOfKind ``Parser.Term.letIdDecl
@@ -1500,36 +1503,41 @@ partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
         ("isPrivate", Json.bool isPriv)
       ]
       let fields :=
-        if inTactic then fields ++ [("isOptional", Json.bool true)] else fields
+        (if inTactic then fields ++ [("isOptional", Json.bool true)]
+          else fields) ++ extraFields
       let acc' := acc.push (Json.mkObj fields)
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        stx[0] acc'
+        stx[0] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        stx[1] acc'
+        stx[1] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        letInner[1] acc'
+        letInner[1] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        letInner[2] acc'
+        letInner[2] acc' extraFields
       let bodyIdx := if isLetId then 4 else 3
       let acc' := collectLetRecSpecDecls modStr fullRec isPriv inTactic
-        letInner[bodyIdx] acc'
+        letInner[bodyIdx] acc' extraFields
       if stx.getNumArgs > 3 then
         collectLetRecSpecDecls modStr fullRec isPriv inTactic stx[3] acc'
+          extraFields
       else
         acc'
     else
       stx.getArgs.foldl
-        (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+        (fun a c =>
+          collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a
+            extraFields)
         acc
   else
     stx.getArgs.foldl
-      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+      (fun a c =>
+        collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a extraFields)
       acc
 
 /-- Collect named `Parser.Command.declaration` items from a validated top-level
 command AST (covering direct declarations, `mutual` blocks, `Command.in`
-wrappers under active lexical namespace `currNs`, and nested `where` / `let rec`
-definitions). -/
+wrappers under active lexical namespace `currNs`, nested `where` / `let rec`
+definitions, and `where` / `let rec` helpers inside anonymous instances). -/
 partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
     (stx : Syntax) (acc : Array Json) : Array Json :=
   let k := stx.getKind
@@ -1549,6 +1557,13 @@ partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
         collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
       else
         acc'
+    | some "instance", none =>
+      let isPriv := declModifiersHasPrivate stx[0]
+      let nsPrefix := currNs.replacePrefix rootNamespace .anonymous
+      collectLetRecSpecDecls modStr .anonymous isPriv false stx[1] acc [
+        ("isAnonInstHelper", Json.bool true),
+        ("anonInstNs", Json.str (encodeCanonName nsPrefix))
+      ]
     | _, _ => acc
   else if k == ``Parser.Command.mutual then
     stx[1].getArgs.foldl (fun a c => collectCommandSpecDecls modStr currNs c a)

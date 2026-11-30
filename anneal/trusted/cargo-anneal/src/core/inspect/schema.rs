@@ -8,9 +8,9 @@
 
 //! Pure Receipt Schema v3 parsing and 14-point envelope cross-checking.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::{
@@ -248,6 +248,149 @@ pub struct ClosureNode {
     pub module: String,
 }
 
+/// Closed set of allowed `SpecUserDecl.kind` strings.
+pub const VALID_SPEC_USER_DECL_KINDS: &[&str] =
+    &["def", "abbrev", "theorem", "structure", "inductive", "classInductive", "instance"];
+
+/// Specification lint codes that are fatal on structured envelope roots.
+pub(crate) const FATAL_ENVELOPE_SPEC_WARNING_CODES: &[&str] =
+    &["vacuity_check_truncated", "unsatisfiable_safety"];
+
+/// Author-declared item in a `TargetRole::Specification` Lean module, using
+/// only canonical module/constant identifiers and declaration kind tags.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecUserDecl {
+    pub module: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// Summary of one `MirVerifiedEntry` inside `MirEnvelopeSpec.entries`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecEntrySummary {
+    pub identity: String,
+    pub is_unsafe: bool,
+    pub terminates: bool,
+    pub no_unwind: bool,
+    pub no_abort: bool,
+    pub require_inhabited: bool,
+}
+
+/// Canonical law head (`head` constant and optional trailing `target_const`
+/// argument) extracted from one `MirEnvelopeSpec.laws` element.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecLawHead {
+    pub head: String,
+    pub target_const: String,
+}
+
+/// Structural summary of a `Trusted.Framework.MirEnvelopeSpec` specification.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecEnvelopeSummary {
+    pub entries: Vec<SpecEntrySummary>,
+    pub stubs: Vec<String>,
+    pub refutations: Vec<String>,
+    pub claim_shapes: Vec<String>,
+    pub gaps: Vec<String>,
+    pub law_heads: Vec<SpecLawHead>,
+    pub has_step_bounds: bool,
+}
+
+/// Golden verbatim source snapshot for one `TargetRole::Specification` Lean
+/// module (`root_spec_module` or `<Mod>.spec-surface.golden.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecModuleGolden {
+    pub module: String,
+    pub sha256: String,
+    pub trailing_newline: bool,
+    pub lines: Vec<String>,
+}
+
+/// Digest and companion golden pointer for an imported
+/// `TargetRole::Specification` module referenced in
+/// `SpecClosureGolden.imported_spec_modules`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportedSpecModuleRef {
+    pub sha256: String,
+    pub source_path: String,
+    pub golden_path: String,
+}
+
+/// Canonical JSON closure golden binding compiled specification modules to
+/// author-declared items and structured envelope metadata
+/// (`spec-surface.golden.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecClosureGolden {
+    pub root_spec_module: SpecModuleGolden,
+    #[serde(default)]
+    pub imported_spec_modules: BTreeMap<String, ImportedSpecModuleRef>,
+    pub user_declarations: Vec<SpecUserDecl>,
+    pub envelope_summary: SpecEnvelopeSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub non_normative_context: Option<Value>,
+}
+
+/// Return `true` iff `root` is one of the 2 structured
+/// `{Crate,Unit}MirEnvelopeTheorem` canonical theorem roots.
+pub(crate) fn canonical_root_is_envelope(root: &str) -> bool {
+    matches!(
+        root,
+        "Trusted.Framework.CrateMirEnvelopeTheorem" | "Trusted.Framework.UnitMirEnvelopeTheorem"
+    )
+}
+
+/// Return `true` iff `code` is a fatal specification warning on envelope roots.
+pub(crate) fn is_fatal_envelope_spec_warning(code: &str) -> bool {
+    FATAL_ENVELOPE_SPEC_WARNING_CODES.contains(&code)
+}
+
+/// Validate normalized `SpecUserDecl` ordering/vocabulary and
+/// `SpecEnvelopeSummary` non-empty identifier invariants.
+pub(crate) fn validate_spec_envelope_metadata(
+    decls: &[SpecUserDecl],
+    env_sum: &SpecEnvelopeSummary,
+) -> Result<(), String> {
+    for decl in decls {
+        if decl.module.is_empty() || decl.name.is_empty() {
+            return Err("empty module or name in specificationUserDecls".into());
+        }
+        if !VALID_SPEC_USER_DECL_KINDS.contains(&decl.kind.as_str()) {
+            return Err(format!("unknown specificationUserDecls kind `{}`", decl.kind));
+        }
+    }
+    if decls
+        .windows(2)
+        .any(|pair| (&pair[0].module, &pair[0].name) >= (&pair[1].module, &pair[1].name))
+    {
+        return Err("specificationUserDecls must be strictly sorted and duplicate-free".into());
+    }
+    for entry in &env_sum.entries {
+        if entry.identity.is_empty() {
+            return Err("empty entry identity in specificationEnvelope".into());
+        }
+    }
+    if env_sum.stubs.iter().any(String::is_empty)
+        || env_sum.refutations.iter().any(String::is_empty)
+        || env_sum.claim_shapes.iter().any(String::is_empty)
+        || env_sum.gaps.iter().any(String::is_empty)
+    {
+        return Err("empty string in specificationEnvelope list".into());
+    }
+    for head in &env_sum.law_heads {
+        if head.head.is_empty() {
+            return Err("empty head in specificationEnvelope.law_heads".into());
+        }
+    }
+    Ok(())
+}
+
 /// Typed source file identity `{ "relative_path": ..., "sha256": ... }`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReceiptSourceIdentity {
@@ -348,6 +491,8 @@ pub struct SuccessReceipt {
     pub capture_binary_sha256: String,
     pub model_manifest_sha256: String,
     pub specification_manifest_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec_closure_sha256: Option<String>,
     pub sha256_locked: Vec<String>,
     pub sha256_recorded: Vec<String>,
     pub unhashed: Vec<String>,
@@ -429,6 +574,10 @@ pub struct SuccessReceipt {
     pub unstable_features: Option<UnstableFeaturesRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stabilized_features_present: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specification_user_decls: Option<Vec<SpecUserDecl>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specification_envelope: Option<SpecEnvelopeSummary>,
 }
 
 /// Parsed operator-allowed unstable feature record (`unstable_features`).
@@ -910,6 +1059,18 @@ fn parse_success_receipt(
     let model_manifest_sha256 = req_sha256(root, "model_manifest_sha256", violations)?;
     let specification_manifest_sha256 =
         req_sha256(root, "specification_manifest_sha256", violations)?;
+    let spec_closure_sha256 = match root.opt_str("spec_closure_sha256")? {
+        Some(hex) => {
+            if !is_sha256_hex(hex) {
+                violations.push(format!(
+                    "field `/spec_closure_sha256` must be a 64-character SHA-256 hex digest, \
+                     got `{hex}`"
+                ));
+            }
+            Some(hex.to_owned())
+        }
+        None => None,
+    };
 
     let tc_obj = root.req_obj("toolchain_identity")?;
     let mut tc = ObjectCursor::nested("/toolchain_identity", tc_obj);
@@ -1028,10 +1189,12 @@ fn parse_success_receipt(
             .push("unsandboxed run must list `hostile Lean elaborator effects` in deferred".into());
     }
 
-    let spec_warnings = if let Some(arr) = root.opt_array("spec_warnings")? {
-        parse_spec_warnings(arr, "/spec_warnings", "spec_warnings", unknown, violations)?
+    let (has_top_spec_warnings, spec_warnings) = if let Some(arr) =
+        root.opt_array("spec_warnings")?
+    {
+        (true, parse_spec_warnings(arr, "/spec_warnings", "spec_warnings", unknown, violations)?)
     } else {
-        Vec::new()
+        (false, Vec::new())
     };
 
     let artifacts = root.opt_str("artifacts")?.map(str::to_owned);
@@ -1167,20 +1330,82 @@ fn parse_success_receipt(
         );
     }
 
-    let (expected_v1_root, expected_v2_root) = match scope_kind.as_str() {
-        "crate" => ("Trusted.MirSemantics.CrateTheorem", "Trusted.MirSemantics.CrateTheoremV2"),
-        _ => ("Trusted.MirSemantics.UnitTheorem", "Trusted.MirSemantics.UnitTheoremV2"),
+    let (expected_v1_root, expected_v2_root, expected_env_root) = match scope_kind.as_str() {
+        "crate" => (
+            "Trusted.MirSemantics.CrateTheorem",
+            "Trusted.MirSemantics.CrateTheoremV2",
+            "Trusted.Framework.CrateMirEnvelopeTheorem",
+        ),
+        _ => (
+            "Trusted.MirSemantics.UnitTheorem",
+            "Trusted.MirSemantics.UnitTheoremV2",
+            "Trusted.Framework.UnitMirEnvelopeTheorem",
+        ),
     };
-    let is_v2_root = canonical_root == expected_v2_root;
-    if canonical_root != expected_v1_root && !is_v2_root {
+    let audit_mir_profile_version = audit.opt_u64("mirProfileVersion")?;
+    let is_envelope_root = canonical_root == expected_env_root;
+    let is_v1_root = canonical_root == expected_v1_root;
+    let is_legacy_v2_root = canonical_root == expected_v2_root;
+    if !is_v1_root && !is_legacy_v2_root && !is_envelope_root {
         violations.push(format!(
             "audit.canonicalRoot `{canonical_root}` mismatches scope `{scope_kind}` \
-             (expected `{expected_v1_root}` or `{expected_v2_root}`)"
+             (expected `{expected_v1_root}`, `{expected_v2_root}`, or `{expected_env_root}`)"
         ));
     }
+    if is_envelope_root {
+        if !matches!(audit_mir_profile_version, Some(1 | 2)) {
+            violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires \
+                 `audit.mirProfileVersion` in {{1, 2}} (got {audit_mir_profile_version:?})"
+            ));
+        }
+        if spec_closure_sha256.is_none() {
+            violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires top-level \
+                 `spec_closure_sha256`"
+            ));
+        }
+        if ndjson_comparator {
+            violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` is unsupported under \
+                 `auditMode == \"ndjson_comparator\"`"
+            ));
+        }
+        match &candidate_features {
+            Some(feats) if feats.iter().any(|f| f == "refinement") => {}
+            _ => violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires \
+                 `candidate_features` to include `refinement`"
+            )),
+        }
+        for w in &spec_warnings {
+            if is_fatal_envelope_spec_warning(&w.code) {
+                violations.push(format!(
+                    "envelope receipt carries fatal `spec_warnings` entry `{}` on `{}`",
+                    w.code, w.declaration
+                ));
+            }
+        }
+    } else {
+        if audit_mir_profile_version.is_some() {
+            violations.push(format!(
+                "legacy `audit.canonicalRoot` `{canonical_root}` cannot carry \
+                 `audit.mirProfileVersion`"
+            ));
+        }
+        if spec_closure_sha256.is_some() {
+            violations.push(format!(
+                "legacy `audit.canonicalRoot` `{canonical_root}` cannot carry \
+                 `spec_closure_sha256`"
+            ));
+        }
+    }
+    let is_v1_semantics = is_v1_root || (is_envelope_root && audit_mir_profile_version == Some(1));
+    let is_v2_semantics =
+        is_legacy_v2_root || (is_envelope_root && audit_mir_profile_version == Some(2));
     let has_v2_assumption =
         assumptions.iter().any(|a| a.starts_with("experimental Profile v2 MIR semantics"));
-    if is_v2_root != has_v2_assumption {
+    if is_v2_semantics != has_v2_assumption {
         violations.push(format!(
             "audit.canonicalRoot `{canonical_root}` disagrees with Profile v2 `assumptions` \
              declaration"
@@ -1188,22 +1413,19 @@ fn parse_success_receipt(
     }
     let has_v1_assumption =
         assumptions.iter().any(|a| a.starts_with("experimental pointer-free MIR semantics"));
-    if is_v2_root && has_v1_assumption {
+    if is_v2_semantics && has_v1_assumption {
         violations.push(format!(
             "Profile v2 `audit.canonicalRoot` `{canonical_root}` cannot retain Profile v1 \
              pointer-free `assumptions`"
         ));
     }
-    if !has_unpinned_taint
-        && canonical_root == expected_v1_root
-        && !prov_summary.applicable
-        && !prov_summary.decoupled
+    if !has_unpinned_taint && is_v1_semantics && !prov_summary.applicable && !prov_summary.decoupled
     {
         violations.push(
             "pinned Profile v1 verification correspondence_provenance must omit `applicable: false`"
                 .into(),
         );
-    } else if !has_unpinned_taint && is_v2_root && prov_summary.applicable {
+    } else if !has_unpinned_taint && is_v2_semantics && prov_summary.applicable {
         violations.push(
             "Profile v2 verification expects correspondence_provenance.applicable == false".into(),
         );
@@ -1280,16 +1502,33 @@ fn parse_success_receipt(
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err("field `/audit/paranoidQuorum` must be a boolean".into()),
     };
-    let audit_spec_warnings = match audit.opt_array("specWarnings")? {
-        Some(arr) => parse_spec_warnings(
-            arr,
-            "/audit/specWarnings",
-            "audit.specWarnings",
-            unknown,
-            violations,
-        )?,
-        None => Vec::new(),
+    let (has_audit_spec_warnings, audit_spec_warnings) = match audit.opt_array("specWarnings")? {
+        Some(arr) => (
+            true,
+            parse_spec_warnings(
+                arr,
+                "/audit/specWarnings",
+                "audit.specWarnings",
+                unknown,
+                violations,
+            )?,
+        ),
+        None => (false, Vec::new()),
     };
+    if is_envelope_root {
+        if !has_top_spec_warnings {
+            violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires top-level \
+                 `spec_warnings` array"
+            ));
+        }
+        if !has_audit_spec_warnings {
+            violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires \
+                 `audit.specWarnings` array"
+            ));
+        }
+    }
     if audit_spec_warnings != spec_warnings {
         violations.push("top-level `spec_warnings` differs from `audit.specWarnings`".into());
     }
@@ -1324,6 +1563,51 @@ fn parse_success_receipt(
             sorry_used: uses_sorry_ax,
         };
         parse_ndjson_comparator_audit(&mut audit, &kernels, unknown, violations)?;
+    }
+    let specification_user_decls = match audit.opt_array("specificationUserDecls")? {
+        Some(arr) => Some(
+            arr.iter()
+                .enumerate()
+                .map(|(i, val)| {
+                    serde_json::from_value::<SpecUserDecl>(val.clone())
+                        .map_err(|e| format!("malformed `/audit/specificationUserDecls/{i}`: {e}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        None => None,
+    };
+    let specification_envelope = match audit.opt_obj("specificationEnvelope")? {
+        Some(obj) => Some(
+            serde_json::from_value::<SpecEnvelopeSummary>(Value::Object(obj.clone()))
+                .map_err(|e| format!("malformed `/audit/specificationEnvelope`: {e}"))?,
+        ),
+        None => None,
+    };
+    if is_envelope_root {
+        match (&specification_user_decls, &specification_envelope) {
+            (Some(decls), Some(env_sum)) => {
+                if let Err(msg) = validate_spec_envelope_metadata(decls, env_sum) {
+                    violations.push(format!("envelope `audit` metadata invalid: {msg}"));
+                }
+                if !env_sum.refutations.is_empty() {
+                    violations.push(format!(
+                        "verified receipt carries non-empty \
+                         `audit.specificationEnvelope.refutations` ({:?}); UB-refutation entries \
+                         witness reachable UB rather than UB-freedom",
+                        env_sum.refutations
+                    ));
+                }
+            }
+            _ => violations.push(format!(
+                "envelope `audit.canonicalRoot` `{canonical_root}` requires \
+                 `audit.specificationUserDecls` and `audit.specificationEnvelope`"
+            )),
+        }
+    } else if specification_user_decls.is_some() || specification_envelope.is_some() {
+        violations.push(format!(
+            "legacy `audit.canonicalRoot` `{canonical_root}` cannot carry \
+             `specificationUserDecls` or `specificationEnvelope`"
+        ));
     }
     for extra in ["moduleIdentities", "toolchain"] {
         audit.mark_visited(extra);
@@ -1435,6 +1719,7 @@ fn parse_success_receipt(
         capture_binary_sha256,
         model_manifest_sha256,
         specification_manifest_sha256,
+        spec_closure_sha256,
         sha256_locked,
         sha256_recorded,
         unhashed,
@@ -1498,6 +1783,8 @@ fn parse_success_receipt(
         shards,
         unstable_features,
         stabilized_features_present,
+        specification_user_decls,
+        specification_envelope,
     })
 }
 
@@ -2299,7 +2586,8 @@ fn parse_u64_list(arr: &[Value], ptr: &str) -> Result<Vec<u64>, String> {
     arr.iter()
         .enumerate()
         .map(|(i, val)| {
-            val.as_u64().ok_or_else(|| format!("element `{ptr}/{i}` must be a non-negative integer"))
+            val.as_u64()
+                .ok_or_else(|| format!("element `{ptr}/{i}` must be a non-negative integer"))
         })
         .collect()
 }
@@ -2358,9 +2646,8 @@ fn parse_shards(
     let mut cyclic_shard_sccs = 0u64;
     let mut cursor = 0u64;
     for (i, val) in shards_arr.iter().enumerate() {
-        let entry_obj = val
-            .as_object()
-            .ok_or_else(|| format!("shards.shards[{i}] must be a JSON object"))?;
+        let entry_obj =
+            val.as_object().ok_or_else(|| format!("shards.shards[{i}] must be a JSON object"))?;
         let ptr = format!("/shards/shards/{i}");
         let mut sc = ObjectCursor::nested(&ptr, entry_obj);
         let shard_idx = sc.req_u64("shard_idx")?;
@@ -2493,9 +2780,8 @@ fn parse_shards(
         ));
     }
     if cursor != total_bodies {
-        violations.push(format!(
-            "shards cover {cursor} bodies != shards.total_bodies ({total_bodies})"
-        ));
+        violations
+            .push(format!("shards cover {cursor} bodies != shards.total_bodies ({total_bodies})"));
     }
     c.collect_unrecognized(unknown);
     Ok(ReceiptShardsManifest {
@@ -4208,7 +4494,8 @@ pub(crate) mod tests {
         // Unpaired `capture_shards_sha256` / `shards` fail closed.
         let mut missing_shards = valid.clone();
         missing_shards.as_object_mut().unwrap().remove("shards");
-        let env = parse_and_validate_receipt(&serde_json::to_vec(&missing_shards).unwrap()).unwrap();
+        let env =
+            parse_and_validate_receipt(&serde_json::to_vec(&missing_shards).unwrap()).unwrap();
         assert!(env.invariant_violations.iter().any(|v| v.contains("capture_shards_sha256")));
 
         let mut missing_hash = valid.clone();
@@ -4468,5 +4755,204 @@ pub(crate) mod tests {
         let env = parse_and_validate_receipt_with_max_bytes(&over_default, 256 * 1024 * 1024)
             .expect("raised cap must parse receipt larger than 64 MiB");
         assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+    }
+
+    pub fn sample_envelope_v2_json() -> Value {
+        let mut r = sample_success_json();
+        let h = "b".repeat(64);
+        r["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        r["spec_closure_sha256"] = json!(h);
+        r["correspondence_provenance"] = json!({
+            "applicable": false,
+            "reason": "Profile v2 decoupled"
+        });
+        r["assumptions"] = json!([
+            "faithful pinned compiler capture",
+            "experimental Profile v2 MIR semantics: caller memory",
+            "Lean kernel and admitted foundation",
+            "intact compiler and verification environment"
+        ]);
+        r["audit"]["canonicalRoot"] = json!("Trusted.Framework.CrateMirEnvelopeTheorem");
+        r["audit"]["mirProfileVersion"] = json!(2);
+        r["audit"]["specWarnings"] = json!([]);
+        r["audit"]["specificationUserDecls"] = json!([
+            { "module": "Spec", "name": "Spec.specs", "kind": "def" }
+        ]);
+        r["audit"]["specificationEnvelope"] = json!({
+            "entries": [{
+                "identity": "rust-path-v1::zero",
+                "is_unsafe": false,
+                "terminates": true,
+                "no_unwind": true,
+                "no_abort": true,
+                "require_inhabited": true
+            }],
+            "stubs": [],
+            "refutations": [],
+            "claim_shapes": ["forallSafety"],
+            "gaps": ["unbridgedSemantics(mir_profile_v2)"],
+            "law_heads": [],
+            "has_step_bounds": false
+        });
+        r
+    }
+
+    #[test]
+    fn validates_6_canonical_roots_and_envelope_receipt_invariants() {
+        let ok =
+            parse_and_validate_receipt(&serde_json::to_vec(&sample_envelope_v2_json()).unwrap())
+                .unwrap();
+        assert!(ok.invariant_violations.is_empty(), "{:?}", ok.invariant_violations);
+        assert!(ok.unrecognized_fields.is_empty(), "{:?}", ok.unrecognized_fields);
+
+        let mut unit_env = sample_envelope_v2_json();
+        unit_env["scope"] = json!({ "kind": "selected_unit", "roots": ["zero"] });
+        unit_env["status"] = json!("selected_unit_verified");
+        unit_env["spec_closure_sha256"] = json!("c".repeat(64));
+        unit_env["audit"]["canonicalRoot"] = json!("Trusted.Framework.UnitMirEnvelopeTheorem");
+        let ok_unit = parse_and_validate_receipt(&serde_json::to_vec(&unit_env).unwrap()).unwrap();
+        assert!(ok_unit.invariant_violations.is_empty(), "{:?}", ok_unit.invariant_violations);
+
+        for bad_versioned in [
+            "Trusted.Framework.CrateMirEnvelopeTheoremV1",
+            "Trusted.Framework.CrateMirEnvelopeTheoremV2",
+        ] {
+            let mut bad = sample_envelope_v2_json();
+            bad["audit"]["canonicalRoot"] = json!(bad_versioned);
+            let e_ver = parse_and_validate_receipt(&serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(
+                e_ver.invariant_violations.iter().any(|v| v.contains("mismatches scope")),
+                "{bad_versioned}: {:?}",
+                e_ver.invariant_violations
+            );
+        }
+
+        let mut no_sc = sample_envelope_v2_json();
+        no_sc.as_object_mut().unwrap().remove("spec_closure_sha256");
+        let e1 = parse_and_validate_receipt(&serde_json::to_vec(&no_sc).unwrap()).unwrap();
+        assert!(e1.invariant_violations.iter().any(|v| v.contains("spec_closure_sha256")));
+
+        let mut no_ref = sample_envelope_v2_json();
+        no_ref["candidate_features"] = json!(["mir_semantics"]);
+        let e2 = parse_and_validate_receipt(&serde_json::to_vec(&no_ref).unwrap()).unwrap();
+        assert!(e2.invariant_violations.iter().any(|v| v.contains("refinement")));
+
+        // Stripping `spec_warnings`, `audit.specWarnings`, or both on an
+        // envelope receipt must fail validation instead of passing vacuously.
+        let mut no_audit_sw = sample_envelope_v2_json();
+        no_audit_sw["audit"].as_object_mut().unwrap().remove("specWarnings");
+        let e_no_asw =
+            parse_and_validate_receipt(&serde_json::to_vec(&no_audit_sw).unwrap()).unwrap();
+        assert!(
+            e_no_asw.invariant_violations.iter().any(|v| v.contains("audit.specWarnings")),
+            "{:?}",
+            e_no_asw.invariant_violations
+        );
+
+        let mut no_top_sw = sample_envelope_v2_json();
+        no_top_sw.as_object_mut().unwrap().remove("spec_warnings");
+        let e_no_tsw =
+            parse_and_validate_receipt(&serde_json::to_vec(&no_top_sw).unwrap()).unwrap();
+        assert!(
+            e_no_tsw.invariant_violations.iter().any(|v| v.contains("spec_warnings")),
+            "{:?}",
+            e_no_tsw.invariant_violations
+        );
+
+        let mut no_both_sw = sample_envelope_v2_json();
+        no_both_sw.as_object_mut().unwrap().remove("spec_warnings");
+        no_both_sw["audit"].as_object_mut().unwrap().remove("specWarnings");
+        let e_no_bsw =
+            parse_and_validate_receipt(&serde_json::to_vec(&no_both_sw).unwrap()).unwrap();
+        assert!(
+            e_no_bsw.invariant_violations.iter().any(|v| v.contains("spec_warnings"))
+                && e_no_bsw.invariant_violations.iter().any(|v| v.contains("audit.specWarnings")),
+            "{:?}",
+            e_no_bsw.invariant_violations
+        );
+
+        let mut fatal_warn = sample_envelope_v2_json();
+        let warn = json!([{
+            "code": "unsatisfiable_safety",
+            "declaration": "Spec.specs",
+            "message": "unsatisfiable"
+        }]);
+        fatal_warn["spec_warnings"] = warn.clone();
+        fatal_warn["audit"]["specWarnings"] = warn;
+        let e3 = parse_and_validate_receipt(&serde_json::to_vec(&fatal_warn).unwrap()).unwrap();
+        assert!(e3.invariant_violations.iter().any(|v| v.contains("unsatisfiable_safety")));
+
+        let mut trunc_warn = sample_envelope_v2_json();
+        let twarn = json!([{
+            "code": "vacuity_check_truncated",
+            "declaration": "Spec.specs",
+            "message": "truncated"
+        }]);
+        trunc_warn["spec_warnings"] = twarn.clone();
+        trunc_warn["audit"]["specWarnings"] = twarn;
+        let e3b = parse_and_validate_receipt(&serde_json::to_vec(&trunc_warn).unwrap()).unwrap();
+        assert!(e3b.invariant_violations.iter().any(|v| v.contains("vacuity_check_truncated")));
+
+        let mut advisory_warn = sample_envelope_v2_json();
+        let awarn = json!([{
+            "code": "unused_spec_binding",
+            "declaration": "Spec.helper",
+            "message": "unused"
+        }]);
+        advisory_warn["spec_warnings"] = awarn.clone();
+        advisory_warn["audit"]["specWarnings"] = awarn;
+        let ok_adv =
+            parse_and_validate_receipt(&serde_json::to_vec(&advisory_warn).unwrap()).unwrap();
+        assert!(ok_adv.invariant_violations.is_empty(), "{:?}", ok_adv.invariant_violations);
+
+        let mut with_refut = sample_envelope_v2_json();
+        with_refut["audit"]["specificationEnvelope"]["refutations"] =
+            json!(["rust-path-v1::bad_ub"]);
+        let e_refut =
+            parse_and_validate_receipt(&serde_json::to_vec(&with_refut).unwrap()).unwrap();
+        assert!(e_refut.invariant_violations.iter().any(|v| v.contains("refutations")));
+
+        let mut ndjson_env = sample_ndjson_success_json();
+        ndjson_env["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        ndjson_env["spec_closure_sha256"] = json!("b".repeat(64));
+        ndjson_env["audit"]["canonicalRoot"] = json!("Trusted.Framework.CrateMirEnvelopeTheorem");
+        ndjson_env["audit"]["mirProfileVersion"] = json!(2);
+        ndjson_env["audit"]["specificationUserDecls"] = json!([
+            { "module": "Spec", "name": "Spec.specs", "kind": "def" }
+        ]);
+        ndjson_env["audit"]["specificationEnvelope"] =
+            sample_envelope_v2_json()["audit"]["specificationEnvelope"].clone();
+        let e4 = parse_and_validate_receipt(&serde_json::to_vec(&ndjson_env).unwrap()).unwrap();
+        assert!(e4.invariant_violations.iter().any(|v| v.contains("ndjson_comparator")));
+
+        let mut env_v1 = sample_success_json();
+        env_v1["candidate_features"] = json!(["mir_semantics", "refinement"]);
+        env_v1["spec_closure_sha256"] = json!("b".repeat(64));
+        env_v1["assumptions"] = json!([
+            "faithful pinned compiler capture",
+            "experimental pointer-free MIR semantics",
+            "Lean kernel and admitted foundation",
+            "intact compiler and verification environment"
+        ]);
+        env_v1["audit"]["canonicalRoot"] = json!("Trusted.Framework.CrateMirEnvelopeTheorem");
+        env_v1["audit"]["mirProfileVersion"] = json!(1);
+        env_v1["audit"]["specWarnings"] = json!([]);
+        env_v1["audit"]["specificationUserDecls"] = json!([
+            { "module": "Spec", "name": "Spec.specs", "kind": "def" }
+        ]);
+        env_v1["audit"]["specificationEnvelope"] =
+            sample_envelope_v2_json()["audit"]["specificationEnvelope"].clone();
+        let ok_v1 = parse_and_validate_receipt(&serde_json::to_vec(&env_v1).unwrap()).unwrap();
+        assert!(ok_v1.invariant_violations.is_empty(), "{:?}", ok_v1.invariant_violations);
+
+        let mut bad_ver = sample_envelope_v2_json();
+        bad_ver["audit"]["mirProfileVersion"] = json!(3);
+        let e_ver3 = parse_and_validate_receipt(&serde_json::to_vec(&bad_ver).unwrap()).unwrap();
+        assert!(e_ver3.invariant_violations.iter().any(|v| v.contains("mirProfileVersion")));
+
+        let mut legacy_extra = sample_success_json();
+        legacy_extra["spec_closure_sha256"] = json!("d".repeat(64));
+        let e5 = parse_and_validate_receipt(&serde_json::to_vec(&legacy_extra).unwrap()).unwrap();
+        assert!(e5.invariant_violations.iter().any(|v| v.contains("spec_closure_sha256")));
     }
 }

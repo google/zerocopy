@@ -88,11 +88,12 @@ verification input (request, sources, proofs, shard plan, the selected tools,
 or the running `cargo-anneal`), holds only entries that `verify` produces
 (each with the expected file or directory type), and, unless empty, carries
 that marker; anything else is refused before verification starts. Before
-running, `verify` removes an earlier `result.json` and `lean-lib/` from the
-destination, so a failing rerun never leaves earlier success evidence behind.
-The new artifacts are written to a sibling directory first, and the old
-directory is removed only after they are complete. With `--manifest-path`, a
-destination inside the package or `--proof-dir` is left out of source
+running, `verify` removes an earlier `result.json`, `lean-lib/`, and
+`spec-surface.golden.json` from the destination, so a failing rerun never leaves
+earlier success evidence behind. The new artifacts are written to a sibling
+directory first, and the old directory is removed only after they are complete.
+With `--manifest-path`, a destination inside the package or `--proof-dir` is
+left out of source
 discovery, so a rerun does not pick up its own artifacts, but one holding the
 root file of any package target is refused, as is any existing destination
 when the package targets cannot be listed.
@@ -113,13 +114,24 @@ which excludes local impls of those traits only after proving them unreachable
 from all verified bodies (items containing `unsafe` code or inline assembly
 stay required) and discloses them in Receipt v3 `excluded_items` and
 `assumptions`, while Lean's `CrateTheorem` checks every captured body), and
-list the `specification` and `proof` Lean modules under `proof.sources`. For a
-Cargo crate with a single library or binary target and no required normal or
-build dependencies (dev-dependencies and inactive optional dependencies are
+list the `specification` and `proof` Lean modules under `proof.sources`.
+Optionally set `proof.spec_closure` to a clean relative
+`spec-surface.golden.json` (or `<name>.spec-surface.golden.json`) path inside
+`proof.source_root` to verify a structured `Trusted.Framework.MirEnvelopeSpec`
+against `Trusted.Framework.{Crate,Unit}MirEnvelopeTheorem`: `verify` checks
+strict duplicate-free JSON on the root golden and every companion
+`.spec-surface.golden.json` listed in `imported_spec_modules`, matches their
+reconstructed source lines and SHA-256 digests byte-for-byte against the
+compiled `specification` modules, cross-checks `user_declarations` and
+`envelope_summary` against `TrustedBoundary`'s audited metadata, rejects
+non-empty `refutations` and fatal envelope warnings (`unsatisfiable_safety`,
+`vacuity_check_truncated`), and binds `spec_closure_sha256` into the receipt.
+For a Cargo crate with a single library or binary target and no required normal
+or build dependencies (dev-dependencies and inactive optional dependencies are
 ignored), `--manifest-path <Cargo.toml> --proof-dir <dir>` (with optional
 `--no-default-features`, `--features <list>`, `--all-features`,
 `--panic unwind|abort`, `--overflow-checks`, `--exclude-trait <trait>`,
-`--select <path>`, and `--instantiate <JSON>`) constructs the same request
+`--select <path>`, and `--instantiate <JSON>`) constructs the legacy request
 automatically.
 
 The `--manifest-path` shortcut fails closed on Cargo configuration that could
@@ -422,6 +434,17 @@ cargo anneal verify rustc /path/to/src/lib.rs \
   --select module::function --artifacts /path/to/evidence
 ```
 
+Pass `--spec-closure /path/to/spec-surface.golden.json` (with each imported
+`specification` module's `<name>.spec-surface.golden.json` companion at the
+relative `golden_path` declared in `imported_spec_modules`, resolved next to the
+root golden or as a sibling `<SpecFile>.spec-surface.golden.json`) to select the
+structured `Trusted.Framework.{Crate,Unit}MirEnvelopeTheorem` root in
+`verify rustc`. `verify rustc` stages the root golden and companions into
+`<artifacts>/authored/` alongside `<artifacts>/spec-surface.golden.json` and
+writes `proof.spec_closure` into the retained `<artifacts>/request.json` so
+replaying `verify --request <artifacts>/request.json` reproduces the same
+envelope claim.
+
 `verify rustc` dereferences symlinks when staging regular source files so
 symlinked runfiles trees work directly, while still rejecting special files and
 concurrent source edits. Additional flags support build-system and custom
@@ -512,7 +535,9 @@ Run `cargo anneal inspect <receipt.json>` (including under
 `--no-default-features`) to validate Receipt Schema v3 cross-checks, compute the
 6-axis assurance profile, compare two receipts with `--diff <BASE> <HEAD>`
 (`--no-regressions`), or verify local retained artifact hashes with
-`--verify-artifacts <DIR>`. Bare single-receipt `inspect` fails closed on
+`--verify-artifacts <DIR>` (including retained `spec-surface.golden.json` and
+companion `.spec-surface.golden.json` artifacts when `spec_closure_sha256` is
+present). Bare single-receipt `inspect` fails closed on
 failed, tainted, or warn-mode extension receipts (`exit 1`, or `exit 2` with
 `--unknown-fields deny`). Under `--diff <BASE> <HEAD>`, invariant violations
 and default warn-mode extension fields also fail closed (`exit 1`, or `exit 2`
