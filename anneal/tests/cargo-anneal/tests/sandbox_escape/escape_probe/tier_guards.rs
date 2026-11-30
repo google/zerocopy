@@ -6,8 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Tier 2 seccomp-BPF syscall guards and Tier 1 capability and `/dev` tmpfs
-//! quota checks exercised by the child escape probe.
+//! Tier 2 seccomp-BPF syscall guards, Tier 1 capability and tmpfs quota
+//! checks, and standalone Tier 1 / Tier 2 / `PureKernel` filter tests.
 
 use super::*;
 
@@ -146,4 +146,155 @@ pub(super) fn check_tier_specific_escape_guards(tier: &str, violations: &mut Vec
             failures.push("Tier 1 /dev tmpfs accepted 256 KiB write (uncapped)".to_string());
         }
     }
+}
+
+fn check_tier_guard_child(tier: &str) {
+    let chk_err = |name: &str, want: i32, probe: &mut dyn FnMut() -> i64| {
+        // SAFETY: `__errno_location` returns the current thread's writable
+        // `errno` slot; zeroing it before each probe prevents a stale `errno`
+        // from an earlier syscall from satisfying a later check.
+        unsafe { *libc::__errno_location() = 0 };
+        let rc = probe();
+        let err = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!(rc, -1, "{tier}/{name} unexpectedly succeeded: {rc}");
+        assert_eq!(err, Some(want), "{tier}/{name}");
+    };
+    let eperm = |name: &str, probe: &mut dyn FnMut() -> i64| chk_err(name, libc::EPERM, probe);
+    // SAFETY: benign probe syscalls against valid stack buffers, stdout, or
+    // self/parent PIDs inside a disposable sandboxed child process.
+    unsafe {
+        if tier == "pure_kernel" {
+            let mut p = [0i32; 2];
+            eperm("pk_fcntl", &mut || libc::fcntl(1, libc::F_GETFD) as i64);
+            eperm("pk_pipe2", &mut || libc::syscall(libc::SYS_pipe2, p.as_mut_ptr(), 0) as i64);
+            let pk_w = CString::new(format!("{}/pk_w", env::var("TMPDIR").unwrap())).unwrap();
+            let wr = libc::O_WRONLY | libc::O_CREAT;
+            eperm("pk_openw", &mut || {
+                libc::openat(libc::AT_FDCWD, pk_w.as_ptr(), wr, 0o600) as i64
+            });
+            println!("PURE_KERNEL_OK");
+            return;
+        }
+        // Re-apply current `RLIMIT_NOFILE` and pass `UFFD_USER_MODE_ONLY` so
+        // both probes succeed natively without seccomp instead of kernel EPERM.
+        const UFFD_USER_MODE_ONLY: libc::c_long = 1;
+        let (me, ppid, tid) = (libc::getpid(), libc::getppid(), libc::syscall(libc::SYS_gettid));
+        let mut rlim: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::prlimit(0, libc::RLIMIT_NOFILE, std::ptr::null(), &mut rlim), 0);
+        let mut fl: libc::flock = std::mem::zeroed();
+        fl.l_type = libc::F_RDLCK as i16;
+        let rl_ptr = &rlim as *const libc::rlimit;
+        eperm("ptrace", &mut || libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) as i64);
+        eperm("bpf", &mut || libc::syscall(libc::SYS_bpf, 0, 0, 0) as i64);
+        eperm("perf", &mut || libc::syscall(libc::SYS_perf_event_open, 0, 0, -1, -1, 0) as i64);
+        eperm("uffd", &mut || libc::syscall(libc::SYS_userfaultfd, UFFD_USER_MODE_ONLY) as i64);
+        eperm("keyctl", &mut || libc::syscall(libc::SYS_keyctl, 0, 0, 0, 0, 0) as i64);
+        eperm("vm_readv", &mut || {
+            libc::syscall(libc::SYS_process_vm_readv, me, 0, 0, 0, 0, 0) as i64
+        });
+        eperm("setrlimit", &mut || {
+            libc::syscall(libc::SYS_setrlimit, libc::RLIMIT_NOFILE, rl_ptr) as i64
+        });
+        eperm("prlimit_set", &mut || {
+            libc::prlimit(0, libc::RLIMIT_NOFILE, rl_ptr, std::ptr::null_mut()) as i64
+        });
+        eperm("prctl", &mut || {
+            libc::syscall(libc::SYS_prctl, libc::PR_GET_DUMPABLE, 0, 0, 0, 0) as i64
+        });
+        eperm("inet6", &mut || libc::socket(libc::AF_INET6, libc::SOCK_DGRAM, 0) as i64);
+        eperm("unshare", &mut || libc::unshare(libc::CLONE_NEWUSER) as i64);
+        eperm("f_getlk", &mut || libc::fcntl(1, libc::F_GETLK, &mut fl) as i64);
+        chk_err("clone3", libc::ENOSYS, &mut || {
+            libc::syscall(libc::SYS_clone3, 0usize, 0usize) as i64
+        });
+        assert_eq!(libc::syscall(libc::SYS_tgkill, me, tid, 0), 0, "{tier}/tgkill self");
+        assert!(libc::fcntl(1, libc::F_GETFL) >= 0, "{tier}/F_GETFL");
+        let dfd = libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 0);
+        assert!(dfd >= 0 && libc::close(dfd) == 0, "{tier}/F_DUPFD_CLOEXEC");
+        let mut si: libc::sysinfo = std::mem::zeroed();
+        assert_eq!(libc::syscall(libc::SYS_sysinfo, &mut si), 0, "{tier}/sysinfo");
+        let (mut cpu, mut node) = (0u32, 0u32);
+        assert_eq!(libc::syscall(libc::SYS_getcpu, &mut cpu, &mut node, 0usize), 0);
+        let (ts, mut rts): (libc::timespec, _) = (std::mem::zeroed(), std::mem::zeroed());
+        assert_eq!(libc::clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &ts, std::ptr::null_mut()), 0);
+        assert_eq!(libc::clock_getres(libc::CLOCK_MONOTONIC, &mut rts), 0);
+        let (mut rb, mut uts) = (0u8, std::mem::zeroed::<libc::utsname>());
+        assert_eq!(libc::syscall(libc::SYS_getrandom, &mut rb as *mut u8, 1usize, 0u32), 1);
+        assert_eq!(libc::uname(&mut uts), 0);
+        let d1 = libc::dup(1);
+        assert!(d1 >= 0 && libc::dup3(1, d1, libc::O_CLOEXEC) == d1 && libc::close(d1) == 0);
+        if tier == "tier1" {
+            let st = fs::read_to_string("/proc/self/status").unwrap();
+            let ok = st.contains("\nCapBnd:\t0000000000000000\n") && st.contains("\nSeccomp:\t2\n");
+            assert!(ok, "{st}");
+            // Positive control: small writes to `/` succeed on the writable
+            // root tmpfs, while a 17 MiB write exceeds the 16 MiB cap (ENOSPC).
+            fs::write("/root_ok", b"ok").unwrap();
+            fs::remove_file("/root_ok").unwrap();
+            let fill_err = fs::write("/root_fill", vec![0u8; 17 << 20]).unwrap_err();
+            assert_eq!(
+                fill_err.raw_os_error(),
+                Some(libc::ENOSPC),
+                "expected ENOSPC on 17 MiB root tmpfs write, got {fill_err}"
+            );
+        } else {
+            let mut old: libc::rlimit = std::mem::zeroed();
+            eperm("prlimit(ppid)", &mut || {
+                libc::prlimit(ppid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut old) as i64
+            });
+        }
+        println!("TIER_GUARD_OK:{tier}");
+    }
+}
+
+#[test]
+fn tier_guards_enforce_tier1_seccomp_rootfs_and_tier2_syscall_filters() {
+    use cargo_anneal::sandbox::SeccompProfile;
+    if let Ok(t) = env::var("ANNEAL_TIER_GUARDS_PROBE") {
+        return check_tier_guard_child(&t);
+    }
+    let (exe, dir) =
+        (fs::canonicalize(env::current_exe().unwrap()).unwrap(), tempfile::tempdir().unwrap());
+    let exe_dir = exe.parent().unwrap().to_path_buf();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (in_d, out_d, tmp_d) = (base.join("in"), base.join("out"), base.join("tmp"));
+    [&in_d, &out_d, &tmp_d].iter().for_each(|d| create_dir_mode(d, 0o700).unwrap());
+    let t1 = force_tier1_runtime(&exe, &exe_dir).unwrap();
+    let t2 = force_tier2_runtime(&exe, &exe_dir).unwrap();
+    let ro = vec![MountSpec { host: in_d, child: PathBuf::from("/work/in") }];
+    let rw_out = MountSpec { host: out_d.clone(), child: PathBuf::from("/work/out") };
+    let rw_tmp = MountSpec { host: tmp_d, child: PathBuf::from("/work/tmp") };
+    let mod_path = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+    let test_name =
+        format!("{mod_path}::tier_guards_enforce_tier1_seccomp_rootfs_and_tier2_syscall_filters");
+    let pol = |tier: &str| SandboxPolicy {
+        exec_bin: exe.clone(),
+        args: vec!["--exact".into(), test_name.clone(), "--nocapture".into()],
+        ro_mounts: ro.clone(),
+        rw_out: rw_out.clone(),
+        rw_tmp: rw_tmp.clone(),
+        child_cwd: None,
+        extra_env: BTreeMap::from([("ANNEAL_TIER_GUARDS_PROBE".into(), tier.into())]),
+        timeout: Duration::from_secs(30),
+    };
+    for (tier, rt) in [("tier1", &t1), ("tier2", &t2)] {
+        let out = rt.execute(&pol(tier)).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{tier}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            stdout.contains(&format!("TIER_GUARD_OK:{tier}")),
+            "{tier}: child probe did not emit sentinel; stdout={stdout}"
+        );
+    }
+    let pk_stdout = out_d.join("pk_stdout.txt");
+    let pk = t2
+        .execute_stdout_to_file_with_profile(
+            &pol("pure_kernel"),
+            &pk_stdout,
+            4096,
+            SeccompProfile::PureKernel,
+        )
+        .unwrap();
+    assert!(pk.status.success(), "pk: {}", String::from_utf8_lossy(&pk.stderr));
+    assert!(fs::read_to_string(&pk_stdout).unwrap().contains("PURE_KERNEL_OK"));
 }
