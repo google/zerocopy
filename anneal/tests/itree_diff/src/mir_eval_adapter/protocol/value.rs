@@ -99,3 +99,87 @@ fn parse_bits_string(raw: &str) -> Result<u128, String> {
         trimmed.parse::<u128>().map_err(|e| format!("parse decimal bits {raw:?}: {e}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_eval_val_ptr_handles_alloc_offset_bounds_and_return_shape() {
+        let ptr = |alloc_id, offset_bytes| RawEvalVal::Ptr(RawEvalPtr { alloc_id, offset_bytes });
+        let usize_val = |bits| Ok(Some(TraceVal::Scalar { kind: IntKind::Usize, bits }));
+        for shape in [None, Some(&ReturnShape::OpaquePtr)] {
+            assert_eq!(convert_eval_val(ptr(Some(1), isize::MAX as u64), shape), usize_val(1));
+            assert_eq!(convert_eval_val(ptr(Some(1), (isize::MAX as u64) + 1), shape), Ok(None));
+            assert_eq!(convert_eval_val(ptr(None, 0), shape), usize_val(0));
+            assert_eq!(convert_eval_val(ptr(None, 8), shape), usize_val(1));
+        }
+        assert_eq!(convert_eval_val(ptr(Some(1), 0), Some(&ReturnShape::Unit)), Ok(None));
+        assert_eq!(convert_eval_val(ptr(None, 0), Some(&ReturnShape::Unit)), Ok(None));
+    }
+
+    #[test]
+    fn convert_eval_val_ordering_maps_known_variants_and_rejects_unknown() {
+        for (raw, expected) in [
+            ("less", OrderingVal::Less),
+            ("Less", OrderingVal::Less),
+            ("equal", OrderingVal::Equal),
+            ("Equal", OrderingVal::Equal),
+            ("greater", OrderingVal::Greater),
+            ("Greater", OrderingVal::Greater),
+        ] {
+            assert_eq!(
+                convert_eval_val(RawEvalVal::Ordering(raw.into()), None),
+                Ok(Some(TraceVal::Ordering { value: expected }))
+            );
+        }
+        let err = convert_eval_val(RawEvalVal::Ordering("bogus".into()), None).unwrap_err();
+        assert!(err.contains("unknown Ordering variant"), "{err}");
+    }
+
+    #[test]
+    fn convert_eval_val_enum_and_parse_bits_string_cover_reprs_radices_and_bounds() {
+        let zst = RawEvalVal::EnumVal {
+            ty: Some(RawEvalEnumTy {
+                discriminants: vec!["7".into()],
+                tag_repr: Some(RawEvalTagRepr::ZeroSized),
+            }),
+            variant: 0,
+        };
+        assert_eq!(
+            convert_eval_val(zst, None),
+            Ok(Some(TraceVal::Enum {
+                type_name: String::new(),
+                variant_name: String::new(),
+                variant_index: 0,
+                discriminant: 7,
+                tag_bytes: Some(0),
+            }))
+        );
+
+        let u8_enum = |variant| RawEvalVal::EnumVal {
+            ty: Some(RawEvalEnumTy {
+                discriminants: vec!["0x1f".into(), "0X2A".into()],
+                tag_repr: Some(RawEvalTagRepr::Scalar { width: "i8".into() }),
+            }),
+            variant,
+        };
+        assert_eq!(
+            convert_eval_val(u8_enum(1), None),
+            Ok(Some(TraceVal::Enum {
+                type_name: String::new(),
+                variant_name: String::new(),
+                variant_index: 1,
+                discriminant: 0x2a,
+                tag_bytes: Some(1),
+            }))
+        );
+        let err = convert_eval_val(u8_enum(2), None).unwrap_err();
+        assert!(err.contains("out-of-bounds EnumVal variant"), "{err}");
+
+        assert_eq!(parse_bits_string(" 0x1f "), Ok(0x1f));
+        assert_eq!(parse_bits_string(" 0X2A "), Ok(0x2a));
+        assert_eq!(parse_bits_string(" 42 "), Ok(42));
+        assert!(parse_bits_string("0xZZ").is_err());
+    }
+}
