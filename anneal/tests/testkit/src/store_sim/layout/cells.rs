@@ -123,3 +123,72 @@ impl ElfStoreBuilder<'_> {
         Ok(cells_dir)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{store_sim::inspect_elf64, workspace::WorkspaceBuilder};
+
+    fn check_elf(
+        path: &Path,
+        shared: bool,
+        interp: Option<&str>,
+        needed: &[&str],
+        runpath: Option<&str>,
+        rpath: Option<&str>,
+    ) {
+        let raw = fs::read(path).unwrap();
+        let e_type = u16::from_le_bytes([raw[16], raw[17]]);
+        assert_eq!(e_type, if shared { 3 } else { 2 }, "{}", path.display());
+        let info = inspect_elf64(path).unwrap();
+        assert!(info.is_executable_or_dyn, "{}", path.display());
+        assert_eq!(info.pt_interp.as_deref(), interp, "{}", path.display());
+        let exp_needed: Vec<String> = needed.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(info.dt_needed, exp_needed, "{}", path.display());
+        assert_eq!(info.dt_runpath.as_deref(), runpath, "{}", path.display());
+        assert_eq!(info.dt_rpath.as_deref(), rpath, "{}", path.display());
+    }
+
+    #[test]
+    fn stage_five_cells_writes_expected_elf_headers_and_dynamic_tags() {
+        let mut ws = WorkspaceBuilder::new("anneal-cells-", Duration::from_secs(5)).unwrap();
+        let cells = ElfStoreBuilder::new(&mut ws, true)
+            .stage_five_cells(Path::new("/store/ld-linux.so.2"), Path::new("/store/zlib/lib"))
+            .unwrap();
+        assert!(cells.ends_with("0006-elf-cells"));
+
+        let mid = cells.join("mid");
+        let mid_s = mid.to_str().unwrap();
+        let pair = format!("{mid_s}:/store/zlib/lib");
+
+        check_elf(&cells.join("lib/libz.so.1"), true, None, &[], None, None);
+        check_elf(&cells.join("mid/libmid_runpath.so"), true, None, &["libz.so.1"], None, None);
+        check_elf(
+            &cells.join("mid/libmid_with_runpath.so"),
+            true,
+            None,
+            &["libz.so.1"],
+            Some(mid_s),
+            None,
+        );
+
+        let loader = Some("/store/ld-linux.so.2");
+        let cases = [
+            ("bin/cell1-consumer", &["libmid_runpath.so"][..], Some(pair.as_str()), None),
+            ("bin/cell2-consumer", &["libmid_with_runpath.so"][..], None, Some(pair.as_str())),
+            ("bin/cell3-consumer", &["libmid_runpath.so"][..], None, Some(pair.as_str())),
+            (
+                "bin/cell4-consumer",
+                &["libz.so.1", "libmid_runpath.so"][..],
+                Some(pair.as_str()),
+                None,
+            ),
+            ("bin/cell5-consumer", &["libz.so.1"][..], Some("$ORIGIN/../lib"), None),
+        ];
+        for (rel, needed, runpath, rpath) in cases {
+            check_elf(&cells.join(rel), false, loader, needed, runpath, rpath);
+        }
+    }
+}
