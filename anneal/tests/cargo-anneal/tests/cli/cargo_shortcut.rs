@@ -133,3 +133,130 @@ fn run_cargo_shortcut_probe(
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     (output, receipt)
 }
+
+fn mk(d: &Path, n: &str, toml: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+    let p = d.join(n);
+    for (rel, body) in files {
+        let f = p.join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, body).unwrap();
+    }
+    std::fs::write(
+        p.join("Cargo.toml"),
+        format!("[package]\nname=\"my-pkg\"\nversion=\"0.1.0\"\nedition=\"2024\"\n{toml}"),
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn cargo_shortcut_feature_flags_and_dependency_rejections() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let b = &[("src/lib.rs", &b""[..]), ("proof/Spec.lean", b"-- ok\n")];
+    let f = "[features]\ndefault=[\"std\"]\nstd=[]\ni128=[]\next=[\"i128\"]\n";
+    let pkg = mk(r, "fp", f, b);
+    for (i, (extra, want)) in [
+        (&["--no-default-features"][..], &[][..]),
+        (&["--no-default-features", "--features", "ext"], &["ext", "i128"]),
+        (
+            &["--no-default-features", "--features", "ext,std", "--features", "i128"],
+            &["ext", "i128", "std"],
+        ),
+        (&["--no-default-features", "--all-features"], &["default", "ext", "i128", "std"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev = r.join(format!("ev-ok-{i}"));
+        let (out, rec) = run_cargo_shortcut_probe(r, &pkg, &ev, extra);
+        assert!(out.status.code() == Some(2) && rec["phase"] == "capture-tool", "{rec}");
+        let req: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ev.join("request.json")).unwrap()).unwrap();
+        let exp: Vec<_> = want.iter().map(|s| format!("feature=\"{s}\"")).collect();
+        assert_eq!(req["compilation"]["cfg"], serde_json::json!(exp), "{extra:?}");
+    }
+    let _dep = mk(r, "dep", "", &[("src/lib.rs", b"")]);
+    let dt = "[dependencies]\nfoo={path=\"../dep\",optional=true}\n[features]\nbad=[\"dep:foo\"]\n";
+    let df = mk(r, "df", dt, b);
+    let ud = mk(r, "ud", "[dependencies]\ndep={path=\"../dep\"}\n", b);
+    for (i, (p, ex, nd)) in [
+        (&pkg, &["--features", "bogus"][..], "does not have feature `bogus`"),
+        (&pkg, &["--features", "dep:opt"], "cannot activate dependency feature `dep:opt`"),
+        (&pkg, &["--features", "opt/std"], "cannot activate dependency feature `opt/std`"),
+        (&df, &["--features", "bad"], "activates dependency `foo`"),
+        (&ud, &[], "dependency-free crate"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev = r.join(format!("ev-b{i}"));
+        let (out, rec) = run_cargo_shortcut_probe(r, p, &ev, ex);
+        assert_result(&out, 1, "", "");
+        assert!(rec["status"] == "unsupported" && rec["phase"] == "cargo", "{rec}");
+        assert!(rec["detail"].as_str().unwrap_or("").contains(nd), "{rec}");
+        assert!(!ev.join("request.json").exists());
+    }
+}
+
+#[test]
+fn cargo_shortcut_nested_sources_flags_and_fail_closed_packages() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let ok = mk(
+        r,
+        "ok",
+        "",
+        &[
+            ("src/lib.rs", b"mod sub;\n"),
+            ("src/sub/mod.rs", b"pub fn z() -> u64 { 0 }\n"),
+            ("src/sub/note.txt", b"no"),
+            ("proof/Spec.lean", b"-- ok\n"),
+            ("proof/Spec/Aux.lean", b"-- ok\n"),
+            ("proof/Sub/Lemma.lean", b"-- ok\n"),
+        ],
+    );
+    let ev = r.join("ev-ok");
+    let (out, rec) =
+        run_cargo_shortcut_probe(r, &ok, &ev, &["--panic", "abort", "--overflow-checks"]);
+    assert!(out.status.code() == Some(2) && rec["phase"] == "capture-tool", "{rec}");
+    let req: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ev.join("request.json")).unwrap()).unwrap();
+    let c = &req["compilation"];
+    assert!(c["crate_name"] == "my_pkg" && c["panic"] == "abort" && c["overflow_checks"] == true);
+    assert_eq!(c["source_files"], serde_json::json!(["src/lib.rs", "src/sub/mod.rs"]));
+    assert_eq!(
+        req["proof"]["sources"],
+        serde_json::json!([
+            {"role": "specification", "module": "Spec", "path": "Spec.lean"},
+            {"role": "specification", "module": "Spec.Aux", "path": "Spec/Aux.lean"},
+            {"role": "proof", "module": "Sub.Lemma", "path": "Sub/Lemma.lean"},
+        ])
+    );
+    let _m = mk(r, "ws/m", "", &[("src/lib.rs", b"")]);
+    let ws = r.join("ws");
+    std::fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers=[\"m\"]\n").unwrap();
+    let np = mk(r, "np", "", &[("src/lib.rs", b"")]);
+    let mt = mk(r, "mt", "", &[("src/lib.rs", b""), ("src/main.rs", b"fn main(){}\n")]);
+    let nt = mk(r, "nt", "[[example]]\nname=\"e\"\n", &[("examples/e.rs", b"fn main(){}\n")]);
+    let bl =
+        mk(r, "bl", "build=\"build.rs\"\n", &[("src/lib.rs", b""), ("build.rs", b"fn main(){}\n")]);
+    for (i, (p, rc, st, ph, nd)) in [
+        (r.join("missing"), 2, "tool_failed", "cargo", "cannot inspect Cargo manifest"),
+        (np, 2, "tool_failed", "proof", "cannot inspect proof directory"),
+        (ws, 1, "unsupported", "cargo", "virtual workspace"),
+        (mt, 1, "unsupported", "cargo", "single library or binary target"),
+        (nt, 1, "unsupported", "cargo", "single library or binary target"),
+        (bl, 1, "unsupported", "cargo", "build scripts"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ev_bad = r.join(format!("ev-f{i}"));
+        let (out, rec) = run_cargo_shortcut_probe(r, &p, &ev_bad, &[]);
+        assert_result(&out, rc, "", "");
+        assert!(rec["status"] == st && rec["phase"] == ph, "{i}: {rec}");
+        assert!(rec["detail"].as_str().unwrap_or("").contains(nd), "{i}: {rec}");
+        assert!(!ev_bad.join("request.json").exists(), "{i}");
+    }
+}
