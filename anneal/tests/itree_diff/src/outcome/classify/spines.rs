@@ -137,3 +137,84 @@ pub fn normalize_unwind_reason(reason: &str) -> String {
         format!("unwind:{trimmed}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enter(callee: &str) -> ObservableEvent {
+        ObservableEvent::CallEnter {
+            callee: callee.to_string(),
+            arg_bytes: vec![],
+            arg_reprs: vec![],
+        }
+    }
+
+    fn branch(target: u32) -> ObservableEvent {
+        ObservableEvent::BranchTag { block: 0, discr: "1".to_string(), target }
+    }
+
+    fn frame(point: &str) -> ObservableEvent {
+        ObservableEvent::CallerFrameCheck {
+            point: point.to_string(),
+            locals_preserved: true,
+            allocs_preserved: true,
+            preserved: true,
+        }
+    }
+
+    #[test]
+    fn compare_spines_checks_frames_branches_interleaving_and_obs_erased_mode() {
+        let base = ObservableSpine { events: vec![enter("f"), branch(1), frame("ret")] };
+        let diff_call = ObservableSpine { events: vec![enter("g"), branch(1), frame("ret")] };
+        let diff_frame = ObservableSpine { events: vec![enter("f"), branch(1), frame("other")] };
+        let diff_branch = ObservableSpine { events: vec![enter("f"), branch(2), frame("ret")] };
+        let diff_interleave = ObservableSpine { events: vec![branch(1), enter("f"), frame("ret")] };
+
+        assert!(compare_spines("r", &base, "c", &diff_call, SpineCompareMode::OutcomeOnly).is_ok());
+        assert!(
+            compare_spines("r", &base, "c", &diff_branch, SpineCompareMode::ObsErasedCallsOnly)
+                .is_ok()
+        );
+        assert!(
+            compare_spines("r", &base, "c", &diff_interleave, SpineCompareMode::ObsErasedCallsOnly)
+                .is_ok()
+        );
+        let obs_err =
+            compare_spines("r", &base, "c", &diff_frame, SpineCompareMode::ObsErasedCallsOnly)
+                .unwrap_err();
+        assert!(obs_err.contains("obs-erased observable spine mismatch"), "{obs_err}");
+        assert!(
+            compare_spines("r", &base, "c", &base, SpineCompareMode::FullBranchesAndCalls).is_ok()
+        );
+        for (cand, expected) in [
+            (&diff_call, "full call spine mismatch"),
+            (&diff_frame, "caller-frame checkpoint spine mismatch"),
+            (&diff_branch, "branch tag spine mismatch"),
+            (&diff_interleave, "full event interleaving spine mismatch"),
+        ] {
+            let err = compare_spines("r", &base, "c", cand, SpineCompareMode::FullBranchesAndCalls)
+                .unwrap_err();
+            assert!(err.contains(expected), "expected {expected:?}, got: {err}");
+        }
+    }
+
+    #[test]
+    fn normalize_unwind_reason_covers_all_six_normalization_arms() {
+        for (raw, expected) in [
+            ("  abort:trap  ", "abort:trap"),
+            ("assert:div_by_zero", "panic:div_by_zero"),
+            ("attempt to divide by zero", "panic:div_by_zero"),
+            ("assert:rem_by_zero", "panic:rem_by_zero"),
+            ("attempt to calculate the remainder with a divisor of zero", "panic:rem_by_zero"),
+            ("assert:bounds_check", "panic:bounds_check"),
+            ("index out of bounds: the len is 2 but the index is 3", "panic:bounds_check"),
+            ("assert:overflow", "panic:overflow"),
+            ("attempt to add with overflow", "panic:overflow"),
+            ("attempt to add without overflow", "unwind:attempt to add without overflow"),
+            ("custom_reason", "unwind:custom_reason"),
+        ] {
+            assert_eq!(normalize_unwind_reason(raw), expected, "raw={raw:?}");
+        }
+    }
+}
