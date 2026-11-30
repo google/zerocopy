@@ -106,3 +106,94 @@ macro_rules! traced_external_fn {
         }
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::trace_observer::*;
+
+    traced_external_fn! {
+        fn leaf(p: bool) -> bool { if p { panic!("boom"); } true }
+    }
+    traced_external_fn! { fn outer(p: bool) -> bool { leaf(p) } }
+
+    fn tags(ev: &[ObservableEvent]) -> Vec<String> {
+        use ObservableEvent as E;
+        ev.iter()
+            .map(|e| match e {
+                E::CallEnter { callee, .. } => format!("E:{callee}"),
+                E::CallReturn { callee, .. } => format!("R:{callee}"),
+                E::CallUnwind { callee: c, reason: r } => format!("U:{c}:{r}"),
+                _ => "?".into(),
+            })
+            .collect()
+    }
+
+    fn rc(
+        act: EnvAction,
+        f: impl FnOnce() -> bool,
+    ) -> (TraceRunDisposition<bool>, Vec<String>, bool) {
+        let mut sched = EnvSchedule::default();
+        sched.push_callee("leaf", act);
+        let (d, rec) = run_with_trace_recorder(sched, f);
+        (d, tags(&rec.spine.events), rec.schedule_error.is_some())
+    }
+
+    fn ab(r: &str) -> TraceRunDisposition<bool> {
+        let (callee, reason) = ("leaf".into(), r.into());
+        let p = ScheduledAbortPayload { callee, reason };
+        TraceRunDisposition::ScheduledAbort(p)
+    }
+
+    fn is_bad_bool(d: TraceRunDisposition<bool>) -> bool {
+        matches!(
+            d,
+            TraceRunDisposition::InvalidSchedule(ScheduleDecodeErrorPayload {
+                callee,
+                error: ScheduleError::InvalidBitPattern { .. },
+            }) if callee == "leaf"
+        )
+    }
+
+    #[test]
+    fn scheduled_return_invalid_decode_unwind_and_abort() {
+        let ret = |b| EnvAction::ReturnBytes(vec![b]);
+        let unw = |m: &str| EnvAction::Unwind { message: m.into() };
+        let abt = |r: &str| EnvAction::Abort { reason: r.into() };
+        let (d, t, err) = rc(ret(0), || leaf(true));
+        assert_eq!((d, err), (TraceRunDisposition::Returned(false), false));
+        assert_eq!(t, ["E:leaf", "R:leaf"]);
+
+        let (d, t, err) = rc(ret(2), || leaf(false));
+        assert!(err && is_bad_bool(d));
+        assert_eq!(t, ["E:leaf"]);
+
+        let (d, t, _) = rc(unw("u"), || leaf(false));
+        assert_eq!(d, TraceRunDisposition::Unwound { message: "u".into() });
+        assert_eq!(t, ["E:leaf", "U:leaf:u"]);
+
+        let (d, t, _) = rc(abt("halt"), || leaf(false));
+        assert_eq!(d, ab("halt"));
+        assert_eq!(t, ["E:leaf", "U:leaf:abort:halt"]);
+    }
+
+    #[test]
+    fn unscheduled_body_and_nested_passthrough() {
+        let empty = EnvSchedule::default;
+        let (d, rec) = run_with_trace_recorder(empty(), || leaf(false));
+        assert_eq!(d, TraceRunDisposition::Returned(true));
+        assert_eq!(tags(&rec.spine.events), ["E:leaf", "R:leaf"]);
+
+        let (d, rec) = run_with_trace_recorder(empty(), || leaf(true));
+        assert_eq!(d, TraceRunDisposition::Unwound { message: "boom".into() });
+        assert_eq!(tags(&rec.spine.events), ["E:leaf", "U:leaf:boom"]);
+
+        let abt = EnvAction::Abort { reason: "ab".into() };
+        let (d, t, _) = rc(abt, || outer(false));
+        assert_eq!(d, ab("ab"));
+        assert_eq!(t, ["E:outer", "E:leaf", "U:leaf:abort:ab"]);
+
+        let (d, t, err) = rc(EnvAction::ReturnBytes(vec![2]), || outer(false));
+        assert!(err && is_bad_bool(d));
+        assert_eq!(t, ["E:outer", "E:leaf"]);
+    }
+}
