@@ -87,3 +87,167 @@ pub fn write_regular_file(path: &Path, bytes: &[u8]) -> TestResult {
         .map_err(|error| format!("replace {}: {error}", path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[cfg(unix)]
+    fn assert_sym_err(res: TestResult) -> String {
+        let err = res.unwrap_err();
+        let needle = "symlink is not an owned fixture destination:";
+        assert!(err.contains(needle), "{err}");
+        err
+    }
+
+    #[test]
+    fn path_utf8_accepts_valid_and_rejects_non_utf8() {
+        let ok = path_utf8(Path::new("sub/file.log"), "log").unwrap();
+        assert_eq!(ok, "sub/file.log");
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+            let invalid = Path::new(OsStr::from_bytes(b"bad/\xff/leaf"));
+            let err = path_utf8(invalid, "fixture").unwrap_err();
+            assert!(err.contains("fixture path is not valid UTF-8:"), "{err}");
+            assert!(err.contains("bad/"), "{err}");
+        }
+    }
+
+    #[test]
+    fn validate_single_component_enforces_exact_normal_part() {
+        validate_single_component("case_01", "slot").unwrap();
+        validate_single_component(".dot", "slot").unwrap();
+        for bad in ["", ".", "..", "a/b", "/abs", "./a", "../a", "a/"] {
+            let err = validate_single_component(bad, "slot").unwrap_err();
+            assert!(err.contains("expected a single normal slot:"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn reject_symlink_components_covers_ancestors_missing_and_non_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        let real_file = real_dir.join("leaf.txt");
+        fs::create_dir_all(&real_dir).unwrap();
+        fs::write(&real_file, b"ok").unwrap();
+
+        reject_symlink_components(&real_file).unwrap();
+        reject_symlink_components(&real_dir.join("missing/nested/leaf.txt")).unwrap();
+        reject_symlink_components(&real_file.join("child")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let sub_link = real_dir.join("sub_link");
+            symlink(&real_dir, &sub_link).unwrap();
+            let dir_link = dir.path().join("dir_link");
+            symlink(&real_dir, &dir_link).unwrap();
+            let err =
+                assert_sym_err(reject_symlink_components(&dir_link.join("sub_link/leaf.txt")));
+            assert!(err.ends_with("dir_link"), "{err}");
+
+            let file_link = dir.path().join("file_link");
+            symlink(&real_file, &file_link).unwrap();
+            assert_sym_err(reject_symlink_components(&file_link));
+
+            let dangling = dir.path().join("dangling");
+            symlink(dir.path().join("absent"), &dangling).unwrap();
+            assert_sym_err(reject_symlink_components(&dangling));
+        }
+    }
+
+    #[test]
+    fn write_regular_file_rejects_parentless_and_symlinks() {
+        for bad in [Path::new(""), Path::new("/")] {
+            let err = write_regular_file(bad, b"x").unwrap_err();
+            assert!(err.contains("destination has no parent directory:"), "{err}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let err = write_regular_file(&dir.path().join("absent/out.txt"), b"x").unwrap_err();
+        assert!(err.contains("stage "), "{err}");
+
+        let subdir = dir.path().join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        let err = write_regular_file(&subdir, b"x").unwrap_err();
+        assert!(err.contains("replace "), "{err}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let secret = dir.path().join("secret.txt");
+            fs::write(&secret, b"keep").unwrap();
+            let file_link = dir.path().join("link.txt");
+            symlink(&secret, &file_link).unwrap();
+            assert_sym_err(write_regular_file(&file_link, b"clobber"));
+            assert_eq!(fs::read(&secret).unwrap(), b"keep");
+
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            let dir_link = dir.path().join("dir_link");
+            symlink(&outside, &dir_link).unwrap();
+            assert_sym_err(write_regular_file(&dir_link.join("out.txt"), b"clobber"));
+            assert!(!outside.join("out.txt").exists());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_regular_file_preserves_permissions_and_breaks_hard_links() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dest.txt");
+        let alias = dir.path().join("alias.txt");
+        fs::write(&dest, b"old").unwrap();
+        fs::hard_link(&dest, &alias).unwrap();
+        let old_ino = fs::metadata(&dest).unwrap().ino();
+        for mode in [0o750, 0o640] {
+            fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).unwrap();
+            write_regular_file(&dest, b"new").unwrap();
+            let got = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(got, mode);
+        }
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert_eq!(fs::read(&alias).unwrap(), b"old");
+        assert_ne!(fs::metadata(&dest).unwrap().ino(), old_ino);
+        assert_eq!(fs::metadata(&alias).unwrap().ino(), old_ino);
+    }
+
+    #[test]
+    fn write_json_writes_pretty_safely_and_breaks_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.json");
+        write_json(&path, &json!({"step": 1})).unwrap();
+        let alias = dir.path().join("alias.json");
+        fs::hard_link(&path, &alias).unwrap();
+
+        let next = json!({"status": "ok", "count": 2});
+        write_json(&path, &next).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains('\n'), "{text}");
+        assert!(text.contains("  \"status\": \"ok\""), "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), next);
+        let alias_val: Value = serde_json::from_slice(&fs::read(&alias).unwrap()).unwrap();
+        assert_eq!(alias_val, json!({"step": 1}));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, symlink};
+
+            let (p_ino, a_ino) =
+                (fs::metadata(&path).unwrap().ino(), fs::metadata(&alias).unwrap().ino());
+            assert_ne!(p_ino, a_ino);
+            let link = dir.path().join("link.json");
+            symlink(&path, &link).unwrap();
+            assert_sym_err(write_json(&link, &json!({"bad": true})));
+            let cur_val: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(cur_val, next);
+        }
+    }
+}
