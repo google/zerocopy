@@ -80,8 +80,9 @@ documentation mirror. Run from `anneal/` with Python 3.10 or newer and
 environment (`python3 -m pip install markdown-it-py==4.3.0`). The parser is
 only needed for this maintainer check. Also run
 `python3 -B -m unittest discover -s ci -p 'test_codex_review.py'` when
-`ci/codex_review.py`, `.github/workflows/codex-review.yml`, or
-`.github/codex-review-ruleset.json` changes:
+`ci/codex_review.py`, `ci/codex_review_lib/`,
+`.github/workflows/codex-review.yml`, or `.github/codex-review-ruleset.json`
+changes:
 
 ```bash
 set -euo pipefail

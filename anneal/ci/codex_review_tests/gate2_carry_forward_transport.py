@@ -159,6 +159,7 @@ class Gate2CarryForwardTransportTests(unittest.TestCase):
         for path in ("anneal/AGENTS.md", "anneal/.gemini/styleguide.md",
                      "anneal/skills/trust-review/SKILL.md", "skills/x/SKILL.md",
                      "anneal/docs/codex-review.md", "anneal/ci/codex_review.py",
+                     "anneal/ci/codex_review_lib/gate2_result.py",
                      ".github/workflows/ci.yml", "AGENTS.md",
                      "anneal/THREAT_MODEL.md", "anneal/x/AGENTS.override.md",
                      "zerocopy/src/CLAUDE.md", "GEMINI.md"):
