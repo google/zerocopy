@@ -96,7 +96,7 @@ not list directly.
 | Condition | Receipt signal |
 | :--- | :--- |
 | `selected_unit_scope` | `scope.kind` is `selected_unit` (`DisclosedGap.selectedUnitScope`). |
-| `unbridged_semantics`, `caller_memory_thread_isolation` | `audit.canonicalRoot` is a Profile v2 theorem, whose model discloses `unbridgedSemantics "mir_profile_v2"` and `callerMemoryThreadIsolation` on every result. |
+| `unbridged_semantics`, `caller_memory_thread_isolation` | `audit.canonicalRoot` is a Profile v2 theorem (or an envelope theorem with `audit.mirProfileVersion == 2`), whose model discloses `unbridgedSemantics "mir_profile_v2"` and `callerMemoryThreadIsolation` on every result. |
 | `correspondence_not_bound` | `correspondence_provenance.applicable` is false on a Profile v1 receipt, so the receipt binds no correspondence evidence (a pinned run leaves it to the repository's `anneal-audit --require-correspondence` check). |
 | `candidate_tier_model` | `experimental` is true: the theorem depends on candidate-tier trusted modules. |
 | `taint:<atom>` | Each `taint_reasons` atom other than `sorry_in_proof`. |

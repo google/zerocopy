@@ -3010,7 +3010,8 @@ or `decreasingBy`) carry `isOptional := true` because conditional tactics or
 unused termination clauses on non-recursive functions may leave them
 unelaborated. -/
 partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
-    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json) :
+    (isPriv : Bool) (inTactic : Bool) (stx : Syntax) (acc : Array Json)
+    (extraFields : List (String × Json) := []) :
     Array Json :=
   let k := stx.getKind
   if k == ``Parser.Term.byTactic || k == ``Parser.Term.byTactic' ||
@@ -3019,7 +3020,9 @@ partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
       k == ``Parser.Termination.decreasingBy ||
       k == ``Parser.Tactic.tacticSeq then
     stx.getArgs.foldl
-      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv true c a) acc
+      (fun a c =>
+        collectLetRecSpecDecls modStr declPrefix isPriv true c a extraFields)
+      acc
   else if k == ``Parser.Term.letRecDecl then
     let letInner := stx[2][0]
     let isLetId := letInner.isOfKind ``Parser.Term.letIdDecl
@@ -3037,36 +3040,41 @@ partial def collectLetRecSpecDecls (modStr : String) (declPrefix : Name)
         ("isPrivate", Json.bool isPriv)
       ]
       let fields :=
-        if inTactic then fields ++ [("isOptional", Json.bool true)] else fields
+        (if inTactic then fields ++ [("isOptional", Json.bool true)]
+          else fields) ++ extraFields
       let acc' := acc.push (Json.mkObj fields)
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        stx[0] acc'
+        stx[0] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        stx[1] acc'
+        stx[1] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        letInner[1] acc'
+        letInner[1] acc' extraFields
       let acc' := collectLetRecSpecDecls modStr declPrefix isPriv inTactic
-        letInner[2] acc'
+        letInner[2] acc' extraFields
       let bodyIdx := if isLetId then 4 else 3
       let acc' := collectLetRecSpecDecls modStr fullRec isPriv inTactic
-        letInner[bodyIdx] acc'
+        letInner[bodyIdx] acc' extraFields
       if stx.getNumArgs > 3 then
         collectLetRecSpecDecls modStr fullRec isPriv inTactic stx[3] acc'
+          extraFields
       else
         acc'
     else
       stx.getArgs.foldl
-        (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+        (fun a c =>
+          collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a
+            extraFields)
         acc
   else
     stx.getArgs.foldl
-      (fun a c => collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a)
+      (fun a c =>
+        collectLetRecSpecDecls modStr declPrefix isPriv inTactic c a extraFields)
       acc
 
 /-- Collect named `Parser.Command.declaration` items from a validated top-level
 command AST (covering direct declarations, `mutual` blocks, `Command.in`
-wrappers under active lexical namespace `currNs`, and nested `where` / `let rec`
-definitions). -/
+wrappers under active lexical namespace `currNs`, nested `where` / `let rec`
+definitions, and `where` / `let rec` helpers inside anonymous instances). -/
 partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
     (stx : Syntax) (acc : Array Json) : Array Json :=
   let k := stx.getKind
@@ -3086,6 +3094,13 @@ partial def collectCommandSpecDecls (modStr : String) (currNs : Name)
         collectLetRecSpecDecls modStr fullUser isPriv false stx[1] acc'
       else
         acc'
+    | some "instance", none =>
+      let isPriv := declModifiersHasPrivate stx[0]
+      let nsPrefix := currNs.replacePrefix rootNamespace .anonymous
+      collectLetRecSpecDecls modStr .anonymous isPriv false stx[1] acc [
+        ("isAnonInstHelper", Json.bool true),
+        ("anonInstNs", Json.str (encodeCanonName nsPrefix))
+      ]
     | _, _ => acc
   else if k == ``Parser.Command.mutual then
     stx[1].getArgs.foldl (fun a c => collectCommandSpecDecls modStr currNs c a)
@@ -7655,26 +7670,26 @@ def decideNatLe? (env : Environment) (lctx : LocalContext)
 
 mutual
 
-/-- Return `true` when `e` reduces syntactically/structurally (under bounded
-recursion) to a trivially true proposition such as `True`, `a = a`,
-`False → P`, `∃ x : Nat, True`, `0 ≤ 1`, or `P ∧ Q`. -/
-partial def isTrivialTrueProp (env : Environment) (lctx : LocalContext)
-    (nextIdx : Nat) (fuel : Nat) (e : Expr) : Bool :=
+/-- Inner fuel- and split-budgeted helper for [`isTrivialTrueProp`]. -/
+partial def isTrivialTruePropAux (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (fuel : Nat) (remSplits : Nat) (e : Expr) : Bool × Nat :=
   match fuel with
-  | 0 => false
+  | 0 => (false, remSplits)
   | fuel + 1 =>
     let e := kernelWhnfSafe env lctx e
     if e == mkConst ``True then
-      true
+      (true, remSplits)
     else
       match e with
       | .forallE n d b _ =>
-        if isTrivialFalseProp env lctx nextIdx fuel d then
-          true
+        let (domFalse, rem1) :=
+          isTrivialFalsePropAux env lctx nextIdx fuel remSplits d
+        if domFalse then
+          (true, rem1)
         else
           let fv : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
           let lctx' := lctx.mkLocalDecl fv n d .default .default
-          isTrivialTrueProp env lctx' (nextIdx + 1) fuel
+          isTrivialTruePropAux env lctx' (nextIdx + 1) fuel rem1
             (b.instantiate1 (.fvar fv))
       | _ =>
         let fn := e.getAppFn
@@ -7684,68 +7699,174 @@ partial def isTrivialTrueProp (env : Environment) (lctx : LocalContext)
           if isKnownInhabitedDomain env lctx args[0]! then
             let fv : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
             let lctx' := lctx.mkLocalDecl fv `x args[0]! .default .default
-            isTrivialTrueProp env lctx' (nextIdx + 1) fuel
+            isTrivialTruePropAux env lctx' (nextIdx + 1) fuel remSplits
               (mkApp args[1]! (.fvar fv))
           else
-            false
+            (false, remSplits)
         | some ``Not, 1 =>
-          isTrivialFalseProp env lctx nextIdx fuel args[0]!
+          isTrivialFalsePropAux env lctx nextIdx fuel remSplits args[0]!
         | some ``And, 2 =>
-          isTrivialTrueProp env lctx nextIdx fuel args[0]! &&
-            isTrivialTrueProp env lctx nextIdx fuel args[1]!
+          let (lOk, rem1) :=
+            isTrivialTruePropAux env lctx nextIdx fuel remSplits args[0]!
+          if !lOk then (false, rem1)
+          else isTrivialTruePropAux env lctx nextIdx fuel rem1 args[1]!
         | some ``Or, 2 =>
-          isTrivialTrueProp env lctx nextIdx fuel args[0]! ||
-            isTrivialTrueProp env lctx nextIdx fuel args[1]!
+          let (lOk, rem1) :=
+            isTrivialTruePropAux env lctx nextIdx fuel remSplits args[0]!
+          if lOk then (true, rem1)
+          else isTrivialTruePropAux env lctx nextIdx fuel rem1 args[1]!
         | some ``Iff, 2 =>
-          (isTrivialTrueProp env lctx nextIdx fuel args[0]! &&
-            isTrivialTrueProp env lctx nextIdx fuel args[1]!) ||
-          (isTrivialFalseProp env lctx nextIdx fuel args[0]! &&
-            isTrivialFalseProp env lctx nextIdx fuel args[1]!) ||
-          args[0]! == args[1]!
+          let (lt, rem1) :=
+            isTrivialTruePropAux env lctx nextIdx fuel remSplits args[0]!
+          let (rt, rem2) :=
+            if lt then isTrivialTruePropAux env lctx nextIdx fuel rem1 args[1]!
+            else (false, rem1)
+          if lt && rt then
+            (true, rem2)
+          else
+            let (lf, rem3) :=
+              isTrivialFalsePropAux env lctx nextIdx fuel rem2 args[0]!
+            let (rf, rem4) :=
+              if lf then
+                isTrivialFalsePropAux env lctx nextIdx fuel rem3 args[1]!
+              else (false, rem3)
+            if lf && rf then (true, rem4)
+            else (args[0]! == args[1]!, rem4)
         | some ``Eq, 3 =>
-          args[1]! == args[2]! ||
-            structurallyDisjointEq? env lctx args[1]! args[2]! == some true ||
-            (match Kernel.isDefEq env lctx args[1]! args[2]! with
-            | .ok ok => ok
-            | .error _ => false)
+          let eqOk :=
+            args[1]! == args[2]! ||
+              structurallyDisjointEq? env lctx args[1]! args[2]! ==
+                some true ||
+              (match Kernel.isDefEq env lctx args[1]! args[2]! with
+              | .ok ok => ok
+              | .error _ => false)
+          (eqOk, remSplits)
         | some ``Nat.le, 2 =>
-          decideNatLe? env lctx args[0]! args[1]! == some true
+          (decideNatLe? env lctx args[0]! args[1]! == some true, remSplits)
         | some ``ite, 5 =>
-          isTrivialTrueProp env lctx nextIdx fuel args[3]! &&
-            isTrivialTrueProp env lctx nextIdx fuel args[4]!
+          let (tOk, rem1) :=
+            isTrivialTruePropAux env lctx nextIdx fuel remSplits args[3]!
+          if !tOk then (false, rem1)
+          else isTrivialTruePropAux env lctx nextIdx fuel rem1 args[4]!
         | some ``dite, 5 =>
           let fvT : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
-          let fvE : FVarId := { name := Name.num `_anneal_lint_v (nextIdx + 1) }
+          let fvE : FVarId :=
+            { name := Name.num `_anneal_lint_v (nextIdx + 1) }
           let lctxT := lctx.mkLocalDecl fvT `h args[1]! .default .default
           let lctxE := lctx.mkLocalDecl fvE `h
             (mkApp (mkConst ``Not) args[1]!) .default .default
-          isTrivialTrueProp env lctxT (nextIdx + 2) fuel
-            (mkApp args[3]! (.fvar fvT)) &&
-          isTrivialTrueProp env lctxE (nextIdx + 2) fuel
-            (mkApp args[4]! (.fvar fvE))
-        | _, _ => false
+          let (tOk, rem1) :=
+            isTrivialTruePropAux env lctxT (nextIdx + 2) fuel remSplits
+              (mkApp args[3]! (.fvar fvT))
+          if !tOk then (false, rem1)
+          else
+            isTrivialTruePropAux env lctxE (nextIdx + 2) fuel rem1
+              (mkApp args[4]! (.fvar fvE))
+        | _, _ => (false, remSplits)
 
-/-- Return `true` when `e` reduces syntactically/structurally (under bounded
-recursion) to a trivially unsatisfiable proposition such as `False`,
-`¬ True`, `∃ x, False`, `0 = 1`, `1 ≤ 0`, or `False ∧ P`. -/
-partial def isTrivialFalseProp (env : Environment) (lctx : LocalContext)
-    (nextIdx : Nat) (fuel : Nat) (e : Expr) : Bool :=
+/-- Split an unindexed kernel recursor (`<Ind>.rec`, to which `casesOn` and
+`_sparseCasesOn` unfold under `Kernel.whnf`) blocked on a free-variable major
+premise across all constructor arms under a bounded global `remSplits` budget.
+-/
+partial def isTrivialFalseCasesOn (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (fuel : Nat) (remSplits : Nat) (e fn : Expr)
+    (args : Array Expr) : Bool × Nat :=
+  match remSplits, fn with
+  | 0, _ => (false, 0)
+  | remSplits' + 1, .const recName fnLvls =>
+    match env.checked.get.find? recName with
+    | some (.recInfo rv) =>
+      let majorIdx := rv.getMajorIdx
+      let indName := rv.getMajorInduct
+      if indName == ``Nat || args.size <= majorIdx then
+        (false, remSplits)
+      else
+        match env.checked.get.find? indName with
+        | some (.inductInfo iv) =>
+          if iv.isUnsafe || iv.numIndices != 0 || iv.ctors.isEmpty ||
+              iv.ctors.length > 32 || args.size < iv.numParams ||
+              rv.levelParams.length <= iv.levelParams.length ||
+              fnLvls.length != rv.levelParams.length then
+            (false, remSplits)
+          else
+            let major := kernelWhnfSafe env lctx args[majorIdx]!
+            match major with
+            | .fvar fv =>
+              let indLvls :=
+                fnLvls.drop (fnLvls.length - iv.levelParams.length)
+              let params := args.extract 0 iv.numParams
+              let rec peelParams (ty : Expr) (idx : Nat) : Option Expr :=
+                if idx >= params.size then some ty
+                else
+                  match ty with
+                  | .forallE _ _ b _ =>
+                    peelParams (b.instantiate1 params[idx]!) (idx + 1)
+                  | _ => none
+              let rec peelFields (ty : Expr) (remF : Nat) (lc : LocalContext)
+                  (nIdx : Nat) (acc : Array Expr) :
+                  Option (LocalContext × Nat × Array Expr) :=
+                match remF with
+                | 0 => some (lc, nIdx, acc)
+                | remF' + 1 =>
+                  match ty with
+                  | .forallE n d b bi =>
+                    let fId : FVarId :=
+                      { name := Name.num `_anneal_lint_v nIdx }
+                    let lc' := lc.mkLocalDecl fId n d bi
+                    let fExpr : Expr := .fvar fId
+                    peelFields (b.instantiate1 fExpr) remF' lc' (nIdx + 1)
+                      (acc.push fExpr)
+                  | _ => none
+              let rec checkCtors (ctors : List Name) (curRem : Nat) :
+                  Bool × Nat :=
+                match ctors with
+                | [] => (true, curRem)
+                | ctorName :: rest =>
+                  match env.checked.get.find? ctorName with
+                  | some (.ctorInfo cv) =>
+                    let cTy0 :=
+                      cv.type.instantiateLevelParams cv.levelParams indLvls
+                    match peelParams cTy0 0 with
+                    | none => (false, curRem)
+                    | some cTy1 =>
+                      match peelFields cTy1 cv.numFields lctx nextIdx #[] with
+                      | none => (false, curRem)
+                      | some (lcArm, nIdxArm, fExprs) =>
+                        let ctorTerm := mkAppN
+                          (mkAppN (.const ctorName indLvls) params) fExprs
+                        let eArm := e.replace fun sub =>
+                          if sub == .fvar fv then some ctorTerm else none
+                        let (armFalse, nextRem) :=
+                          isTrivialFalsePropAux env lcArm nIdxArm fuel curRem
+                            eArm
+                        if !armFalse then (false, nextRem)
+                        else checkCtors rest nextRem
+                  | _ => (false, curRem)
+              checkCtors iv.ctors remSplits'
+            | _ => (false, remSplits)
+        | _ => (false, remSplits)
+    | _ => (false, remSplits)
+  | _, _ => (false, remSplits)
+
+/-- Inner fuel- and split-budgeted helper for [`isTrivialFalseProp`]. -/
+partial def isTrivialFalsePropAux (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (fuel : Nat) (remSplits : Nat) (e : Expr) : Bool × Nat :=
   match fuel with
-  | 0 => false
+  | 0 => (false, remSplits)
   | fuel + 1 =>
     let e := kernelWhnfSafe env lctx e
     if e == mkConst ``False then
-      true
+      (true, remSplits)
     else
       match e with
       | .forallE n d b _ =>
         if isKnownInhabitedDomain env lctx d then
           let fv : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
           let lctx' := lctx.mkLocalDecl fv n d .default .default
-          isTrivialFalseProp env lctx' (nextIdx + 1) fuel
+          isTrivialFalsePropAux env lctx' (nextIdx + 1) fuel remSplits
             (b.instantiate1 (.fvar fv))
         else
-          false
+          (false, remSplits)
       | _ =>
         let fn := e.getAppFn
         let args := e.getAppArgs
@@ -7753,41 +7874,78 @@ partial def isTrivialFalseProp (env : Environment) (lctx : LocalContext)
         | some ``Exists, 2 =>
           let fv : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
           let lctx' := lctx.mkLocalDecl fv `x args[0]! .default .default
-          isTrivialFalseProp env lctx' (nextIdx + 1) fuel
+          isTrivialFalsePropAux env lctx' (nextIdx + 1) fuel remSplits
             (mkApp args[1]! (.fvar fv))
         | some ``Not, 1 =>
-          isTrivialTrueProp env lctx nextIdx fuel args[0]!
+          isTrivialTruePropAux env lctx nextIdx fuel remSplits args[0]!
         | some ``And, 2 =>
-          isTrivialFalseProp env lctx nextIdx fuel args[0]! ||
-            isTrivialFalseProp env lctx nextIdx fuel args[1]!
+          let (lOk, rem1) :=
+            isTrivialFalsePropAux env lctx nextIdx fuel remSplits args[0]!
+          if lOk then (true, rem1)
+          else isTrivialFalsePropAux env lctx nextIdx fuel rem1 args[1]!
         | some ``Or, 2 =>
-          isTrivialFalseProp env lctx nextIdx fuel args[0]! &&
-            isTrivialFalseProp env lctx nextIdx fuel args[1]!
+          let (lOk, rem1) :=
+            isTrivialFalsePropAux env lctx nextIdx fuel remSplits args[0]!
+          if !lOk then (false, rem1)
+          else isTrivialFalsePropAux env lctx nextIdx fuel rem1 args[1]!
         | some ``Iff, 2 =>
-          (isTrivialTrueProp env lctx nextIdx fuel args[0]! &&
-            isTrivialFalseProp env lctx nextIdx fuel args[1]!) ||
-          (isTrivialFalseProp env lctx nextIdx fuel args[0]! &&
-            isTrivialTrueProp env lctx nextIdx fuel args[1]!)
+          let (lt, rem1) :=
+            isTrivialTruePropAux env lctx nextIdx fuel remSplits args[0]!
+          let (rf, rem2) :=
+            if lt then isTrivialFalsePropAux env lctx nextIdx fuel rem1 args[1]!
+            else (false, rem1)
+          if lt && rf then
+            (true, rem2)
+          else
+            let (lf, rem3) :=
+              isTrivialFalsePropAux env lctx nextIdx fuel rem2 args[0]!
+            let (rt, rem4) :=
+              if lf then
+                isTrivialTruePropAux env lctx nextIdx fuel rem3 args[1]!
+              else (false, rem3)
+            (lf && rt, rem4)
         | some ``Eq, 3 =>
-          structurallyDisjointEq? env lctx args[1]! args[2]! == some false
+          (structurallyDisjointEq? env lctx args[1]! args[2]! == some false,
+            remSplits)
         | some ``Nat.le, 2 =>
-          decideNatLe? env lctx args[0]! args[1]! == some false
+          (decideNatLe? env lctx args[0]! args[1]! == some false, remSplits)
         | some ``ite, 5 =>
-          isTrivialFalseProp env lctx nextIdx fuel args[3]! &&
-            isTrivialFalseProp env lctx nextIdx fuel args[4]!
+          let (tOk, rem1) :=
+            isTrivialFalsePropAux env lctx nextIdx fuel remSplits args[3]!
+          if !tOk then (false, rem1)
+          else isTrivialFalsePropAux env lctx nextIdx fuel rem1 args[4]!
         | some ``dite, 5 =>
           let fvT : FVarId := { name := Name.num `_anneal_lint_v nextIdx }
-          let fvE : FVarId := { name := Name.num `_anneal_lint_v (nextIdx + 1) }
+          let fvE : FVarId :=
+            { name := Name.num `_anneal_lint_v (nextIdx + 1) }
           let lctxT := lctx.mkLocalDecl fvT `h args[1]! .default .default
           let lctxE := lctx.mkLocalDecl fvE `h
             (mkApp (mkConst ``Not) args[1]!) .default .default
-          isTrivialFalseProp env lctxT (nextIdx + 2) fuel
-            (mkApp args[3]! (.fvar fvT)) &&
-          isTrivialFalseProp env lctxE (nextIdx + 2) fuel
-            (mkApp args[4]! (.fvar fvE))
-        | _, _ => false
+          let (tOk, rem1) :=
+            isTrivialFalsePropAux env lctxT (nextIdx + 2) fuel remSplits
+              (mkApp args[3]! (.fvar fvT))
+          if !tOk then (false, rem1)
+          else
+            isTrivialFalsePropAux env lctxE (nextIdx + 2) fuel rem1
+              (mkApp args[4]! (.fvar fvE))
+        | _, _ =>
+          isTrivialFalseCasesOn env lctx nextIdx fuel remSplits e fn args
 
 end
+
+/-- Return `true` when `e` reduces syntactically/structurally (under bounded
+recursion) to a trivially true proposition such as `True`, `a = a`,
+`False → P`, `∃ x : Nat, True`, `0 ≤ 1`, or `P ∧ Q`. -/
+def isTrivialTrueProp (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (fuel : Nat) (e : Expr) : Bool :=
+  (isTrivialTruePropAux env lctx nextIdx fuel 64 e).1
+
+/-- Return `true` when `e` reduces syntactically/structurally (under bounded
+recursion and constructor case-splits) to a trivially unsatisfiable proposition
+such as `False`, `¬ True`, `∃ x, False`, `0 = 1`, `1 ≤ 0`, or `False ∧ P`. -/
+def isTrivialFalseProp (env : Environment) (lctx : LocalContext)
+    (nextIdx : Nat) (fuel : Nat) (e : Expr) : Bool :=
+  (isTrivialFalsePropAux env lctx nextIdx fuel 64 e).1
 
 /-- Summary of a captured MIR body needed for per-function `Specs.safety`
 linting without reducing `locals` or `basicBlocks`. -/
@@ -8409,6 +8567,161 @@ def inspectSpecVacuity (env : Environment) (allMatchers : NameSet)
           s!"{shape.specLabel}.property ignores its `Program` argument " ++
           "(normalized body does not reference the captured program)"
       }
+  else
+    let envSpecTy := mkConst `Trusted.Framework.MirEnvelopeSpec
+    let isEnvelopeSpec := match env.checked.get.find? specName with
+      | some specInfo =>
+        match Kernel.isDefEq env {} specInfo.type envSpecTy with
+        | .ok b => b
+        | .error _ => false
+      | none => false
+    if isEnvelopeSpec then
+      let extractLiteralListLen? (listExpr : Expr) (maxLen : Nat) :
+          Option Nat := Id.run do
+        let mut cur := listExpr
+        let mut count : Nat := 0
+        for _ in [0:maxLen + 1] do
+          cur := kernelWhnfSafe env {} cur
+          let fn := cur.getAppFn
+          let args := cur.getAppArgs
+          if fn.constName? == some ``List.nil && args.size == 1 then
+            return some count
+          else if fn.constName? == some ``List.cons && args.size == 3 then
+            count := count + 1
+            cur := args[2]!
+          else
+            return none
+        return none
+      let specDeclStr := (privateToUserName specName).toString
+      let entriesProj :=
+        mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.entries)
+          (mkConst specName)
+      let maxEntries : Nat := 256
+      let maxCheckedArgs : Nat := 32
+      let mut capturedBodiesCache? :
+          Option (Array CapturedBodySummary × Option String) := none
+      let mut cur := entriesProj
+      let mut done := false
+      let mut truncReason? : Option String := none
+      for idx in [0:maxEntries] do
+        if done then
+          pure ()
+        else
+          cur := kernelWhnfSafe env {} cur
+          let fn := cur.getAppFn
+          let args := cur.getAppArgs
+          if fn.constName? == some ``List.nil && args.size == 1 then
+            done := true
+          else if fn.constName? == some ``List.cons && args.size == 3 then
+            let entryExpr := args[1]!
+            let sigExpr := .proj `Trusted.Framework.VerifiedEntry 1 entryExpr
+            let isUnsafeOpt := extractBoolLit? env {}
+              (.proj `Trusted.Framework.MirSignature 0 sigExpr)
+            let idOpt := extractStringLit? env {}
+              (.proj `Trusted.Framework.VerifiedEntry 0 entryExpr)
+            match isUnsafeOpt with
+            | some true =>
+              let contractExpr :=
+                .proj `Trusted.Framework.VerifiedEntry 2 entryExpr
+              let safetyPreFn :=
+                .proj `Trusted.Framework.FnContract 0 contractExpr
+              let bodyLabel := idOpt.filter (fun s => !s.isEmpty)
+              let labelDesc := match bodyLabel with
+                | some s => s!"`{s}`"
+                | none => s!"entry#{idx}"
+              let qFVar : FVarId := { name := `_anneal_lint_safety_query }
+              let lctxSafety := ({} : LocalContext)
+                |>.mkLocalDecl qFVar `q
+                  (mkConst `Trusted.MirSemantics.Query) .default .default
+              let appliedSafety := mkApp safetyPreFn (.fvar qFVar)
+              if isTrivialFalseProp env lctxSafety 100 16 appliedSafety then
+                warnings := warnings.push {
+                  code := "unsatisfiable_safety"
+                  declaration := specDeclStr
+                  body := bodyLabel
+                  message :=
+                    "MirEnvelopeSpec.entries safetyPre reduces to a " ++
+                    "trivially unsatisfiable proposition for unsafe " ++
+                    s!"{labelDesc}"
+                }
+              else
+                let paramsExpr :=
+                  .proj `Trusted.Framework.MirSignature 2 sigExpr
+                let mut paramCount? :=
+                  extractLiteralListLen? paramsExpr maxEntries
+                if paramCount?.isNone then
+                  if let some idStr := bodyLabel then
+                    let (bodies, bodyTrunc?) ← match capturedBodiesCache? with
+                      | some cached => pure cached
+                      | none =>
+                        let res ← extractCapturedBodies env subjectName
+                        capturedBodiesCache? := some res
+                        pure res
+                    if let some bReason := bodyTrunc? then
+                      truncReason? := truncReason?.orElse
+                        (fun () => some bReason)
+                    let matchesId := bodies.filter fun b =>
+                      b.identityText == some idStr
+                    if matchesId.size == 1 then
+                      paramCount? := some matchesId[0]!.argumentCount
+                match paramCount? with
+                | some k =>
+                  if k <= maxCheckedArgs then
+                    let valTy := mkConst `Trusted.MirSemantics.Val
+                    let memTy := mkConst `Trusted.MirSemantics.CallerMemory
+                    let mut lctxBody : LocalContext := {}
+                    let mut argExprs : List Expr := []
+                    for aIdx in [0:k] do
+                      let fv : FVarId :=
+                        { name := Name.num `_anneal_lint_arg aIdx }
+                      lctxBody := lctxBody.mkLocalDecl fv `arg valTy
+                        .default .default
+                      argExprs := argExprs ++ [.fvar fv]
+                    let argsListExpr := mkListExpr valTy argExprs
+                    let memFVar : FVarId :=
+                      { name := `_anneal_lint_caller_mem }
+                    let lctxQuery := lctxBody.mkLocalDecl memFVar `callerMem
+                      memTy .default .default
+                    let queryExpr := mkApp2
+                      (mkConst `Trusted.MirSemantics.Query.mk)
+                      argsListExpr (.fvar memFVar)
+                    let bodySafety := mkApp safetyPreFn queryExpr
+                    if isTrivialFalseProp env lctxQuery 100 16 bodySafety then
+                      warnings := warnings.push {
+                        code := "unsatisfiable_safety"
+                        declaration := specDeclStr
+                        body := bodyLabel
+                        message :=
+                          "MirEnvelopeSpec.entries safetyPre reduces to a " ++
+                          "trivially unsatisfiable proposition for unsafe " ++
+                          s!"{labelDesc} ({k} arg(s))"
+                      }
+                  else
+                    truncReason? := truncReason?.orElse (fun () =>
+                      some (s!"unsafe entry {labelDesc} exceeds " ++
+                        s!"{maxCheckedArgs} args"))
+                | none =>
+                  truncReason? := truncReason?.orElse
+                    (fun () => some "non-literal MirSignature.params")
+            | some false => pure ()
+            | none =>
+              truncReason? := truncReason?.orElse
+                (fun () => some "non-literal MirVerifiedEntry metadata")
+            cur := args[2]!
+          else
+            truncReason? := truncReason?.orElse
+              (fun () => some "unreducible MirEnvelopeSpec.entries list")
+            done := true
+      if !done && truncReason?.isNone then
+        let rem := kernelWhnfSafe env {} cur
+        if rem.getAppFn.constName? != some ``List.nil then
+          truncReason? := some s!"after {maxEntries} verified entries"
+      if let some reason := truncReason? then
+        warnings := warnings.push {
+          code := "vacuity_check_truncated"
+          declaration := specDeclStr
+          message := s!"MirEnvelopeSpec.entries lint truncated ({reason})"
+        }
   -- Sort and deduplicate deterministically.
   let sorted := warnings.qsort (fun a b => a.sortKey < b.sortKey)
   return sorted.foldl (init := #[]) fun acc w =>
@@ -8470,6 +8783,9 @@ def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
     let isOptional ← match item.getObjVal? "isOptional" with
       | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
       | .error _ => pure false
+    let isAnonInstHelper ← match item.getObjVal? "isAnonInstHelper" with
+      | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+      | .error _ => pure false
     unless validSpecDeclKinds.contains rawKind do
       fail s!"unknown specification declaration kind {rawKind}"
     let modN := modStr.toName
@@ -8477,6 +8793,10 @@ def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
       | fail s!"invalid encoded specification declaration name {nameStr}"
     if isOptional && rawKind != "def" then
       fail s!"optional specification declaration {userN} must have kind def"
+    if isAnonInstHelper then
+      if rawKind != "def" then
+        fail s!"anonymous instance helper {userN} must have kind def"
+      continue
     if specMods.contains modN then
       let cands ←
         if isPriv then
@@ -8515,6 +8835,538 @@ def resolveAuthoredSpecDefs (j : Json) (checkedEnv originEnv : Environment)
             (modN == specMod || expectedReached.contains c) then
           outSet := outSet.insert c
   return outSet.toArray.qsort Name.lt
+
+/-- Map each allowed canonical target theorem root to
+`(crateCtor, isEnvelopeRoot)`. -/
+def canonicalRootInfo? : Name → Option (Name × Bool)
+  | `Trusted.MirSemantics.CrateTheorem =>
+    some (`Trusted.MirSemantics.Crate.mk, false)
+  | `Trusted.MirSemantics.UnitTheorem =>
+    some (`Trusted.MirSemantics.Crate.mk, false)
+  | `Trusted.MirSemantics.CrateTheoremV2 =>
+    some (`Trusted.MirSemantics.CrateV2.mk, false)
+  | `Trusted.MirSemantics.UnitTheoremV2 =>
+    some (`Trusted.MirSemantics.CrateV2.mk, false)
+  | `Trusted.Framework.CrateMirEnvelopeTheorem =>
+    some (`Trusted.Framework.MirEnvelope.mk, true)
+  | `Trusted.Framework.UnitMirEnvelopeTheorem =>
+    some (`Trusted.Framework.MirEnvelope.mk, true)
+  | _ => none
+
+/-- Return `true` when peeling leading `.forallE` binders (instantiating each
+binder into a fresh `LocalContext` free variable before `kernelWhnfSafe`) from
+`ty` produces an application of a typeclass in `classNames`. -/
+private def isClassTargetType (env : Environment) (classNames : NameSet)
+    (lctx : LocalContext) (nextIdx : Nat) (ty : Expr)
+    (fuel : Nat := 64) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel + 1 =>
+    let r := kernelWhnfSafe env lctx (peelMData ty)
+    match r with
+    | .forallE n d b bi =>
+      let fv : FVarId := { name := Name.num `_anneal_class_target_v nextIdx }
+      let lctx' := lctx.mkLocalDecl fv n d bi
+      isClassTargetType env classNames lctx' (nextIdx + 1)
+        (b.instantiate1 (.fvar fv)) fuel
+    | _ =>
+      match r.getAppFn.constName? with
+      | some c => classNames.contains c
+      | none => false
+
+/-- Return `true` when `n` has a strict ancestor prefix in `prefixes`. -/
+private def hasStrictPrefixIn (prefixes : NameSet) : Name → Bool
+  | .str p _ | .num p _ =>
+    if prefixes.contains p then true else hasStrictPrefixIn prefixes p
+  | .anonymous => false
+
+/-- Extract canonical sorted `SpecUserDecl` entries (`module`, `name`, `kind`)
+across `specMods` by resolving `"spec-preflight"` AST declarations,
+`Meta.instanceExtension` entries, anonymous `local instance`s (both Type- and
+Prop-valued), and AST-recorded `where`/`let rec` helpers inside anonymous
+instances against `checkedEnv`. -/
+def extractSpecUserDecls (env originEnv : Environment)
+    (arts : NameMap ImportArtifacts) (allMatchers : NameSet)
+    (specMods : NameSet) (expectedIsMod : Std.HashMap Name Bool)
+    (specAllConsts : List Name) (preflightDecls : Array Json) :
+    IO (Array Json) := do
+  let specConstSet : NameSet := .ofList specAllConsts
+  let mut privMap : Std.HashMap (Name × Name) (Array Name) := {}
+  for n in specAllConsts do
+    if isPrivateName n then
+      let modN ← origin originEnv n
+      let key := (modN, privateToUserName n)
+      privMap := privMap.insert key ((privMap.getD key #[]).push n)
+  let mut instNames : NameSet := {}
+  let mut classNames : NameSet := {}
+  let mut projFns : NameSet := {}
+  let mut auxRecs : NameSet := {}
+  let mut noConfusions : NameSet := {}
+  for data in originEnv.header.moduleData do
+    for ce in (partExtEntries Lean.classExtension data) do
+      classNames := classNames.insert ce.name
+  for m in specMods do
+    let (olean, _) ← readImportedModuleParts arts m
+    for (data, _) in olean do
+      for ce in (partExtEntries Lean.classExtension data) do
+        classNames := classNames.insert ce.name
+      for (pn, _) in
+          (partExtEntries Lean.projectionFnInfoExt.toPersistentEnvExtension
+            data) do
+        projFns := projFns.insert pn
+      for (pn, _) in
+          (partExtEntries Lean.auxParentProjInfoExt.toPersistentEnvExtension
+            data) do
+        projFns := projFns.insert pn
+      for rn in (partExtEntries Lean.auxRecExt data) do
+        auxRecs := auxRecs.insert rn
+      for (nn, _) in
+          (partExtEntries Lean.noConfusionExt.toPersistentEnvExtension
+            data) do
+        noConfusions := noConfusions.insert nn
+      for sc in (partExtEntries Meta.instanceExtension.ext data) do
+        match sc with
+        | .global e | .scoped _ e =>
+          if let some gn := e.globalName? then
+            instNames := instNames.insert gn
+  let validSpecDeclKinds : Array String := #[
+    "def", "abbrev", "theorem", "structure", "inductive",
+    "classInductive", "instance"
+  ]
+  let mut rowsMap : Std.HashMap (String × String) String := {}
+  let mut namedDecls : NameSet := {}
+  let mut anonHelperSpecs : Array (Name × Name × Name × Bool) := #[]
+  for item in preflightDecls do
+    let modStr ← field (α := String) item "module"
+    let nameStr ← field (α := String) item "name"
+    let rawKind ← field (α := String) item "kind"
+    let isPriv ← field (α := Bool) item "isPrivate"
+    let isOptional ← match item.getObjVal? "isOptional" with
+      | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+      | .error _ => pure false
+    let isAnonInstHelper ← match item.getObjVal? "isAnonInstHelper" with
+      | .ok val => IO.ofExcept (fromJson? (α := Bool) val)
+      | .error _ => pure false
+    unless validSpecDeclKinds.contains rawKind do
+      fail s!"unknown specification declaration kind {rawKind}"
+    let modN := modStr.toName
+    let some userN := decodeCanonName? nameStr
+      | fail s!"invalid encoded specification declaration name {nameStr}"
+    if isOptional && rawKind != "def" then
+      fail s!"optional specification declaration {userN} must have kind def"
+    if isAnonInstHelper then
+      if rawKind != "def" then
+        fail s!"anonymous instance helper {userN} must have kind def"
+      let nsStr ← field (α := String) item "anonInstNs"
+      let nsN ←
+        if nsStr.isEmpty then pure .anonymous
+        else
+          match decodeCanonName? nsStr with
+          | some ns => pure ns
+          | none =>
+            fail s!"invalid encoded anonymous instance namespace {nsStr}"
+      if specMods.contains modN then
+        anonHelperSpecs :=
+          anonHelperSpecs.push (modN, nsN, userN, isOptional)
+      continue
+    if specMods.contains modN then
+      let cands ←
+        if isPriv then
+          let cs := privMap.getD (modN, userN) #[]
+          if cs.isEmpty then
+            if isOptional then pure #[]
+            else
+              fail (s!"missing private specification declaration {userN} " ++
+                s!"in {modN}")
+          else
+            pure cs
+        else do
+          let isPubHere ←
+            if specConstSet.contains userN then
+              pure ((← origin originEnv userN) == modN)
+            else
+              pure false
+          if isPubHere then
+            pure #[userN]
+          else if expectedIsMod.getD modN false then
+            let cs := privMap.getD (modN, userN) #[]
+            if cs.isEmpty then
+              if isOptional then pure #[]
+              else fail s!"missing specification declaration {userN} in {modN}"
+            else
+              pure cs
+          else if isOptional then
+            pure #[]
+          else
+            fail s!"missing specification declaration {userN} in {modN}"
+      for resolved in cands do
+        unless (env.checked.get.find? resolved).isSome do
+          fail s!"unreplayed specification declaration {resolved}"
+        namedDecls := namedDecls.insert resolved
+        let kindStr :=
+          if instNames.contains resolved &&
+              (rawKind == "def" || rawKind == "abbrev") then
+            "instance"
+          else
+            rawKind
+        rowsMap := rowsMap.insert (modStr, resolved.toString) kindStr
+  let mut anonInstNames : NameSet := {}
+  let mut anonInstList : Array (Name × Name) := #[]
+  for gn in instNames do
+    if !gn.hasMacroScopes && specConstSet.contains gn then
+      let isSizeOfInst := match stripRootAndPrivatePrefixes gn with
+        | .str _ "_sizeOf_inst" => true
+        | _ => false
+      if !isSizeOfInst && !projFns.contains gn &&
+          (env.checked.get.find? gn).isSome then
+        let modN ← origin originEnv gn
+        if specMods.contains modN then
+          let key := (modN.toString, gn.toString)
+          if !rowsMap.contains key then
+            rowsMap := rowsMap.insert key "instance"
+            anonInstNames := anonInstNames.insert gn
+            anonInstList := anonInstList.push (modN, gn)
+  -- Capture anonymous `local instance` declarations (which Lean omits from
+  -- `.olean` `Meta.instanceExtension.ext`, and elaborates as `.defnInfo` for
+  -- `Type` classes or `.thmInfo` for `Prop` classes). `mkInstanceName` always
+  -- prefixes the leaf component with `"inst"`, which excludes `_proof_N`,
+  -- `_aux_N`, and other compiler-generated auxiliary lemmas whose types happen
+  -- to target a class.
+  let sortedSpecConsts := specAllConsts.toArray.qsort fun a b =>
+    a.getNumParts < b.getNumParts ||
+      (a.getNumParts == b.getNumParts && a.toString < b.toString)
+  for n in sortedSpecConsts do
+    if !n.hasMacroScopes && !namedDecls.contains n &&
+        !anonInstNames.contains n && !hasStrictPrefixIn anonInstNames n &&
+        !projFns.contains n && !auxRecs.contains n &&
+        !noConfusions.contains n && !allMatchers.contains n then
+      let isInstLeaf := match stripRootAndPrivatePrefixes n with
+        | .str _ seg => seg.startsWith "inst"
+        | _ => false
+      if isInstLeaf then
+        let targetTy? : Option Expr := match env.checked.get.find? n with
+          | some (.defnInfo dv) => some dv.type
+          | some (.thmInfo tv) => some tv.type
+          | _ => none
+        if let some ty := targetTy? then
+          if isClassTargetType env classNames {} 0 ty then
+            let modN ← origin originEnv n
+            if specMods.contains modN then
+              let key := (modN.toString, n.toString)
+              if !rowsMap.contains key then
+                rowsMap := rowsMap.insert key "instance"
+                anonInstNames := anonInstNames.insert n
+                anonInstList := anonInstList.push (modN, n)
+  -- Resolve AST-recorded `where`/`let rec` helpers inside anonymous instances
+  -- (avoiding compiler-generated `_proof_N`/`_aux_N` lemmas and `deriving`
+  -- auxiliary functions such as `.beq`/`.decEq`/`.repr`/`.ord`/`.hash`).
+  for (modN, nsN, relSuffix, isOptional) in anonHelperSpecs do
+    let mut foundAny := false
+    for (instMod, instN) in anonInstList do
+      if instMod == modN then
+        let userInst := stripRootAndPrivatePrefixes instN
+        if userInst.getPrefix == nsN then
+          let directCand := instN ++ relSuffix
+          let privCands := privMap.getD (modN, userInst ++ relSuffix) #[]
+          let cands :=
+            if privCands.contains directCand then privCands
+            else #[directCand] ++ privCands
+          for cand in cands do
+            if specConstSet.contains cand then
+              if (← origin originEnv cand) == modN then
+                if let some ci := env.checked.get.find? cand then
+                  let kindOpt? : Option String := match ci with
+                    | .defnInfo _ => some "def"
+                    | .thmInfo _ => some "theorem"
+                    | _ => none
+                  if let some kindStr := kindOpt? then
+                    let key := (modN.toString, cand.toString)
+                    if !rowsMap.contains key then
+                      rowsMap := rowsMap.insert key kindStr
+                    foundAny := true
+    if !foundAny && !isOptional then
+      fail s!"missing anonymous instance helper {relSuffix} in {modN}"
+  let mut rows : Array (String × String × String) := #[]
+  for ((modStr, nameStr), kindStr) in rowsMap do
+    rows := rows.push (modStr, nameStr, kindStr)
+  let sorted := rows.qsort fun (m1, n1, _) (m2, n2, _) =>
+    m1 < m2 || (m1 == m2 && n1 < n2)
+  return sorted.map fun (modStr, nameStr, kindStr) =>
+    Json.mkObj [
+      ("module", Json.str modStr),
+      ("name", Json.str nameStr),
+      ("kind", Json.str kindStr)
+    ]
+
+/-- Unfold non-`Trusted.*` constant heads when extracting canonical `law_heads`
+without reducing `Trusted.*` obligations or logical connectives. -/
+partial def unfoldNonTrustedHead (env : Environment) (e : Expr)
+    (fuel : Nat := 32) : Expr :=
+  match fuel with
+  | 0 => e
+  | fuel + 1 =>
+    match e with
+    | .mdata _ b => unfoldNonTrustedHead env b fuel
+    | _ =>
+      let fn := e.getAppFn
+      let args := e.getAppArgs
+      match fn with
+      | .const n lvls =>
+        let stop := n.getRoot == `Trusted ||
+          [``False, ``True, ``And, ``Or, ``Not, ``Eq, ``Iff].contains n
+        if stop then e
+        else
+          match env.checked.get.find? n with
+          | some ci =>
+            if ci.levelParams.length == lvls.length then
+              match ci.value? true with
+              | some v =>
+                let hd := (v.instantiateLevelParams ci.levelParams lvls)
+                let applied := mkAppN hd args
+                unfoldNonTrustedHead env applied fuel
+              | none => e
+            else
+              e
+          | none => e
+      | .lam .. =>
+        let reduced := e.headBeta
+        if reduced == e then e else unfoldNonTrustedHead env reduced fuel
+      | _ => e
+
+private def extractListElems (env : Environment) (listExpr : Expr)
+    (label : String) (maxElems : Nat := 4096) : IO (Array Expr) := do
+  let mut cur := listExpr
+  let mut out : Array Expr := #[]
+  for _ in [0:maxElems] do
+    cur := kernelWhnfSafe env {} cur
+    let fn := cur.getAppFn
+    let args := cur.getAppArgs
+    if fn.constName? == some ``List.nil && args.size == 1 then
+      return out
+    else if fn.constName? == some ``List.cons && args.size == 3 then
+      out := out.push args[1]!
+      cur := args[2]!
+    else
+      fail s!"non-literal list in {label}: {fn}"
+  let rem := kernelWhnfSafe env {} cur
+  if rem.getAppFn.constName? != some ``List.nil then
+    fail s!"list exceeds {maxElems} elements in {label}"
+  return out
+
+private def reqSpecString (env : Environment) (label : String)
+    (e : Expr) : IO String := do
+  match extractStringLit? env {} e with
+  | some s => return s
+  | none => fail s!"non-literal String in {label}"
+
+private def reqSpecBool (env : Environment) (label : String)
+    (e : Expr) : IO Bool := do
+  match extractBoolLit? env {} e with
+  | some b => return b
+  | none => fail s!"non-literal Bool in {label}"
+
+private def decodeClaimShapeTag (env : Environment) (e : Expr) : IO String := do
+  let r := kernelWhnfSafe env {} e
+  let fn := r.getAppFn
+  let args := r.getAppArgs
+  unless args.isEmpty do
+    fail s!"unexpected ClaimShape arguments in {fn}"
+  match fn.constName? with
+  | some `Trusted.Framework.ClaimShape.existsWitness => pure "existsWitness"
+  | some `Trusted.Framework.ClaimShape.forallSafety => pure "forallSafety"
+  | some `Trusted.Framework.ClaimShape.generalHyper => pure "generalHyper"
+  | some `Trusted.Framework.ClaimShape.subsetHyper => pure "subsetHyper"
+  | some `Trusted.Framework.ClaimShape.termination => pure "termination"
+  | _ => fail s!"unexpected ClaimShape constructor: {fn}"
+
+private def decodeDisclosedGapTag (env : Environment) (e : Expr) :
+    IO String := do
+  let r := kernelWhnfSafe env {} e
+  let fn := r.getAppFn
+  let args := r.getAppArgs
+  match fn.constName?, args.size with
+  | some `Trusted.Framework.DisclosedGap.selectedUnitScope, 0 =>
+    pure "selectedUnitScope"
+  | some `Trusted.Framework.DisclosedGap.rawLegacySpec, 0 =>
+    pure "rawLegacySpec"
+  | some `Trusted.Framework.DisclosedGap.unbridgedSemantics, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"unbridgedSemantics({msg})"
+  | some `Trusted.Framework.DisclosedGap.callerRawPtrAliasing, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"callerRawPtrAliasing({msg})"
+  | some `Trusted.Framework.DisclosedGap.callerMemoryThreadIsolation, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"callerMemoryThreadIsolation({msg})"
+  | some `Trusted.Framework.DisclosedGap.configuredReferenceScope, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"configuredReferenceScope({msg})"
+  | some `Trusted.Framework.DisclosedGap.assumedExternalCallee, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"assumedExternalCallee({msg})"
+  | some `Trusted.Framework.DisclosedGap.waivedInhabitation, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"waivedInhabitation({msg})"
+  | some `Trusted.Framework.DisclosedGap.unverifiedDownstream, 1 =>
+    let msg ← reqSpecString env "DisclosedGap" args[0]!
+    return s!"unverifiedDownstream({msg})"
+  | _, _ => fail s!"unexpected DisclosedGap constructor: {fn}"
+
+/-- Extract structured [`SpecEnvelopeSummary`] JSON for a `MirEnvelopeSpec`
+declaration in `env`. -/
+def extractSpecEnvelopeSummary (env : Environment) (specName : Name) :
+    IO Json := do
+  let specInfo ← lookupConst env specName "specification"
+  let isEnvSpec := match Kernel.isDefEq env {} specInfo.type
+      (mkConst `Trusted.Framework.MirEnvelopeSpec) with
+    | .ok b => b
+    | .error _ => false
+  unless isEnvSpec do
+    fail ("envelope root expects Trusted.Framework.MirEnvelopeSpec " ++
+      s!"for {specName}")
+  let specConst := mkConst specName
+  let entryExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.entries) specConst)
+    "MirEnvelopeSpec.entries"
+  let mut entriesJson : Array Json := #[]
+  for entryExpr in entryExprs do
+    let identity ← reqSpecString env "MirVerifiedEntry.identity"
+      (.proj `Trusted.Framework.VerifiedEntry 0 entryExpr)
+    let sigExpr := .proj `Trusted.Framework.VerifiedEntry 1 entryExpr
+    let isUnsafe ← reqSpecBool env "MirSignature.isUnsafe"
+      (.proj `Trusted.Framework.MirSignature 0 sigExpr)
+    let contractExpr :=
+      .proj `Trusted.Framework.VerifiedEntry 2 entryExpr
+    let effExpr :=
+      .proj `Trusted.Framework.FnContract 5 contractExpr
+    let terminates ← reqSpecBool env "EffectMask.terminates"
+      (.proj `Trusted.Framework.EffectMask 0 effExpr)
+    let noUnwind ← reqSpecBool env "EffectMask.noUnwind"
+      (.proj `Trusted.Framework.EffectMask 1 effExpr)
+    let noAbort ← reqSpecBool env "EffectMask.noAbort"
+      (.proj `Trusted.Framework.EffectMask 2 effExpr)
+    let reqInhab ← reqSpecBool env "MirVerifiedEntry.requireInhabited"
+      (.proj `Trusted.Framework.VerifiedEntry 3 entryExpr)
+    entriesJson := entriesJson.push <| Json.mkObj [
+      ("identity", Json.str identity),
+      ("is_unsafe", Json.bool isUnsafe),
+      ("terminates", Json.bool terminates),
+      ("no_unwind", Json.bool noUnwind),
+      ("no_abort", Json.bool noAbort),
+      ("require_inhabited", Json.bool reqInhab)
+    ]
+  let stubExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.stubs) specConst)
+    "MirEnvelopeSpec.stubs"
+  let mut stubsJson : Array Json := #[]
+  for stubExpr in stubExprs do
+    let identity ← reqSpecString env "MirAssumedStub.identity"
+      (.proj `Trusted.Framework.AssumedStub 0 stubExpr)
+    stubsJson := stubsJson.push (Json.str identity)
+  let refExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.refutations) specConst)
+    "MirEnvelopeSpec.refutations"
+  let mut refsJson : Array Json := #[]
+  for refExpr in refExprs do
+    let identity ← reqSpecString env "MirRefutationEntry.identity"
+      (.proj `Trusted.Framework.RefutationEntry 0 refExpr)
+    refsJson := refsJson.push (Json.str identity)
+  let shapeExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.claimShapes) specConst)
+    "MirEnvelopeSpec.claimShapes"
+  let shapesJson ← shapeExprs.mapM fun e =>
+    return Json.str (← decodeClaimShapeTag env e)
+  let gapExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.gaps) specConst)
+    "MirEnvelopeSpec.gaps"
+  let gapsJson ← gapExprs.mapM fun e =>
+    return Json.str (← decodeDisclosedGapTag env e)
+  let lawExprs ← extractListElems env
+    (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.laws) specConst)
+    "MirEnvelopeSpec.laws"
+  let mut lawHeadsJson : Array Json := #[]
+  for lawExpr in lawExprs do
+    let norm := unfoldNonTrustedHead env lawExpr
+    let headStr := match norm.getAppFn.constName? with
+      | some hn => hn.toString
+      | none => "<non_const>"
+    let constArgs := norm.getAppArgs.filterMap (·.constName?)
+    let targetStr := match constArgs.back? with
+      | some tn => tn.toString
+      | none => ""
+    lawHeadsJson := lawHeadsJson.push <| Json.mkObj [
+      ("head", Json.str headStr),
+      ("target_const", Json.str targetStr)
+    ]
+  let pFVar : FVarId := { name := `_anneal_envelope_prog }
+  let lctxProg := ({} : LocalContext)
+    |>.mkLocalDecl pFVar `p (mkConst `Trusted.MirAst.Program) .default .default
+  let sbApplied := kernelWhnfSafe env lctxProg <|
+    mkApp (mkApp (mkConst `Trusted.Framework.MirEnvelopeSpec.stepBounds)
+      specConst) (.fvar pFVar)
+  let hasStepBounds :=
+    !(sbApplied.getAppFn.constName? == some ``List.nil &&
+      sbApplied.getAppArgs.size == 1)
+  return Json.mkObj [
+    ("entries", .arr entriesJson),
+    ("stubs", .arr stubsJson),
+    ("refutations", .arr refsJson),
+    ("claim_shapes", .arr shapesJson),
+    ("gaps", .arr gapsJson),
+    ("law_heads", .arr lawHeadsJson),
+    ("has_step_bounds", Json.bool hasStepBounds)
+  ]
+
+/-- Locate the 0-based structure field index of `fieldName` on a constructor
+type `ty` with `numParams` leading inductive parameters. -/
+def findCtorFieldIdx? (fieldName : Name) (numParams : Nat) :
+    Nat → Expr → Nat → Option Nat
+  | 0, _, _ => none
+  | fuel + 1, ty, idx =>
+    match peelMData ty with
+    | .forallE n _ b _ =>
+      if idx >= numParams && n == fieldName then
+        some (idx - numParams)
+      else
+        findCtorFieldIdx? fieldName numParams fuel b (idx + 1)
+    | _ => none
+
+/-- Extract authenticated `"mirProfileVersion"`, `"specificationUserDecls"`, and
+`"specificationEnvelope"` JSON fields for structured envelope roots. -/
+def extractTargetAuditEnvelopeFields (j : Json)
+    (checkedEnv env : Environment) (arts : NameMap ImportArtifacts)
+    (allMatchers specMods : NameSet) (expectedIsMod : Std.HashMap Name Bool)
+    (specAllConsts : List Name)
+    (subjectName specName : Name) : IO (List (String × Json)) := do
+  let preflightDecls ← match j.getObjVal? "specPreflightDecls" with
+    | .ok val => IO.ofExcept (fromJson? (α := Array Json) val)
+    | .error _ =>
+      fail "missing specPreflightDecls in target-audit request"
+  let userDecls ← extractSpecUserDecls checkedEnv env arts allMatchers specMods
+    expectedIsMod specAllConsts preflightDecls
+  let envSummary ← extractSpecEnvelopeSummary checkedEnv specName
+  let profileExpr? : Option Expr :=
+    match checkedEnv.checked.get.find? `Trusted.MirAst.Program.mk with
+    | some (.ctorInfo cv) =>
+      (findCtorFieldIdx? `mirProfileVersion cv.numParams 64 cv.type 0).bind
+        fun idx =>
+          let pExpr :=
+            Expr.proj `Trusted.MirAst.Program idx (mkConst subjectName)
+          if (Kernel.check checkedEnv {} pExpr).isOk then some pExpr else none
+    | _ => none
+  let subjectMirProfile ←
+    match profileExpr?.bind (extractNatLit? checkedEnv {}) with
+    | some v =>
+      if v == 1 || v == 2 then pure v
+      else fail s!"unsupported captured Program.mirProfileVersion {v}"
+    | none =>
+      fail "unable to extract concrete Program.mirProfileVersion"
+  return [
+    ("mirProfileVersion", toJson subjectMirProfile),
+    ("specificationUserDecls", .arr userDecls),
+    ("specificationEnvelope", envSummary)
+  ]
+
 
 /-- Execute Phase 4 (`"target-audit"`) on compiled target artifacts.
 
@@ -8866,12 +9718,10 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     fail "target and Expected must have no universe parameters"
   unless expectedInfo.type == .sort .zero do fail "Expected must have type Prop"
   let canonicalRoot := (← field (α := String) target "canonicalRoot").toName
-  let crateCtor : Name :=
-    if canonicalRoot == `Trusted.MirSemantics.CrateTheoremV2 ||
-        canonicalRoot == `Trusted.MirSemantics.UnitTheoremV2 then
-      `Trusted.MirSemantics.CrateV2.mk
-    else
-      `Trusted.MirSemantics.Crate.mk
+  let rootInfo? := canonicalRootInfo? canonicalRoot
+  let crateCtor : Name := match rootInfo? with
+    | some (ctor, _) => ctor
+    | none => `Trusted.MirSemantics.Crate.mk
   let subjectName := (← field (α := String) target "subjectDeclaration").toName
   let specName :=
     (← field (α := String) target "specificationDeclaration").toName
@@ -8887,11 +9737,8 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     | _ => fail s!"incorrect canonical input origin {n}"
     unless (← lookup n).levelParams.isEmpty do
       fail s!"canonical input has universe parameters {n}"
-  unless canonicalRoot == `Trusted.MirSemantics.CrateTheorem ||
-      canonicalRoot == `Trusted.MirSemantics.UnitTheorem ||
-      canonicalRoot == `Trusted.MirSemantics.CrateTheoremV2 ||
-      canonicalRoot == `Trusted.MirSemantics.UnitTheoremV2 do
-    fail s!"unexpected canonical root {canonicalRoot}"
+  let some (_, isEnvelopeRoot) := rootInfo?
+    | fail s!"unexpected canonical root {canonicalRoot}"
   -- Build the proposition directly from authenticated kernel names. Imported
   -- syntax, namespaces and elaborators may change the compiled Expected body;
   -- that convenience definition is therefore checked against this expression.
@@ -9235,7 +10082,7 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
   let specWarnings :=
     (← inspectSpecVacuity checkedEnv allMatchers authoredSpecDefs subjectName
       specName).map SpecLintWarning.toJson
-  return Json.mkObj [("theorem", toJson theoremName),
+  let baseFields := [("theorem", toJson theoremName),
     ("canonicalRoot", toJson canonicalRoot), ("subject", toJson subjectName),
     ("specification", toJson specName), ("graph", combinedGraph),
     ("expected", toJson expectedName), ("axioms", toJson axioms),
@@ -9247,6 +10094,12 @@ def targetAudit (j : Json) (foundation : Array Name) : IO Json := do
     ("modelClosure", .arr (← describe modelClosure)),
     ("specificationClosure", .arr (← describe specClosure)),
     ("specWarnings", .arr specWarnings)]
+  let envFields ← if isEnvelopeRoot then
+      extractTargetAuditEnvelopeFields j checkedEnv env arts allMatchers
+        specMods expectedIsMod specAllConsts subjectName specName
+    else
+      pure []
+  return Json.mkObj (baseFields ++ envFields)
 
 /-- Dispatch a repository or target inspection request. -/
 def run (j : Json) : IO Json := do

@@ -141,8 +141,10 @@ fn canonical_root_must_match_scope() {
     for (mut r, root) in [
         (crate_receipt_json(), "Trusted.MirSemantics.UnitTheorem"),
         (crate_receipt_json(), "Trusted.MirSemantics.UnitTheoremV2"),
+        (crate_receipt_json(), "Trusted.Framework.UnitMirEnvelopeTheorem"),
         (receipt_json(&["a"]), "Trusted.MirSemantics.CrateTheorem"),
         (receipt_json(&["a"]), "Trusted.MirSemantics.CrateTheoremV2"),
+        (receipt_json(&["a"]), "Trusted.Framework.CrateMirEnvelopeTheorem"),
     ] {
         r["audit"]["canonicalRoot"] = json!(root);
         let err = Receipt::from_json(&r).unwrap_err();
@@ -153,6 +155,123 @@ fn canonical_root_must_match_scope() {
     assert_eq!(
         conditions(&parse(&r)),
         ["caller_memory_thread_isolation", "selected_unit_scope", "unbridged_semantics"]
+    );
+
+    // Envelope canonical roots require `spec_closure_sha256`,
+    // `audit.specificationEnvelope`, and `audit.mirProfileVersion` in {1, 2}.
+    let clean_env = json!({
+        "entries": [{
+            "identity": "rust-path-v1::a",
+            "is_unsafe": false,
+            "terminates": true,
+            "no_unwind": true,
+            "no_abort": true,
+            "require_inhabited": true
+        }],
+        "stubs": [],
+        "refutations": [],
+        "claim_shapes": ["forallSafety", "termination"],
+        "gaps": ["unverifiedDownstream(rustc_mir_opt)"],
+        "law_heads": [],
+        "has_step_bounds": false
+    });
+    let mut env_v1 = crate_receipt_json();
+    env_v1["audit"]["canonicalRoot"] = json!("Trusted.Framework.CrateMirEnvelopeTheorem");
+    assert!(Receipt::from_json(&env_v1).unwrap_err().contains("spec_closure_sha256"));
+    env_v1["spec_closure_sha256"] = json!(SHA_1);
+    assert!(Receipt::from_json(&env_v1).unwrap_err().contains("specificationEnvelope"));
+    env_v1["audit"]["specificationEnvelope"] = clean_env.clone();
+    assert!(Receipt::from_json(&env_v1).unwrap_err().contains("mirProfileVersion"));
+    env_v1["audit"]["mirProfileVersion"] = json!(1);
+    assert!(conditions(&parse(&env_v1)).is_empty());
+
+    // Non-empty `refutations` fails closed.
+    let mut env_refut = env_v1.clone();
+    env_refut["audit"]["specificationEnvelope"]["refutations"] = json!(["rust-path-v1::bad"]);
+    assert!(Receipt::from_json(&env_refut).unwrap_err().contains("refutations"));
+
+    // `waivedInhabitation(...)` in gaps or `require_inhabited: false` on an
+    // entry surfaces as a condition visible to tier classification and ratchet.
+    let clean_ledger =
+        build(&[input("clean.json", Input::Receipt(parse(&env_v1)))], None, false).unwrap();
+    let baseline = Baseline::from_json(&clean_ledger.to_json()).unwrap();
+    assert_eq!(clean_ledger.items["rust-path-v1::a"].tier, Tier::ProvenClosed);
+
+    let mut waived_gap = env_v1.clone();
+    waived_gap["audit"]["specificationEnvelope"]["gaps"] =
+        json!(["waivedInhabitation(rust-path-v1::a)", "unverifiedDownstream(rustc_mir_opt)"]);
+    assert_eq!(conditions(&parse(&waived_gap)), ["waived_inhabitation:rust-path-v1::a"]);
+    let waived_ledger =
+        build(&[input("waived.json", Input::Receipt(parse(&waived_gap)))], None, false).unwrap();
+    assert_eq!(waived_ledger.items["rust-path-v1::a"].tier, Tier::ProvenConditional);
+    assert!(ratchet(&baseline, &waived_ledger)
+        .unwrap()
+        .iter()
+        .any(|f| f.contains("proven_closed -> proven_conditional")));
+
+    // Even if `gaps` omits `waivedInhabitation`, `require_inhabited: false` on
+    // an entry still forces the condition.
+    let mut waived_entry = env_v1.clone();
+    waived_entry["audit"]["specificationEnvelope"]["entries"][0]["require_inhabited"] =
+        json!(false);
+    assert_eq!(conditions(&parse(&waived_entry)), ["waived_inhabitation:rust-path-v1::a"]);
+
+    // `stubs` and `assumedExternalCallee` / `configuredReferenceScope` gaps
+    // also surface as conditions.
+    let mut env_gaps = env_v1.clone();
+    env_gaps["audit"]["specificationEnvelope"]["stubs"] = json!(["rust-path-v1::ext"]);
+    env_gaps["audit"]["specificationEnvelope"]["gaps"] = json!(["configuredReferenceScope(core)"]);
+    assert_eq!(
+        conditions(&parse(&env_gaps)),
+        ["assumed_external_callee:rust-path-v1::ext", "configured_reference_scope:core"]
+    );
+
+    let mut env_v2 = receipt_json(&["a"]);
+    env_v2["audit"]["canonicalRoot"] = json!("Trusted.Framework.UnitMirEnvelopeTheorem");
+    env_v2["spec_closure_sha256"] = json!(SHA_1);
+    env_v2["audit"]["specificationEnvelope"] = clean_env;
+    env_v2["audit"]["specificationEnvelope"]["gaps"] = json!([
+        "selectedUnitScope",
+        "unbridgedSemantics(mir_profile_v2)",
+        "callerMemoryThreadIsolation(mir_profile_v2)",
+        "unverifiedDownstream(rustc_mir_opt)"
+    ]);
+    env_v2["audit"]["mirProfileVersion"] = json!(2);
+    assert_eq!(
+        conditions(&parse(&env_v2)),
+        ["caller_memory_thread_isolation", "selected_unit_scope", "unbridged_semantics"]
+    );
+    // Upgrading a legacy `UnitTheoremV2` baseline to `UnitMirEnvelopeTheorem`
+    // with `selectedUnitScope` must not trigger a ratchet regression.
+    let mut legacy_v2 = receipt_json(&["a"]);
+    legacy_v2["audit"]["canonicalRoot"] = json!("Trusted.MirSemantics.UnitTheoremV2");
+    let legacy_ledger =
+        build(&[input("legacy.json", Input::Receipt(parse(&legacy_v2)))], None, false).unwrap();
+    let legacy_base = Baseline::from_json(&legacy_ledger.to_json()).unwrap();
+    let env_v2_ledger =
+        build(&[input("env.json", Input::Receipt(parse(&env_v2)))], None, false).unwrap();
+    assert!(
+        ratchet(&legacy_base, &env_v2_ledger).unwrap().is_empty(),
+        "unexpected ratchet diff: {:?}",
+        ratchet(&legacy_base, &env_v2_ledger)
+    );
+
+    // `callerRawPtrAliasing(...)` normalizes to `caller_raw_ptr_aliasing`.
+    let mut env_v2_raw = env_v2.clone();
+    env_v2_raw["audit"]["specificationEnvelope"]["gaps"] = json!([
+        "selectedUnitScope",
+        "unbridgedSemantics(mir_profile_v2)",
+        "callerMemoryThreadIsolation(mir_profile_v2)",
+        "callerRawPtrAliasing(mir_profile_v2)"
+    ]);
+    assert_eq!(
+        conditions(&parse(&env_v2_raw)),
+        [
+            "caller_memory_thread_isolation",
+            "caller_raw_ptr_aliasing",
+            "selected_unit_scope",
+            "unbridged_semantics"
+        ]
     );
 }
 

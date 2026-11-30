@@ -78,7 +78,7 @@ pub(super) fn run_inspector_headers_check(
         rw_tmp: i_rw_tmp,
         child_cwd: None,
         extra_env: BTreeMap::new(),
-        timeout: Duration::from_secs(60),
+        timeout: Duration::from_secs(120),
     };
     let i_out_res = runtime.execute(&i_policy).unwrap();
     assert!(

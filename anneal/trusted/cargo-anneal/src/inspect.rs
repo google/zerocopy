@@ -34,8 +34,9 @@ use crate::{
                 render_diff, render_inspection,
             },
             schema::{
-                InspectParseError, ParsedReceipt, PolicyRequirements, UnknownFieldsPolicy,
-                parse_and_validate_receipt_with_max_bytes,
+                InspectParseError, ParsedReceipt, PolicyRequirements, SpecClosureGolden,
+                SpecModuleGolden, SuccessReceipt, UnknownFieldsPolicy,
+                parse_and_validate_receipt_with_max_bytes, validate_spec_envelope_metadata,
             },
             strict_json::{
                 DEFAULT_MAX_RECEIPT_JSON_BYTES, MAX_CONFIGURABLE_RECEIPT_JSON_BYTES, StrictJsonDom,
@@ -1060,6 +1061,16 @@ fn verify_retained_artifacts(
                         ));
                     }
                 }
+                verify_retained_spec_closure_artifacts(
+                    dir,
+                    s,
+                    &on_disk_specs,
+                    receipt_artifact_cap,
+                    max_receipt_bytes,
+                    require_exact,
+                    &mut failures,
+                    &mut checked_files,
+                );
                 if let Some(ref sh) = s.shards {
                     if !checked_id_tree {
                         check_hash(
@@ -1119,6 +1130,432 @@ fn verify_retained_artifacts(
     })
 }
 
+fn is_clean_retained_rel_path(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.contains('\\')
+        || raw.contains('\0')
+        || raw.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let path = Path::new(raw);
+    !path.is_absolute() && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+pub(crate) fn is_valid_retained_spec_closure_rel_path(raw: &str) -> bool {
+    if !is_clean_retained_rel_path(raw) {
+        return false;
+    }
+    Path::new(raw).file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+        name == "spec-surface.golden.json"
+            || (name.len() > ".spec-surface.golden.json".len()
+                && name.ends_with(".spec-surface.golden.json"))
+    })
+}
+
+fn verify_golden_module_digest(
+    golden: &SpecModuleGolden,
+    label: &str,
+) -> std::result::Result<String, String> {
+    if !crate::toolchain::is_sha256_hex(&golden.sha256) {
+        return Err(format!("{label} carries invalid sha256 `{}`", golden.sha256));
+    }
+    if golden.lines.iter().any(|l| l.contains('\n') || l.contains('\r')) {
+        return Err(format!("{label} contains embedded newline in lines"));
+    }
+    let mut rendered = golden.lines.join("\n");
+    if golden.trailing_newline {
+        rendered.push('\n');
+    }
+    let actual = sha256_bytes(rendered.as_bytes());
+    if !actual.eq_ignore_ascii_case(&golden.sha256) {
+        return Err(format!(
+            "{label} reconstructed source digest mismatch: expected {}, got {actual}",
+            golden.sha256
+        ));
+    }
+    Ok(actual)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_retained_spec_closure_artifacts(
+    dir: &Path,
+    s: &SuccessReceipt,
+    on_disk_specs: &[(String, String)],
+    receipt_artifact_cap: u64,
+    max_receipt_bytes: usize,
+    require_exact: bool,
+    failures: &mut Vec<String>,
+    checked_files: &mut usize,
+) {
+    let Some(ref sc_sha) = s.spec_closure_sha256 else {
+        if require_exact && fs::symlink_metadata(dir.join("spec-surface.golden.json")).is_ok() {
+            failures.push(
+                "unexpected `spec-surface.golden.json` in non-envelope artifact directory".into(),
+            );
+        }
+        return;
+    };
+
+    let json_cap = (MAX_ARTIFACT_FILE_BYTES as usize).max(max_receipt_bytes);
+    let sc_bytes =
+        match read_artifact_under_dir(dir, "spec-surface.golden.json", receipt_artifact_cap) {
+            Ok(bytes) => {
+                *checked_files += 1;
+                bytes
+            }
+            Err(msg) => {
+                failures.push(msg);
+                return;
+            }
+        };
+    let actual_sc_sha = sha256_bytes(&sc_bytes);
+    if !actual_sc_sha.eq_ignore_ascii_case(sc_sha) {
+        failures.push(format!(
+            "artifact `spec-surface.golden.json` SHA-256 mismatch: expected {sc_sha}, got {actual_sc_sha}"
+        ));
+    }
+
+    let dom_val = match StrictJsonDom::parse_with_max_bytes(&sc_bytes, json_cap) {
+        Ok(val) => val,
+        Err(err) => {
+            failures.push(format!(
+                "retained `spec-surface.golden.json` is not valid strict JSON: {err}"
+            ));
+            return;
+        }
+    };
+    let golden: SpecClosureGolden = match serde_json::from_value(dom_val) {
+        Ok(g) => g,
+        Err(err) => {
+            failures.push(format!("retained `spec-surface.golden.json` schema invalid: {err}"));
+            return;
+        }
+    };
+    if let Err(msg) =
+        validate_spec_envelope_metadata(&golden.user_declarations, &golden.envelope_summary)
+    {
+        failures.push(format!("retained `spec-surface.golden.json` metadata invalid: {msg}"));
+    }
+    if s.specification_user_decls.as_ref() != Some(&golden.user_declarations)
+        || s.specification_envelope.as_ref() != Some(&golden.envelope_summary)
+    {
+        failures.push(
+            "retained `spec-surface.golden.json` metadata differs from receipt audit envelope"
+                .into(),
+        );
+    }
+    if golden.imported_spec_modules.contains_key(&golden.root_spec_module.module) {
+        failures.push(format!(
+            "retained `spec-surface.golden.json` repeats root_spec_module `{}` in \
+             imported_spec_modules",
+            golden.root_spec_module.module
+        ));
+    }
+    let mut covered_specs: BTreeSet<&str> = BTreeSet::new();
+    covered_specs.insert(golden.root_spec_module.module.as_str());
+    for mod_name in golden.imported_spec_modules.keys() {
+        covered_specs.insert(mod_name.as_str());
+    }
+    let mut seen_audit_specs: BTreeSet<&str> = BTreeSet::new();
+    for entry in s.audit_sources.iter().filter(|e| e.role == "specification") {
+        if !seen_audit_specs.insert(entry.module.as_str()) {
+            failures.push(format!(
+                "duplicate specification module `{}` in `audit.sources`",
+                entry.module
+            ));
+        }
+        if !covered_specs.contains(entry.module.as_str()) {
+            failures.push(format!(
+                "retained specification module `{}` in `audit.sources` is not covered by \
+                 `spec-surface.golden.json`",
+                entry.module
+            ));
+        }
+    }
+    for (mod_name, _) in on_disk_specs {
+        if !covered_specs.contains(mod_name.as_str()) {
+            failures.push(format!(
+                "retained specification module `{mod_name}` on disk is not covered by \
+                 `spec-surface.golden.json`"
+            ));
+        }
+    }
+    match verify_golden_module_digest(&golden.root_spec_module, "retained root_spec_module") {
+        Ok(root_sha) => {
+            let matches_on_disk = on_disk_specs.iter().any(|(m, sha)| {
+                m == &golden.root_spec_module.module && sha.eq_ignore_ascii_case(&root_sha)
+            });
+            if !matches_on_disk {
+                failures.push(format!(
+                    "retained `spec-surface.golden.json` root_spec_module `{}` digest does not match \
+                     staged specification source",
+                    golden.root_spec_module.module
+                ));
+            }
+        }
+        Err(msg) => failures.push(msg),
+    }
+
+    let mut audit_authored_shas: std::collections::BTreeMap<&str, (&str, &str)> =
+        std::collections::BTreeMap::new();
+    for entry in &s.audit_sources {
+        if entry.role == "specification" || entry.role == "proof" {
+            audit_authored_shas
+                .insert(entry.module.as_str(), (entry.role.as_str(), entry.source_sha256.as_str()));
+        }
+    }
+    let mut proof_source_root_is_authored = false;
+    let mut req_spec_paths: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+
+    match read_artifact_under_dir(dir, "request.json", receipt_artifact_cap) {
+        Ok(req_bytes) => match StrictJsonDom::parse_with_max_bytes(&req_bytes, json_cap) {
+            Ok(req_val) => match req_val.get("proof").and_then(|v| v.as_object()) {
+                Some(proof_obj) => {
+                    match proof_obj.get("spec_closure").and_then(|v| v.as_str()) {
+                        Some(sc_rel) if is_valid_retained_spec_closure_rel_path(sc_rel) => {
+                            let rel_in_authored = format!("authored/{sc_rel}");
+                            match read_artifact_under_dir(
+                                dir,
+                                &rel_in_authored,
+                                receipt_artifact_cap,
+                            ) {
+                                Ok(auth_sc_bytes) => {
+                                    *checked_files += 1;
+                                    let auth_sha = sha256_bytes(&auth_sc_bytes);
+                                    if !auth_sha.eq_ignore_ascii_case(sc_sha) {
+                                        failures.push(format!(
+                                            "artifact `{rel_in_authored}` SHA-256 mismatch: \
+                                             expected {sc_sha}, got {auth_sha}"
+                                        ));
+                                    }
+                                }
+                                Err(msg) => failures.push(msg),
+                            }
+                        }
+                        Some(bad) => failures.push(format!(
+                            "retained `request.json` carries invalid `proof.spec_closure` \
+                             path `{bad}`"
+                        )),
+                        None => failures.push(
+                            "retained `request.json` omits `proof.spec_closure` on envelope \
+                             receipt"
+                                .into(),
+                        ),
+                    }
+                    proof_source_root_is_authored =
+                        proof_obj.get("source_root").and_then(|v| v.as_str()) == Some("authored");
+                    if proof_source_root_is_authored {
+                        match proof_obj.get("sources").and_then(|v| v.as_array()) {
+                            Some(sources) => {
+                                let mut seen_req_modules: BTreeSet<&str> = BTreeSet::new();
+                                for src in sources {
+                                    let (Some(mod_name), Some(src_path), Some(role)) = (
+                                        src.get("module").and_then(|v| v.as_str()),
+                                        src.get("path").and_then(|v| v.as_str()),
+                                        src.get("role").and_then(|v| v.as_str()),
+                                    ) else {
+                                        failures.push(
+                                            "retained `request.json` has malformed `proof.sources` \
+                                             entry on envelope receipt"
+                                                .into(),
+                                        );
+                                        continue;
+                                    };
+                                    if !seen_req_modules.insert(mod_name) {
+                                        failures.push(format!(
+                                            "retained `request.json` repeats module `{mod_name}` \
+                                             in `proof.sources`"
+                                        ));
+                                        continue;
+                                    }
+                                    if !is_clean_retained_rel_path(src_path) {
+                                        failures.push(format!(
+                                            "retained `request.json` `proof.sources` entry \
+                                             `{mod_name}` has invalid path `{src_path}`"
+                                        ));
+                                        continue;
+                                    }
+                                    if role == "specification" {
+                                        req_spec_paths
+                                            .insert(mod_name.to_owned(), src_path.to_owned());
+                                    }
+                                    let mod_rel =
+                                        format!("{}.lean", mod_name.replace('.', "/"));
+                                    if src_path != mod_rel {
+                                        let alias_rel = format!("authored/{src_path}");
+                                        match read_artifact_under_dir(
+                                            dir,
+                                            &alias_rel,
+                                            MAX_ARTIFACT_FILE_BYTES,
+                                        ) {
+                                            Ok(alias_bytes) => {
+                                                *checked_files += 1;
+                                                let actual_sha = sha256_bytes(&alias_bytes);
+                                                if let Some((audit_role, expected_sha)) =
+                                                    audit_authored_shas.get(mod_name)
+                                                {
+                                                    if *audit_role != role {
+                                                        failures.push(format!(
+                                                            "retained `request.json` role `{role}` \
+                                                             for `{mod_name}` disagrees with \
+                                                             `audit.sources` role `{audit_role}`"
+                                                        ));
+                                                    } else if !actual_sha
+                                                        .eq_ignore_ascii_case(expected_sha)
+                                                    {
+                                                        failures.push(format!(
+                                                            "artifact `{alias_rel}` SHA-256 \
+                                                             mismatch: expected {expected_sha}, \
+                                                             got {actual_sha}"
+                                                        ));
+                                                    }
+                                                } else if role == "specification" {
+                                                    failures.push(format!(
+                                                        "retained `request.json` specification \
+                                                         module `{mod_name}` (`{alias_rel}`) is \
+                                                         missing from `audit.sources`"
+                                                    ));
+                                                } else {
+                                                    let canon_rel = format!("authored/{mod_rel}");
+                                                    match read_artifact_under_dir(
+                                                        dir,
+                                                        &canon_rel,
+                                                        MAX_ARTIFACT_FILE_BYTES,
+                                                    ) {
+                                                        Ok(canon_bytes) => {
+                                                            let canon_sha =
+                                                                sha256_bytes(&canon_bytes);
+                                                            if !actual_sha
+                                                                .eq_ignore_ascii_case(&canon_sha)
+                                                            {
+                                                                failures.push(format!(
+                                                                    "artifact `{alias_rel}` \
+                                                                     SHA-256 mismatch against \
+                                                                     `{canon_rel}`: expected \
+                                                                     {canon_sha}, got {actual_sha}"
+                                                                ));
+                                                            }
+                                                        }
+                                                        Err(msg) => failures.push(msg),
+                                                    }
+                                                }
+                                            }
+                                            Err(msg) => failures.push(msg),
+                                        }
+                                    }
+                                }
+                            }
+                            None => failures.push(
+                                "retained `request.json` omits `proof.sources` array on envelope \
+                                 receipt"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+                None => failures.push(
+                    "retained `request.json` is missing `proof` object on envelope receipt".into(),
+                ),
+            },
+            Err(err) => failures.push(format!(
+                "retained `request.json` is not valid strict JSON on envelope receipt: {err}"
+            )),
+        },
+        Err(msg) => failures.push(msg),
+    }
+
+    for (mod_name, imp_ref) in &golden.imported_spec_modules {
+        if !is_clean_retained_rel_path(&imp_ref.source_path) {
+            failures.push(format!(
+                "retained `spec-surface.golden.json` companion `{mod_name}` has invalid \
+                 source_path `{}`",
+                imp_ref.source_path
+            ));
+            continue;
+        }
+        if !is_valid_retained_spec_closure_rel_path(&imp_ref.golden_path) {
+            failures.push(format!(
+                "retained `spec-surface.golden.json` companion `{mod_name}` has invalid golden_path `{}`",
+                imp_ref.golden_path
+            ));
+            continue;
+        }
+        if proof_source_root_is_authored {
+            match req_spec_paths.get(mod_name) {
+                Some(req_path) => {
+                    if !Path::new(req_path).ends_with(Path::new(&imp_ref.source_path)) {
+                        failures.push(format!(
+                            "retained `request.json` `proof.sources` path `{req_path}` for \
+                             `{mod_name}` does not match `source_path` `{}`",
+                            imp_ref.source_path
+                        ));
+                    }
+                }
+                None => failures.push(format!(
+                    "retained `request.json` `proof.sources` omits imported specification \
+                     module `{mod_name}`"
+                )),
+            }
+        }
+        let comp_rel = format!("authored/{}", imp_ref.golden_path);
+        let comp_bytes = match read_artifact_under_dir(dir, &comp_rel, receipt_artifact_cap) {
+            Ok(bytes) => {
+                *checked_files += 1;
+                bytes
+            }
+            Err(msg) => {
+                failures.push(msg);
+                continue;
+            }
+        };
+        let comp_dom = match StrictJsonDom::parse_with_max_bytes(&comp_bytes, json_cap) {
+            Ok(val) => val,
+            Err(err) => {
+                failures.push(format!(
+                    "retained companion `{comp_rel}` is not valid strict JSON: {err}"
+                ));
+                continue;
+            }
+        };
+        let comp: SpecModuleGolden = match serde_json::from_value(comp_dom) {
+            Ok(c) => c,
+            Err(err) => {
+                failures.push(format!("retained companion `{comp_rel}` schema invalid: {err}"));
+                continue;
+            }
+        };
+        if comp.module != *mod_name {
+            failures.push(format!(
+                "retained companion `{comp_rel}` declares module `{}`, expected `{mod_name}`",
+                comp.module
+            ));
+        }
+        if !comp.sha256.eq_ignore_ascii_case(&imp_ref.sha256) {
+            failures.push(format!(
+                "retained companion `{comp_rel}` sha256 ({}) disagrees with \
+                 imported_spec_modules ({})",
+                comp.sha256, imp_ref.sha256
+            ));
+        }
+        match verify_golden_module_digest(&comp, &format!("retained companion `{comp_rel}`")) {
+            Ok(comp_src_sha) => {
+                let matches_on_disk = on_disk_specs
+                    .iter()
+                    .any(|(m, sha)| m == mod_name && sha.eq_ignore_ascii_case(&comp_src_sha));
+                if !matches_on_disk {
+                    failures.push(format!(
+                        "retained companion `{comp_rel}` digest does not match staged \
+                         specification `{mod_name}`"
+                    ));
+                }
+            }
+            Err(msg) => failures.push(msg),
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
@@ -1151,6 +1588,337 @@ mod tests {
         // Symlinked leaf file.
         symlink(outside.join("Spec.lean"), real_root.join("authored/Link.lean")).unwrap();
         assert!(validate_artifact_dir_chain(&real_root, "authored/Link.lean").is_err());
+    }
+
+    #[test]
+    fn verify_retained_spec_closure_enforces_full_coverage_disjointness_and_request_mode() {
+        use serde_json::json;
+
+        use crate::core::{
+            digest::sha256_bytes,
+            inspect::schema::{
+                ParsedReceipt, parse_and_validate_receipt, tests::sample_envelope_v2_json,
+            },
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir_all(dir.join("authored")).unwrap();
+
+        let spec_src = b"prelude\ndef Spec.specs : Nat := 0\n";
+        let extra_src = b"prelude\ndef ExtraSpec.helper : Nat := 1\n";
+        let spec_sha = sha256_bytes(spec_src);
+        let extra_sha = sha256_bytes(extra_src);
+        fs::write(dir.join("authored/Spec.lean"), spec_src).unwrap();
+        fs::write(dir.join("authored/ExtraSpec.lean"), extra_src).unwrap();
+
+        let make_golden = |imported: serde_json::Value| {
+            serde_json::to_vec_pretty(&json!({
+                "root_spec_module": {
+                    "module": "Spec",
+                    "sha256": spec_sha,
+                    "lines": ["prelude", "def Spec.specs : Nat := 0"],
+                    "trailing_newline": true
+                },
+                "imported_spec_modules": imported,
+                "user_declarations": [{ "module": "Spec", "name": "Spec.specs", "kind": "def" }],
+                "envelope_summary": {
+                    "entries": [{
+                        "identity": "rust-path-v1::zero",
+                        "is_unsafe": false,
+                        "terminates": true,
+                        "no_unwind": true,
+                        "no_abort": true,
+                        "require_inhabited": true
+                    }],
+                    "stubs": [],
+                    "refutations": [],
+                    "claim_shapes": ["forallSafety"],
+                    "gaps": ["unbridgedSemantics(mir_profile_v2)"],
+                    "law_heads": [],
+                    "has_step_bounds": false
+                }
+            }))
+            .unwrap()
+        };
+
+        let golden_bytes = make_golden(json!({}));
+        let sc_sha = sha256_bytes(&golden_bytes);
+        fs::write(dir.join("spec-surface.golden.json"), &golden_bytes).unwrap();
+        fs::write(dir.join("authored/spec-surface.golden.json"), &golden_bytes).unwrap();
+
+        // `--request`-mode retained `request.json`
+        // (`source_root != "authored"`).
+        let req_with_sc = json!({
+            "schema_version": 1,
+            "proof": {
+                "source_root": ".",
+                "spec_closure": "spec-surface.golden.json"
+            }
+        });
+        fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&req_with_sc).unwrap())
+            .unwrap();
+
+        let build_success = |sc_digest: &str, extra_in_audit: bool| {
+            let mut rec = sample_envelope_v2_json();
+            rec["spec_closure_sha256"] = json!(sc_digest);
+            let mut sources = vec![json!({
+                "module": "Spec",
+                "role": "specification",
+                "sourceSha256": spec_sha
+            })];
+            if extra_in_audit {
+                sources.push(json!({
+                    "module": "ExtraSpec",
+                    "role": "specification",
+                    "sourceSha256": extra_sha
+                }));
+            }
+            rec["audit"]["sources"] = json!(sources);
+            let env = parse_and_validate_receipt(&serde_json::to_vec(&rec).unwrap()).unwrap();
+            match env.receipt {
+                ParsedReceipt::Success(s) => s,
+                other => panic!("expected Success receipt, got {other:?}"),
+            }
+        };
+
+        // 1. Valid `--request`-mode retained artifacts pass cleanly.
+        let s_ok = build_success(&sc_sha, false);
+        let mut failures = Vec::new();
+        let mut checked = 0usize;
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_ok,
+            &[("Spec".to_owned(), spec_sha.clone())],
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures,
+            &mut checked,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+
+        // 2. Extra compiled specification module in `audit.sources` /
+        //    `on_disk_specs` omitted from `spec-surface.golden.json` is
+        //    rejected.
+        let s_extra = build_success(&sc_sha, true);
+        let mut failures_extra = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_extra,
+            &[("Spec".to_owned(), spec_sha.clone()), ("ExtraSpec".to_owned(), extra_sha.clone())],
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_extra,
+            &mut checked,
+        );
+        assert!(
+            failures_extra.iter().any(|f| f.contains("ExtraSpec") && f.contains("not covered")),
+            "{failures_extra:?}"
+        );
+
+        // 3. `--request`-mode `request.json` (`source_root: "."`) omitting
+        //    `proof.spec_closure` or pointing to tampered `authored/<sc_rel>`
+        //    fails.
+        let req_no_sc = json!({ "schema_version": 1, "proof": { "source_root": "." } });
+        fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&req_no_sc).unwrap())
+            .unwrap();
+        let mut failures_no_sc = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_ok,
+            &[("Spec".to_owned(), spec_sha.clone())],
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_no_sc,
+            &mut checked,
+        );
+        assert!(
+            failures_no_sc.iter().any(|f| f.contains("omits `proof.spec_closure`")),
+            "{failures_no_sc:?}"
+        );
+
+        fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&req_with_sc).unwrap())
+            .unwrap();
+        fs::write(dir.join("authored/spec-surface.golden.json"), b"{}\n").unwrap();
+        let mut failures_mismatch = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_ok,
+            &[("Spec".to_owned(), spec_sha.clone())],
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_mismatch,
+            &mut checked,
+        );
+        assert!(
+            failures_mismatch
+                .iter()
+                .any(|f| f.contains("authored/spec-surface.golden.json") && f.contains("mismatch")),
+            "{failures_mismatch:?}"
+        );
+        fs::write(dir.join("authored/spec-surface.golden.json"), &golden_bytes).unwrap();
+
+        // 4. `imported_spec_modules` repeating `root_spec_module.module` is
+        //    rejected.
+        let dup_bytes = make_golden(json!({
+            "Spec": {
+                "sha256": spec_sha,
+                "source_path": "Spec.lean",
+                "golden_path": "Spec.spec-surface.golden.json"
+            }
+        }));
+        let dup_sha = sha256_bytes(&dup_bytes);
+        fs::write(dir.join("spec-surface.golden.json"), &dup_bytes).unwrap();
+        fs::write(dir.join("authored/spec-surface.golden.json"), &dup_bytes).unwrap();
+        let s_dup = build_success(&dup_sha, false);
+        let mut failures_dup = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_dup,
+            &[("Spec".to_owned(), spec_sha.clone())],
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_dup,
+            &mut checked,
+        );
+        assert!(
+            failures_dup.iter().any(|f| f.contains("repeats root_spec_module")),
+            "{failures_dup:?}"
+        );
+
+        // 5. Spec-closure relative path validator rejects `.`, `./`, `/./`,
+        //    and backslashes while accepting clean normal `/` paths.
+        for bad in [
+            "",
+            ".",
+            "./spec-surface.golden.json",
+            "sub/./Spec.spec-surface.golden.json",
+            "sub\\Spec.spec-surface.golden.json",
+            "../spec-surface.golden.json",
+        ] {
+            assert!(
+                !super::is_valid_retained_spec_closure_rel_path(bad),
+                "must reject `{bad}`"
+            );
+        }
+        assert!(super::is_valid_retained_spec_closure_rel_path("spec-surface.golden.json"));
+        assert!(super::is_valid_retained_spec_closure_rel_path("sub/Spec.spec-surface.golden.json"));
+
+        // 6. Retained `authored/<source_path>` alias copies referenced by
+        //    `request.json` (`source_root: "authored"`) must be authenticated;
+        //    tampering or deletion must fail exact artifact verification.
+        let helper_src = b"prelude\ndef helperVal : Nat := 1\n";
+        let helper_sha = sha256_bytes(helper_src);
+        fs::create_dir_all(dir.join("authored/specs")).unwrap();
+        fs::write(dir.join("authored/SpecHelper.lean"), helper_src).unwrap();
+        fs::write(dir.join("authored/specs/SpecHelper.lean"), helper_src).unwrap();
+        let helper_golden_bytes = serde_json::to_vec_pretty(&json!({
+            "module": "SpecHelper",
+            "sha256": helper_sha,
+            "lines": ["prelude", "def helperVal : Nat := 1"],
+            "trailing_newline": true
+        }))
+        .unwrap();
+        fs::write(dir.join("authored/SpecHelper.spec-surface.golden.json"), &helper_golden_bytes)
+            .unwrap();
+        let multi_golden_bytes = make_golden(json!({
+            "SpecHelper": {
+                "sha256": helper_sha,
+                "source_path": "specs/SpecHelper.lean",
+                "golden_path": "SpecHelper.spec-surface.golden.json"
+            }
+        }));
+        let multi_sc_sha = sha256_bytes(&multi_golden_bytes);
+        fs::write(dir.join("spec-surface.golden.json"), &multi_golden_bytes).unwrap();
+        fs::write(dir.join("authored/spec-surface.golden.json"), &multi_golden_bytes).unwrap();
+        let req_authored = json!({
+            "schema_version": 1,
+            "proof": {
+                "source_root": "authored",
+                "spec_closure": "spec-surface.golden.json",
+                "sources": [
+                    { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+                    { "module": "SpecHelper", "path": "specs/SpecHelper.lean", "role": "specification" }
+                ]
+            }
+        });
+        fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&req_authored).unwrap())
+            .unwrap();
+        let mut multi_rec = sample_envelope_v2_json();
+        multi_rec["spec_closure_sha256"] = json!(multi_sc_sha);
+        multi_rec["audit"]["sources"] = json!([
+            { "module": "Spec", "role": "specification", "sourceSha256": spec_sha },
+            { "module": "SpecHelper", "role": "specification", "sourceSha256": helper_sha }
+        ]);
+        let multi_env =
+            parse_and_validate_receipt(&serde_json::to_vec(&multi_rec).unwrap()).unwrap();
+        let s_multi = match multi_env.receipt {
+            ParsedReceipt::Success(s) => s,
+            other => panic!("expected Success receipt, got {other:?}"),
+        };
+        let multi_on_disk = vec![
+            ("Spec".to_owned(), spec_sha.clone()),
+            ("SpecHelper".to_owned(), helper_sha.clone()),
+        ];
+
+        let mut failures_multi_ok = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_multi,
+            &multi_on_disk,
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_multi_ok,
+            &mut checked,
+        );
+        assert!(failures_multi_ok.is_empty(), "{failures_multi_ok:?}");
+
+        // Tampering with the alias file must fail.
+        fs::write(dir.join("authored/specs/SpecHelper.lean"), b"prelude\ndef tampered : Nat := 9\n")
+            .unwrap();
+        let mut failures_alias_tamper = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_multi,
+            &multi_on_disk,
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_alias_tamper,
+            &mut checked,
+        );
+        assert!(
+            failures_alias_tamper
+                .iter()
+                .any(|f| f.contains("authored/specs/SpecHelper.lean") && f.contains("mismatch")),
+            "{failures_alias_tamper:?}"
+        );
+
+        // Deleting the alias file must also fail.
+        fs::remove_file(dir.join("authored/specs/SpecHelper.lean")).unwrap();
+        let mut failures_alias_missing = Vec::new();
+        super::verify_retained_spec_closure_artifacts(
+            dir,
+            &s_multi,
+            &multi_on_disk,
+            1024 * 1024,
+            1024 * 1024,
+            true,
+            &mut failures_alias_missing,
+            &mut checked,
+        );
+        assert!(
+            failures_alias_missing
+                .iter()
+                .any(|f| f.contains("authored/specs/SpecHelper.lean")),
+            "{failures_alias_missing:?}"
+        );
     }
 }
 
