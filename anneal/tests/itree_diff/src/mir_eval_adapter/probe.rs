@@ -146,3 +146,95 @@ impl MirEvalAdapter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    fn touch(path: &Path, _exec: bool) {
+        fs::write(path, b"").expect("write probe fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if _exec { 0o755 } else { 0o644 };
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+    }
+
+    fn probe_bin(raw: Option<&OsStr>, path: Option<&OsStr>, suffix: &str) -> MirEvalAvailability {
+        MirEvalAdapter::probe_with_env_and_suffix(
+            |k| match k {
+                "ANNEAL_MIR_EVAL_BIN" => raw.map(OsStr::to_os_string),
+                "PATH" => path.map(OsStr::to_os_string),
+                _ => None,
+            },
+            suffix,
+        )
+    }
+
+    #[test]
+    fn probe_explicit_bin_and_path_discovery() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (d1, d2) = (tmp.path().join("d1"), tmp.path().join("d2"));
+        fs::create_dir_all(&d1).and_then(|()| fs::create_dir_all(&d2)).expect("dirs");
+        let (exec_bin, non_exec, suffixed) =
+            (d2.join("anneal-mir-eval"), d1.join("anneal-mir-eval"), d1.join("custom-eval.exe"));
+        touch(&exec_bin, true);
+        touch(&non_exec, false);
+        touch(&suffixed, true);
+
+        let avail = |p: &Path| {
+            MirEvalAvailability::Available(MirEvalAdapter {
+                binary: fs::canonicalize(p).expect("canon"),
+            })
+        };
+        assert!(matches!(
+            probe_bin(Some(OsStr::new("")), None, ""),
+            MirEvalAvailability::InvalidConfig { reason } if reason.contains("empty path")
+        ));
+        for bad in [tmp.path().join("missing"), d1.clone()] {
+            let r = probe_bin(Some(bad.as_os_str()), None, "");
+            assert!(matches!(r, MirEvalAvailability::InvalidConfig { .. }));
+        }
+        if cfg!(unix) {
+            let r = probe_bin(Some(non_exec.as_os_str()), None, "");
+            assert!(matches!(r, MirEvalAvailability::InvalidConfig { .. }));
+        }
+        let path_val = env::join_paths([&d1, &d2]).expect("join PATH");
+        assert_eq!(probe_bin(Some(exec_bin.as_os_str()), None, ""), avail(&exec_bin));
+        assert_eq!(
+            probe_bin(Some(OsStr::new("custom-eval")), Some(&path_val), ".exe"),
+            avail(&suffixed)
+        );
+        let path_avail = probe_bin(None, Some(&path_val), "");
+        if cfg!(unix) {
+            assert_eq!(path_avail, avail(&exec_bin));
+        } else {
+            assert!(matches!(path_avail, MirEvalAvailability::Available(_)));
+        }
+        assert!(matches!(probe_bin(None, None, ""), MirEvalAvailability::Unavailable { .. }));
+    }
+
+    #[test]
+    fn build_invocation_forwards_args_dylib_path_and_temp_fallback() {
+        let fb = Path::new("/tmp/anneal-fallback");
+        let inv = build_mir_eval_invocation_with_env(
+            Path::new("/bin/anneal-mir-eval"),
+            &[OsString::from("--json"), OsString::from("in.json")],
+            Some(fb),
+            |k| match k {
+                v if v == DYLIB_PATH_ENV_VAR => Some("/lib/rust".into()),
+                "PATH" => Some("/usr/bin".into()),
+                _ => None,
+            },
+        );
+        assert_eq!(inv.arguments, vec![OsString::from("--json"), OsString::from("in.json")]);
+        assert_eq!(inv.environment.get(OsStr::new(DYLIB_PATH_ENV_VAR)), Some(&"/lib/rust".into()));
+        assert_eq!(inv.environment.get(OsStr::new("PATH")), Some(&"/usr/bin".into()));
+        for k in ["TMPDIR", "TEMP", "TMP"] {
+            assert_eq!(inv.environment.get(OsStr::new(k)), Some(&fb.as_os_str().to_os_string()));
+        }
+    }
+}
