@@ -182,6 +182,10 @@
       "sha256": "36ab46964996bf17577414a9e1d6595b11ff7359969b9f01a51d25cb5e1aa14f"
     },
     {
+      "path": "theory/Anneal/PushElemV2.lean",
+      "sha256": "0f29e4b88ba75b014c65796914ca12c48a27fd443d1bd9909b0955ee6446b97e"
+    },
+    {
       "path": "theory/Anneal/RepAlgebra/Core.lean",
       "sha256": "2530c05abecbc630e4864e0a9ee83b39487d47fd33dc8c67efb47342a07ec8cd"
     },
@@ -216,6 +220,14 @@
     {
       "path": "theory/Anneal/SpineForce.lean",
       "sha256": "77bb30c2c8873ac358c1751c721380d340114ad67c8d7fd5f76478192d54c535"
+    },
+    {
+      "path": "theory/Anneal/VecBytesV2.lean",
+      "sha256": "1c8ecd9e7a72f5d0c9f3dd7646a5034cc03302492941f97a6363bf9a8c628776"
+    },
+    {
+      "path": "theory/Anneal/VecFrameV2.lean",
+      "sha256": "c8914bff0fbb75eb72bce542ec270b335bf10502a10e8c9534f4cee2ab9ffad2"
     },
     {
       "path": "theory/Anneal/WlpStepV2.lean",
