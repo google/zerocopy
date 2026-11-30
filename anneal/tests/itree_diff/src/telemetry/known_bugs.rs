@@ -180,3 +180,99 @@ impl KnownBugsExport {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lean_trace_runner::LeanTraceMode;
+
+    fn base_export() -> KnownBugsExport {
+        let s = concat!(
+            r#"{"schema":"anneal-known-bugs/v1","alpha_notice":"","repo":"google/zerocopy","branch":"main","#,
+            r#""commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dialect_key":"mir_v1_itree","provisional_count":0,"#,
+            r#""build_freshness":"verified_at_head","build_exit_code":0,"known_bugs":[{"schema_version":"anneal-known-bug/v1","#,
+            r#""repo":"google/zerocopy","bug_id":"b1","branch_scope":"main","exposed_on_main":true,"dialect_key":"#,
+            r#""mir_v1_itree","source":"itree_diff_fuzzer","status":"open","severity":"P0","summary":"s","tracking_url":"","#,
+            r#""witness_polarity":"unsound_accept","repro_case_id":"c0","fixed_sha":"","introduced_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}"#,
+        );
+        let mut e: KnownBugsExport = serde_json::from_str(s).unwrap();
+        e.alpha_notice = ALPHA_BANNER_DEFAULT.into();
+        e
+    }
+
+    #[test]
+    fn known_bugs_export_validate_rejects_every_invalid_invariant() {
+        let base = base_export();
+        let mut o = base.clone();
+        (o.commit_sha, o.build_freshness, o.build_exit_code) =
+            ("0".repeat(40), "not_run".into(), 2);
+        assert!(base.validate().is_ok() && o.validate().is_ok());
+        macro_rules! bad { ($($f:expr),*) => { $({ let mut x = base.clone();
+            let g: fn(&mut KnownBugsExport) = $f; g(&mut x); assert!(x.validate().is_err()); })* }; }
+        bad! {
+        |x| { x.known_bugs.clear(); x.repo = " ".into(); }, |x| x.alpha_notice = "w".into(),
+        |x| { x.known_bugs.clear(); x.dialect_key.clear(); }, |x| x.schema = "w".into(),
+        |x| (x.build_freshness, x.build_exit_code, x.commit_sha) = ("not_run".into(), 2, "z".repeat(40)),
+        |x| x.build_exit_code = 2, |x| x.commit_sha = "0".repeat(40), |x| x.known_bugs.push(x.known_bugs[0].clone()),
+        |x| x.known_bugs[0].introduced_sha = "0".repeat(40), |x| x.known_bugs[0].repo = "x".into(),
+        |x| x.known_bugs[0].dialect_key = "d".into(), |x| x.known_bugs[0].schema_version = "b".into() };
+    }
+
+    #[test]
+    fn known_bugs_export_write_to_path_formats_json_and_ndjson() {
+        let (dir, mut exp) = (tempfile::tempdir().unwrap(), base_export());
+        let p = |n| dir.path().join(n);
+        exp.write_to_path(&p("b.json")).unwrap();
+        let raw = std::fs::read_to_string(p("b.json")).unwrap();
+        assert!(raw.ends_with('\n') && raw.lines().count() > 5);
+        assert_eq!(serde_json::from_str::<KnownBugsExport>(&raw).unwrap(), exp);
+        exp.provisional_count = 3;
+        exp.known_bugs.push(KnownBugRecord { bug_id: "b2".into(), ..exp.known_bugs[0].clone() });
+        exp.write_to_path(&p("b.NDJSON")).unwrap();
+        let r = std::fs::read_to_string(p("b.NDJSON")).unwrap();
+        let nd: Vec<serde_json::Value> =
+            r.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let n1 = &nd[1];
+        assert!(nd.len() == 2 && nd[0]["bug_id"] == "b1" && n1["bug_id"] == "b2");
+        assert!(n1["alpha_notice"] == ALPHA_BANNER_DEFAULT && n1["commit_sha"] == exp.commit_sha);
+        assert!(n1["build_freshness"] == "verified_at_head" && n1["provisional_count"] == 3);
+        assert_eq!(n1["build_exit_code"], 0);
+        exp.known_bugs.clear();
+        exp.write_to_path(&p("e.jsonl")).unwrap();
+        let s = std::fs::read_to_string(p("e.jsonl")).unwrap();
+        let mut bad: KnownBugsExport = serde_json::from_str(&s).unwrap();
+        assert_eq!((s.lines().count(), &bad), (1, &exp));
+        bad.schema = "bad".into();
+        assert!(bad.write_to_path(&p("x.json")).is_err() && !p("x.json").exists());
+    }
+
+    #[test]
+    fn from_report_and_registry_handles_overrides_and_rejections() {
+        let mut ctx: TelemetryContext = serde_json::from_str(concat!(
+            r#"{"repo":"google/zerocopy","branch":"main","branch_scope":"main","exposed_on_main":"#,
+            r#"true,"commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit_unix_ts":1,"#,
+            r#""environment_profile":"u","source_url":"","profile_v2":true}"#,
+        ))
+        .unwrap();
+        let mut reg = BugRegistry::new("google/zerocopy");
+        let pf = r#"{"case_id":"","verdict":"","reason":"","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        reg.provisional_cases.push(serde_json::from_str(pf).unwrap());
+        let m = LeanTraceMode::CompositionalITree;
+        let mut rep = DifferentialReport::from_cases("a", true, true, "u", m, vec![], vec![]);
+        let g = |r: &_, c: &_| KnownBugsExport::from_report_and_registry(r, &reg, c);
+        let d = g(&rep, &ctx).unwrap();
+        assert!(d.build_freshness == "not_run" && d.build_exit_code == 2);
+        assert!(d.dialect_key == "mir_v2_tree_borrows" && d.provisional_count == 1);
+        (ctx.build_freshness_override, ctx.build_exit_code_override) =
+            (Some(BuildFreshness::VerifiedAtHead), Some(0));
+        let ov = g(&rep, &ctx).unwrap();
+        assert!(ov.build_freshness == "verified_at_head" && ov.build_exit_code == 0);
+        rep.counts.total = 9;
+        assert!(g(&rep, &ctx).is_err());
+        rep.counts.total = 0;
+        ctx.repo = "other/repo".into();
+        assert!(g(&rep, &ctx).is_err());
+        (ctx.repo, ctx.commit_sha) = ("google/zerocopy".into(), "bad".into());
+        assert!(g(&rep, &ctx).is_err());
+    }
+}
