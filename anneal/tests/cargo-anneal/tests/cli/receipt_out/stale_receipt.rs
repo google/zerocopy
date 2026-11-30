@@ -159,3 +159,107 @@ fn receipt_out_invalidates_stale_passing_receipt_before_capture_and_on_write_fai
     }
     let _ = fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700));
 }
+
+fn seed_stale_env() -> tempfile::TempDir {
+    use std::fs;
+    let p = tempfile::tempdir().unwrap();
+    let d = p.path();
+    for dir in ["src", "proof", "out", "sys", "foreign", "dir_dest"] {
+        fs::create_dir_all(d.join(dir)).unwrap();
+    }
+    for (f, b) in [
+        ("src/lib.rs", b"pub fn z() -> u64 { 0 }\n" as &[u8]),
+        ("proof/Spec.lean", b"prelude\n"),
+        ("proof/Proof.lean", b"prelude\n"),
+        ("Cargo.toml", b"[package]\nname=\"s\"\nversion=\"0.1.0\"\n"),
+        ("bad.json", b"not JSON\n"),
+        ("out/keep.txt", b"k"),
+        ("foreign/note.txt", b"x"),
+        ("dir_dest/keep", b"keep"),
+        ("target.json", b"untouched\n"),
+    ] {
+        fs::write(d.join(f), b).unwrap();
+    }
+    fs::write(d.join("req.json"), r#"{"schema_version":1,"compilation":{"source_root":"src","crate_root":"lib.rs","crate_name":"s","edition":"2024","target":"x86_64-unknown-linux-gnu","source_files":["lib.rs"]},"scope":{"kind":"crate"},"proof":{"source_root":"proof","sources":[{"module":"Spec","path":"Spec.lean","role":"specification"},{"module":"Proof","path":"Proof.lean","role":"proof"}]}}"#).unwrap();
+    p
+}
+
+fn chk_stale(d: &Path, rt: Route, args: &str, tmp: Option<&str>, code: i32, st: &str, ph: &str) {
+    let rec = d.join("out/rec.json");
+    std::fs::write(&rec, br#"{"schema_version":3,"status":"crate_verified"}"#).unwrap();
+    let mut c = command(rt, d);
+    if let Some(t) = tmp {
+        c.env("TMPDIR", d.join(t));
+    }
+    c.args(["verify", "--format", "json", "--receipt-out"]).arg(&rec).args(args.split(' '));
+    if !args.contains("--capture") {
+        c.args(["--capture", "c", "--sysroot", "sys", "--lean", "l"]);
+    }
+    let o = c.output().unwrap();
+    let raw = std::fs::read(&rec).unwrap();
+    let (v, disk): (serde_json::Value, serde_json::Value) =
+        (serde_json::from_slice(&o.stdout).unwrap(), serde_json::from_slice(&raw).unwrap());
+    assert!(o.status.code() == Some(code) && raw.ends_with(b"\n") && disk == v, "{o:?}");
+    assert!(v["schema_version"] == 3 && v["status"] == st && v["phase"] == ph, "{v}");
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::symlink_metadata(&rec).unwrap().permissions()
+        ) & 0o777,
+        0o600
+    );
+    assert_eq!(std::fs::read_dir(d.join("out")).unwrap().count(), 2);
+    assert_eq!(std::fs::read(d.join("out/keep.txt")).unwrap(), b"k");
+}
+
+#[test]
+fn stale_receipt_replaced_across_early_phases_with_no_temp_leftovers() {
+    let p = seed_stale_env();
+    let (d, rd) = (p.path(), Route::Direct);
+    let cap = "--request req.json --capture missing-cap --sysroot sys --lean missing-lean";
+    for rt in [Route::Direct, Route::Cargo] {
+        chk_stale(d, rt, "--request bad.json", None, 1, "unsupported", "request");
+        chk_stale(d, rt, cap, None, 2, "tool_failed", "capture-tool");
+    }
+    chk_stale(d, rd, "--request req.json", Some("missing-tmp"), 2, "tool_failed", "staging");
+    chk_stale(d, rd, "--request req.json --artifacts foreign", None, 2, "tool_failed", "retention");
+}
+
+#[test]
+fn stale_receipt_refuses_bad_destinations_and_aliases_without_clobbering() {
+    use std::fs;
+    let p = seed_stale_env();
+    let d = p.path();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(d.join("target.json"), d.join("sym.json")).unwrap();
+    let base = "verify --format json --request bad.json --artifacts ev --capture c --sysroot sys --lean l --receipt-out";
+    let eo = command(Route::Direct, d).args(base.split(' ')).arg("").output().unwrap();
+    assert!(eo.status.code() == Some(2) && eo.stdout.is_empty() && !eo.stderr.is_empty());
+    for (dest, pat) in [
+        ("out/rec.json/", "invalid receipt destination path"),
+        (".", "invalid receipt destination path"),
+        ("missing_parent/rec.json", "cannot canonicalize receipt parent directory"),
+        ("dir_dest", "must be a regular file"),
+        ("bad.json", "aliases verification input"),
+        ("src/lib.rs", "must not target a Rust/Lean source or toolchain manifest"),
+        ("proof/Spec.lean", "must not target a Rust/Lean source or toolchain manifest"),
+        ("Cargo.toml", "must not target a Rust/Lean source or toolchain manifest"),
+        ("ev", "must not alias or reside inside --artifacts"),
+        ("sys/nested.json", "must not reside inside toolchain or .olean cache directory"),
+        #[cfg(unix)]
+        ("sym.json", "must not be a symlink"),
+    ] {
+        let o = command(Route::Direct, d).args(base.split(' ')).arg(dest).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(o.status.code() == Some(2) && v["status"] == "tool_failed");
+        assert!(v["phase"] == "receipt-out" && v["detail"].as_str().unwrap().contains(pat), "{v}");
+    }
+    assert!(!d.join("ev").exists() && !d.join("sys/nested.json").exists());
+    assert_eq!(fs::read(d.join("dir_dest/keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(d.join("target.json")).unwrap(), b"untouched\n");
+    assert_eq!(fs::read(d.join("bad.json")).unwrap(), b"not JSON\n");
+    assert_eq!(
+        fs::read(d.join("Cargo.toml")).unwrap(),
+        b"[package]\nname=\"s\"\nversion=\"0.1.0\"\n"
+    );
+}
