@@ -202,6 +202,10 @@ fn ty_at(t: &Ty, indent: usize) -> String {
         }
         Ty::Range { elem } => format!("(Trusted.MirAst.MirTy.range {})", ty_at(elem, indent)),
         Ty::Option { elem } => format!("(Trusted.MirAst.MirTy.option {})", ty_at(elem, indent)),
+        Ty::RecAdt { id, defn } => {
+            format!("(Trusted.MirAst.MirTy.recAdt {id} {})", ty_at(defn, indent))
+        }
+        Ty::RecSelf { id } => format!("(Trusted.MirAst.MirTy.recSelf {id})"),
         Ty::Enum(ety) => {
             let tag_repr = match ety.tag_repr() {
                 ir::EnumTagRepr::ZeroSized => "Trusted.MirAst.EnumTagRepr.zeroSized".into(),

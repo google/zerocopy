@@ -394,7 +394,7 @@ theorem evalStepV2_return_ok {p : Program} {body : Body} {bb : BasicBlock}
       some (.immediate (some retVal)))
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hValid : refsValidInMem m retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans m retTy retVal) = true)
     (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm m) =
       .done (.returned ⟨retVal, extractReturnMemoryV2 cm m l⟩) :=
@@ -419,7 +419,8 @@ theorem evalStepV2_return_entry_ok {p : Program} {body : Body} {bb : BasicBlock}
       some (.immediate (some retVal)))
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hValid : refsValidInMem (entryMemoryWithCaller cm) retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint
+      (valueAccessSpans (entryMemoryWithCaller cm) retTy retVal) = true)
     (hNoRaw : tyHasRawPtrV2 retTy = false := by rfl) :
     evalStepV2 p
         (stateV2 (frameV2 defId b i l) cm (entryMemoryWithCaller cm)) =
@@ -441,7 +442,7 @@ theorem evalTerminatorV2_return_ok_of_retMem {body : Body} {bb : BasicBlock}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hRet : extractReturnMemoryV2 callerMem mem frame.locals = cm') :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, cm'⟩) := by
@@ -583,7 +584,7 @@ theorem evalCallV2_ok_imm {p : Program} {body calleeBody : Body}
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) = true)
     (hRefs : refsValidInMemList mem1
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList mem1
       ((calleeBody.locals.drop 1).take calleeBody.argumentCount) vals) = true)
     (hLocs : initLocalsLoop calleeBody vals 0 calleeBody.locals = calleeLocals)
     {u : UnwindAction} {v : Option Val}

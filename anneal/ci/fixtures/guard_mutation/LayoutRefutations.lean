@@ -122,4 +122,18 @@ theorem refute_layout_v2_struct_misaligned :
     layoutOfTyV2 (.struct_ ⟨1, 4, 1, [1]⟩ [.int .i16 false]) = none :=
   rfl
 
+/-- Guard `layout_v2_rec_self_none`: an inline `.recSelf` (which
+`recTyWfV2` rejects) has no layout. -/
+theorem refute_layout_v2_rec_self_none :
+    layoutOfTyV2 (.recSelf 7) = none :=
+  rfl
+
+/-- Guard `layout_v2_rec_self_field_none`: a struct with an inline `.recSelf`
+field has no layout either. -/
+theorem refute_layout_v2_rec_self_field_none :
+    layoutOfTyV2
+        (.struct_ { id := 7, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+          [.recSelf 7]) = none :=
+  rfl
+
 end GuardMutation

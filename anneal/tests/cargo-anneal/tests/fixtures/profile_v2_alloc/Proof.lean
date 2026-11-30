@@ -669,11 +669,12 @@ private theorem readPtrProv_init8 (aid : AllocId)
   dsimp only [readPtrProv?, provMatch]
   simp only [Nat.beq_refl, ite_true]
 
-private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64) :
+private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64)
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true := by decide) :
     encodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
         (.vec ⟨some aid, 0, .isize⟩ cap len) =
-      .ok (List.replicate 8 (.init 0 (some aid)) ++
-        (encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+      .ok ((encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+        List.replicate 8 (.init 0 (some aid)) ++
         (encodeUInt .little 8 len.toNat).map (fun b => .init b none)) := by
   have hZ : encodeUInt profileV2TargetEndian 8 (UInt64.toNat 0) =
       [0, 0, 0, 0, 0, 0, 0, 0] := rfl
@@ -681,18 +682,25 @@ private theorem encodeValV2_vec_u8 (aid : AllocId) (cap len : UInt64) :
       (.vec (.int .i8 false)) = true := rfl
   delta encodeValV2; dsimp only; delta encodeValV2._f; dsimp only
   rw [hChk]; try dsimp only
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
+  dsimp only [encodeVecHandleV2]
   rw [hZ]; rfl
 
-private theorem encodeValV2_vec_dangling (off cap len : UInt64) :
+private theorem encodeValV2_vec_dangling (off cap len : UInt64)
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true := by decide) :
     encodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
         (.vec ⟨none, off, .isize⟩ cap len) =
-      .ok ((encodeUInt .little 8 off.toNat).map (fun b => .init b none) ++
-        (encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+      .ok ((encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+        (encodeUInt .little 8 off.toNat).map (fun b => .init b none) ++
         (encodeUInt .little 8 len.toNat).map (fun b => .init b none)) := by
   have hChk : checkValV2 (.vec ⟨none, off, .isize⟩ cap len)
       (.vec (.int .i8 false)) = true := rfl
   delta encodeValV2; dsimp only; delta encodeValV2._f; dsimp only
-  rw [hChk]; rfl
+  rw [hChk]; try dsimp only
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
+  rfl
 
 private theorem encodeValV2_box_slice_u8 (aid : AllocId) (len : UInt64) :
     encodeValV2 profileV2TargetEndian (.box (.slice (.int .i8 false)))
@@ -708,13 +716,15 @@ private theorem encodeValV2_box_slice_u8 (aid : AllocId) (len : UInt64) :
   rw [hZ]; rfl
 
 private theorem decodeValV2_vec_u8_zero (aid : AllocId)
-    (c0 c1 c2 c3 c4 c5 c6 c7 l0 l1 l2 l3 l4 l5 l6 l7 : UInt8) :
+    (c0 c1 c2 c3 c4 c5 c6 c7 l0 l1 l2 l3 l4 l5 l6 l7 : UInt8)
+    (hCapLt : Nat.blt (decodeUInt profileV2TargetEndian
+      [c0, c1, c2, c3, c4, c5, c6, c7]) isizeMaxBytes = true) :
     decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
-        [.init 0 (some aid), .init 0 (some aid), .init 0 (some aid),
+        [.init c0 none, .init c1 none, .init c2 none, .init c3 none,
+         .init c4 none, .init c5 none, .init c6 none, .init c7 none,
+         .init 0 (some aid), .init 0 (some aid), .init 0 (some aid),
          .init 0 (some aid), .init 0 (some aid), .init 0 (some aid),
          .init 0 (some aid), .init 0 (some aid),
-         .init c0 none, .init c1 none, .init c2 none, .init c3 none,
-         .init c4 none, .init c5 none, .init c6 none, .init c7 none,
          .init l0 none, .init l1 none, .init l2 none, .init l3 none,
          .init l4 none, .init l5 none, .init l6 none, .init l7 none] =
       .ok (some (.vec ⟨some aid, 0, .isize⟩
@@ -723,8 +733,15 @@ private theorem decodeValV2_vec_u8_zero (aid : AllocId)
         (UInt64.ofNat (decodeUInt profileV2TargetEndian
           [l0, l1, l2, l3, l4, l5, l6, l7])))) := by
   delta decodeValV2; dsimp only; delta decodeValV2._f; dsimp only
-  dsimp only [List.length, List.take, List.drop, initBytes?]
-  rw [readPtrProv_init8]; rfl
+  dsimp only [decodeVecHandleV2, vecWordV2, vecPtrOffsetV2,
+    vecCapOffsetV2, vecLenOffsetV2, List.length, List.take, List.drop,
+    initBytes?]
+  rw [readPtrProv_init8]; dsimp only
+  rw [ite_bool_false
+    (!Nat.blt (decodeUInt profileV2TargetEndian
+      [c0, c1, c2, c3, c4, c5, c6, c7]) isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
+  rfl
 
 private theorem decodeValV2_box_slice_u8_zero (aid : AllocId)
     (l0 l1 l2 l3 l4 l5 l6 l7 : UInt8) :
@@ -742,12 +759,14 @@ private theorem decodeValV2_box_slice_u8_zero (aid : AllocId)
   rw [readPtrProv_init8]; rfl
 
 private theorem decodeValV2_vec_u8_dangling (off c0 c1 c2 c3 c4 c5 c6 c7
-    l0 l1 l2 l3 l4 l5 l6 l7 : UInt8) :
+    l0 l1 l2 l3 l4 l5 l6 l7 : UInt8)
+    (hCapLt : Nat.blt (decodeUInt profileV2TargetEndian
+      [c0, c1, c2, c3, c4, c5, c6, c7]) isizeMaxBytes = true) :
     decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
-        [.init off none, .init 0 none, .init 0 none, .init 0 none,
-         .init 0 none, .init 0 none, .init 0 none, .init 0 none,
-         .init c0 none, .init c1 none, .init c2 none, .init c3 none,
+        [.init c0 none, .init c1 none, .init c2 none, .init c3 none,
          .init c4 none, .init c5 none, .init c6 none, .init c7 none,
+         .init off none, .init 0 none, .init 0 none, .init 0 none,
+         .init 0 none, .init 0 none, .init 0 none, .init 0 none,
          .init l0 none, .init l1 none, .init l2 none, .init l3 none,
          .init l4 none, .init l5 none, .init l6 none, .init l7 none] =
       .ok (some (.vec
@@ -757,6 +776,14 @@ private theorem decodeValV2_vec_u8_dangling (off c0 c1 c2 c3 c4 c5 c6 c7
           [c0, c1, c2, c3, c4, c5, c6, c7]))
         (UInt64.ofNat (decodeUInt profileV2TargetEndian
           [l0, l1, l2, l3, l4, l5, l6, l7])))) := by
+  delta decodeValV2; dsimp only; delta decodeValV2._f; dsimp only
+  dsimp only [decodeVecHandleV2, vecWordV2, vecPtrOffsetV2,
+    vecCapOffsetV2, vecLenOffsetV2, List.length, List.take, List.drop,
+    initBytes?, readPtrProv?, provMatch]
+  rw [ite_bool_false
+    (!Nat.blt (decodeUInt profileV2TargetEndian
+      [c0, c1, c2, c3, c4, c5, c6, c7]) isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
   rfl
 
 private theorem layoutOfTyV2_vec_u8 :
@@ -772,15 +799,150 @@ private theorem layoutOfTyV2_u64 :
 
 private theorem ptrGuard_u8 :
     (!isSupportedV2PointeeTy (.int .i8 false) &&
-      !isHeapHandleTyV2 (.int .i8 false)) = false := by decide
+      !isOwnedDataTyV2 (.int .i8 false)) = false := by decide
 private theorem ptrGuard_u64 :
     (!isSupportedV2PointeeTy (.int .i64 false) &&
-      !isHeapHandleTyV2 (.int .i64 false)) = false := by decide
+      !isOwnedDataTyV2 (.int .i64 false)) = false := by decide
 private theorem ptrGuard_boxSlice :
     (!isSupportedV2PointeeTy (.box (.slice (.int .i8 false))) &&
-      !isHeapHandleTyV2 (.box (.slice (.int .i8 false)))) = false := by decide
+      !isOwnedDataTyV2 (.box (.slice (.int .i8 false)))) = false := by decide
 private theorem sliceGuard_u8 :
-    (!isSizedNoRefV2Ty (.int .i8 false)) = false := by decide
+    (!isSizedNoRefV2Ty (.int .i8 false) &&
+      !isOwnedDataTyV2 (.int .i8 false)) = false := by decide
+
+private theorem ownedValidInMem_int {m : MemoryState} {isMut : Bool}
+    {w : IntWidth} {s : Bool} (v : Val) :
+    ownedValidInMem m isMut (.int w s) v = .ok () := by
+  cases v <;> rfl
+
+private theorem ptrGuard_vecU8 :
+    (!isSupportedV2PointeeTy (.vec (.int .i8 false)) &&
+      !isOwnedDataTyV2 (.vec (.int .i8 false))) = false := by decide
+
+private theorem allocIdListContains_nil (x : AllocId) :
+    allocIdListContains x [] = false := rfl
+
+private theorem cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 {m : MemoryState}
+    {isMut : Bool} {p : PtrVal} {cap len : UInt64}
+    (hBuf : ownedHeapBufValidInMem m isMut (.int .i8 false) p cap len =
+      .ok ()) :
+    Nat.blt cap.toNat isizeMaxBytes = true := by
+  unfold ownedHeapBufValidInMem heapBufValidInMem at hBuf
+  cases hW : IntWidth.beq p.width .isize with
+  | false => rw [hW] at hBuf; cases hBuf
+  | true =>
+    rw [hW] at hBuf
+    rw [layoutOfTyV2_u8] at hBuf
+    dsimp only at hBuf
+    rw [show (!Nat.beq 1 0) = true from rfl, Bool.true_and] at hBuf
+    cases hBle : Nat.ble len.toNat cap.toNat with
+    | false => rw [hBle] at hBuf; cases hBuf
+    | true =>
+      rw [hBle] at hBuf
+      cases hLim : Nat.blt (cap.toNat * 1) isizeMaxBytes with
+      | false => rw [hLim] at hBuf; cases hBuf
+      | true => rw [Nat.mul_one] at hLim; exact hLim
+
+private theorem ownedValidInMem_vec_int {m : MemoryState} {isMut : Bool}
+    {w : IntWidth} {s : Bool} {p : PtrVal} {cap len : UInt64}
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true) :
+    ownedValidInMem m isMut (.vec (.int w s)) (.vec p cap len) =
+      ownedHeapBufValidInMem m isMut (.int w s) p cap len := by
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2
+  rw [show recResolveV2 none (.int w s) = some (.int w s) from rfl]
+  try dsimp only
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [hCapLt]; rfl)]
+  unfold recEnterBufV2
+  try dsimp only
+  have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
+  cases layoutOfTyV2 (.int w s) with
+  | none =>
+    try dsimp only
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+  | some lay =>
+    try dsimp only
+    cases !Nat.beq (cap.toNat * lay.size) 0 <;>
+    (try dsimp only) <;>
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p cap len with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+
+private theorem ownedValidInMem_boxSlice_int {m : MemoryState} {isMut : Bool}
+    {w : IntWidth} {s : Bool} {p : PtrVal} {len : UInt64} :
+    ownedValidInMem m isMut (.box (.slice (.int w s))) (.boxPtr p (some len)) =
+      ownedHeapBufValidInMem m isMut (.int w s) p len len := by
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2
+  rw [show recResolveV2 none (.int w s) = some (.int w s) from rfl]
+  try dsimp only
+  unfold recEnterBufV2
+  try dsimp only
+  have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
+  cases layoutOfTyV2 (.int w s) with
+  | none =>
+    try dsimp only
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p len len with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+  | some lay =>
+    try dsimp only
+    cases !Nat.beq (len.toNat * lay.size) 0 <;>
+    (try dsimp only) <;>
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p len len with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+
+private theorem ownedValidInMem_box_int {m : MemoryState} {isMut : Bool}
+    {w : IntWidth} {s : Bool} {p : PtrVal} :
+    ownedValidInMem m isMut (.box (.int w s)) (.boxPtr p none) =
+      ownedHeapBufValidInMem m isMut (.int w s) p 1 1 := by
+  unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2 recOwnedWalkV2
+  rw [show recResolveV2 none (.int w s) = some (.int w s) from rfl]
+  try dsimp only
+  rw [ite_bool_false (isUnsizedTy (.int w s)) rfl]
+  try dsimp only
+  unfold recEnterBufV2
+  try dsimp only
+  have hTy : (!tyHasHeapHandleV2 (.int w s)) = true := rfl
+  cases layoutOfTyV2 (.int w s) with
+  | none =>
+    try dsimp only
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p 1 1 with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
+  | some lay =>
+    try dsimp only
+    cases !Nat.beq ((1 : UInt64).toNat * lay.size) 0 <;>
+    (try dsimp only) <;>
+    cases p.allocId <;>
+    (try dsimp only) <;>
+    (try rw [ite_bool_false _ (allocIdListContains_nil _)]) <;>
+    (try dsimp only
+     cases ownedHeapBufValidInMem m isMut (.int w s) p 1 1 with
+     | error k => rfl
+     | ok u => cases u; try dsimp only; rw [ite_bool_true _ hTy])
 
 private theorem heapBufValidInMem_int_ok {m : MemoryState} {isMut : Bool}
     {w : IntWidth} {signed : Bool} {aid : AllocId} {off : UInt64}
@@ -802,7 +964,8 @@ private theorem heapBufValidInMem_int_ok {m : MemoryState} {isMut : Bool}
   unfold heapBufValidInMem
   rw [ite_bool_false (!IntWidth.beq .isize .isize) rfl]
   rw [hLay]; dsimp only
-  rw [ite_bool_false (!Nat.ble len.toNat cap.toNat) (by rw [hLenCap]; rfl)]
+  rw [ite_bool_false (!Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat)
+    (by rw [hLaySz, hLenCap]; rfl)]
   rw [ite_bool_false (!Nat.blt (cap.toNat * lay.size) isizeMaxBytes)
     (by rw [hBound]; rfl)]
   rw [ite_bool_false (Nat.beq lay.size 0) hLaySz]
@@ -813,11 +976,11 @@ private theorem heapBufValidInMem_int_ok {m : MemoryState} {isMut : Bool}
       !isAligned a off.toNat lay.alignLog2)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false (isMut && !Mutability.beq a.mutability .mut) hMut]
+  rw [ite_bool_true (isIntMirTy (.int w signed)) rfl]
   rw [ite_bool_false
     (!isSliceAllInit
       ((a.bytes.drop off.toNat).take (len.toNat * lay.size)))
     (by rw [hInit]; rfl)]
-  rw [ite_bool_true (isIntMirTy (.int w signed)) rfl]
 
 private theorem heapBufValidInMem_zero_ok {m : MemoryState} {isMut : Bool}
     {w : IntWidth} {signed : Bool} {off : UInt64} {lay : LayoutData}
@@ -832,7 +995,8 @@ private theorem heapBufValidInMem_zero_ok {m : MemoryState} {isMut : Bool}
   rw [ite_bool_false (!IntWidth.beq .isize .isize) rfl]
   rw [hLay]; dsimp only
   rw [hZ0]
-  rw [ite_bool_false (!Nat.ble 0 0) rfl]
+  rw [ite_bool_false (!Nat.beq lay.size 0 && !Nat.ble 0 0)
+    (by rw [hLaySz]; rfl)]
   rw [Nat.zero_mul]
   rw [ite_bool_false (!Nat.blt 0 isizeMaxBytes) rfl]
   rw [ite_bool_false (Nat.beq lay.size 0) hLaySz]
@@ -948,13 +1112,16 @@ private theorem refValidInMem_vec_u8_ok {m : MemoryState}
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
   unfold refValidInMem
   rw [layoutOfTyV2_vec_u8]; dsimp only
+  rw [ite_bool_false _ ptrGuard_vecU8]
   rw [hFind, hZ0]; dsimp only
   rw [ite_bool_false
     (!a.live || !isInBounds a 0 24 || !isAligned a 0 3)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
     (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
-  rw [hDec]; exact hBuf
+  rw [hDec]; dsimp only
+  rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
+  exact hBuf
 
 private theorem readVecFromRef_u8_ok {m : MemoryState} {reqMut : Bool}
     {aid : AllocId} {bufPtr : PtrVal} {cap len : UInt64}
@@ -970,10 +1137,12 @@ private theorem readVecFromRef_u8_ok {m : MemoryState} {reqMut : Bool}
       .ok ⟨.int .i8 false, bufPtr, cap, len⟩ := by
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
   unfold readVecFromRef
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
   dsimp only
   rw [hRef]; dsimp only; rw [hZ0, hLoad]; dsimp only [vecValidInMem]
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf]
 
 private theorem writeVecToRef_u8_ok {m m' : MemoryState} {aid : AllocId}
@@ -1182,13 +1351,14 @@ private theorem refValidInMem_box_slice_u8_ok {m : MemoryState}
   have hZ0 : (UInt64.ofNat 0).toNat = 0 := rfl
   unfold refValidInMem
   rw [layoutOfTyV2_box_slice_u8]; dsimp only
+  rw [ite_bool_false _ ptrGuard_boxSlice]
   rw [hFind, hZ0]; dsimp only
   rw [ite_bool_false
     (!a.live || !isInBounds a 0 16 || !isAligned a 0 3)
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
     (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
-  rw [hDec]
+  rw [hDec]; dsimp only; rw [ownedValidInMem_boxSlice_int]
   exact hBuf
 
 private theorem readBoxFromRef_slice_u8_ok {m : MemoryState} {reqMut : Bool}
@@ -1208,7 +1378,7 @@ private theorem readBoxFromRef_slice_u8_ok {m : MemoryState} {reqMut : Bool}
   dsimp only
   rw [hRef]; dsimp only; rw [hZ0, hLoad]
   dsimp only [boxValidInMem]
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
   dsimp only [boxPointeeValidInMem]
   rw [hBuf]
 
@@ -1234,7 +1404,7 @@ private theorem refValidInMem_u8_ok {m : MemoryState}
     (by rw [hLive, hInB, hAlign]; rfl)]
   rw [ite_bool_false
     (Mutability.beq reqMut .mut && !Mutability.beq a.mutability .mut) hMut]
-  rw [hDec]
+  rw [hDec]; exact ownedValidInMem_int _
 
 private theorem refValidInMem_slice_u8_ok {m : MemoryState}
     {reqMut : Mutability} {aid : AllocId} {off len : UInt64} (a : Allocation)
@@ -1284,6 +1454,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
   dsimp only [ensureVecCapacity]
   rw [ite_bool_false (!Nat.ble curLen.toNat (curLen.toNat + 1))
     (by rw [hLe1]; rfl)]
+  rw [ite_bool_false (Nat.beq 1 0) rfl]
   rw [ite_bool_true (Nat.ble (curLen.toNat + 1) cap.toNat) hCap]
   dsimp only
   rw [ite_bool_false (Nat.beq 1 0) rfl]
@@ -1386,12 +1557,14 @@ private theorem evalVecResize_u8_growInBounds {m m1 m2 : MemoryState}
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
       !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
   dsimp only
-  rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
+  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false) ||
+      !checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]; dsimp only
   rw [hTrunc]
   rw [ite_bool_false (Nat.ble newLen.toNat curLen.toNat) hGrow]
   dsimp only [ensureVecCapacity]
   rw [ite_bool_false (!Nat.ble curLen.toNat newLen.toNat) (by rw [hLe]; rfl)]
+  rw [ite_bool_false (Nat.beq 1 0) rfl]
   rw [ite_bool_true (Nat.ble newLen.toNat cap.toNat) hCap]
   dsimp only
   rw [ite_bool_false (Nat.beq 1 0) rfl]
@@ -1446,12 +1619,14 @@ private theorem evalVecExtendFromSlice_u8_inBounds {m m1 m2 : MemoryState}
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
       !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
   dsimp only
+  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false)) rfl]
   rw [hRead, hSrcValid, layoutOfTyV2_u8]; dsimp only
   rw [ite_bool_false (!Nat.blt (curLen.toNat + srcLen.toNat) (Nat.pow 2 64))
     (by rw [hBound64]; rfl)]
   dsimp only [ensureVecCapacity]
   rw [ite_bool_false (!Nat.ble curLen.toNat (curLen.toNat + srcLen.toNat))
     (by rw [hLe]; rfl)]
+  rw [ite_bool_false (Nat.beq 1 0) rfl]
   rw [ite_bool_true (Nat.ble (curLen.toNat + srcLen.toNat) cap.toNat) hCap]
   dsimp only
   rw [ite_bool_false (Nat.beq (srcLen.toNat * 1) 0) hSrcNz]
@@ -1570,7 +1745,9 @@ private theorem evalBoxFromVec_u8_realloc {m m1 m3 : MemoryState}
   rw [ite_bool_false (!MirTy.beq (.box (.slice (.int .i8 false)))
       (.box (.slice (.int .i8 false)))) rfl]
   dsimp only
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf, layoutOfTyV2_u8]; dsimp only
   rw [ite_bool_false (Nat.beq 1 0 || Nat.beq cap.toNat len.toNat)
     (by rw [hNe]; rfl)]
@@ -1605,6 +1782,7 @@ private theorem evalBoxClone_slice_u8 {m m2 : MemoryState} {reqMut : Mutability}
       (.box (.slice (.int .i8 false)))) rfl]
   dsimp only
   rw [hReadBox]; dsimp only; rw [layoutOfTyV2_u8]; dsimp only
+  rw [ite_bool_false (!isSupportedV2DataTy (.int .i8 false)) rfl]; dsimp only
   rw [ite_bool_false (Nat.beq (len.toNat * 1) 0) hNz]
   rw [hZ0, hRead]
   dsimp only [allocHeapBuffer, MemoryState.reserveAllocId]
@@ -1629,7 +1807,7 @@ private theorem evalBoxNew_u64 {m m2 : MemoryState} {val : Val}
   dsimp only
   rw [ite_bool_false
     (isUnsizedTy (.int .i64 false) ||
-      !isSupportedPointeeTy (.int .i64 false) ||
+      !isOwnedDataTyV2 (.int .i64 false) ||
       !checkValV2 val (.int .i64 false))
     (by rw [hVal]; rfl)]
   rw [layoutOfTyV2_u64, hEnc]; dsimp only
@@ -1899,7 +2077,7 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
       some (.immediate (some retVal)))
     (hStay : refsStayInCallerMem cm retTy retVal = true)
     (hRefs : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hNoRodata : hasEscapingRodataPtr cm mem retTy retVal = false := by rfl) :
     evalStepV2 p ⟨[frame], cm, mem⟩ =
       .done (.returned
@@ -1911,7 +2089,7 @@ private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
   rw [ite_bool_false _ hNoRodata]
   rw [ite_bool_false (!refsStayInCallerMem cm retTy retVal ||
       !refsValidInMem mem retTy retVal ||
-      !spansPairwiseDisjoint (refAccessSpans retTy retVal))
+      !spansPairwiseDisjoint (valueAccessSpans mem retTy retVal))
     (by rw [hStay, hRefs, hDisj]; rfl)]
 
 
@@ -1976,8 +2154,8 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   unfold BodyStaticAdmittedV2 at hStatic'
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hStatic'
   rcases hStatic' with
-    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
-      hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩
+    ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hPW, hMV⟩, _⟩, hEmpty⟩, hArgLt⟩, hStB⟩, hDisc⟩, hCast⟩,
+      hAssert⟩, _⟩, _⟩, _⟩, hLocs⟩, _⟩
   rcases hValid with ⟨hCM, hArgs, hRefs, hSpans⟩
   unfold initStateV2
   rw [ite_bool_false (!Nat.beq p.pointerWidthBits 64 ||
@@ -2003,7 +2181,8 @@ private theorem initStateV2_ok_of {p : Program} {body : Body} {q : Query}
   rw [hMem]
   rw [ite_bool_false (!refsValidInMemList (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args ||
-      !spansPairwiseDisjoint (refAccessSpansList
+      !spansPairwiseDisjoint (valueAccessSpansList
+        (entryMemoryWithCaller q.callerMem)
         ((body.locals.drop 1).take body.argumentCount) q.args))
     (by rw [hRefs, hSpans]; rfl)]
 
@@ -2049,23 +2228,24 @@ private theorem refsValidInMemList_cons (m : MemoryState) (t : MirTy)
     refsValidInMemList m (t :: ts) (v :: vs) = true := by
   unfold refsValidInMemList; rw [h1, h2]; rfl
 
-private theorem refsValidInMem_vec_true {m : MemoryState} {elem : MirTy}
+private theorem refsValidInMem_vec_true {m : MemoryState}
     {ptr : PtrVal} {cap len : UInt64}
-    (h : ownedHeapBufValidInMem m true elem ptr cap len = .ok ()) :
-    refsValidInMem m (.vec elem) (.vec ptr cap len) = true := by
-  unfold refsValidInMem; rw [h]
+    (h : ownedHeapBufValidInMem m true (.int .i8 false) ptr cap len = .ok ()) :
+    refsValidInMem m (.vec (.int .i8 false)) (.vec ptr cap len) = true := by
+  unfold refsValidInMem
+  rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 h), h]
 
-private theorem refsValidInMem_box_slice_true {m : MemoryState} {elem : MirTy}
+private theorem refsValidInMem_box_slice_true {m : MemoryState}
     {ptr : PtrVal} {len : UInt64}
-    (h : ownedHeapBufValidInMem m true elem ptr len len = .ok ()) :
-    refsValidInMem m (.box (.slice elem)) (.boxPtr ptr (some len)) = true := by
-  unfold refsValidInMem boxPointeeValidInMem; dsimp only; rw [h]
+    (h : ownedHeapBufValidInMem m true (.int .i8 false) ptr len len = .ok ()) :
+    refsValidInMem m (.box (.slice (.int .i8 false))) (.boxPtr ptr (some len)) =
+      true := by
+  unfold refsValidInMem; rw [ownedValidInMem_boxSlice_int, h]
 
 private theorem refsValidInMem_box_u64_true {m : MemoryState} {ptr : PtrVal}
     (h : ownedHeapBufValidInMem m true (.int .i64 false) ptr 1 1 = .ok ()) :
     refsValidInMem m (.box (.int .i64 false)) (.boxPtr ptr none) = true := by
-  unfold refsValidInMem boxPointeeValidInMem; dsimp only
-  rw [ite_bool_false (isUnsizedTy (.int .i64 false)) rfl, h]
+  unfold refsValidInMem; rw [ownedValidInMem_box_int, h]
 
 
 private theorem heap_of_owned {m : MemoryState} {isMut : Bool}
@@ -2087,15 +2267,7 @@ private noncomputable def mBuf0_1 (nid : Nat) : Allocation :=
 
 private noncomputable def mVec1_0 (nid : Nat) : Allocation :=
   ⟨nid + 1, 3, .mut,
-    [.init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 1 none
+    [.init 1 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2103,6 +2275,14 @@ private noncomputable def mVec1_0 (nid : Nat) : Allocation :=
     , .init 0 none
     , .init 0 none
     , .init 0 none
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2114,15 +2294,7 @@ private noncomputable def mVec1_0 (nid : Nat) : Allocation :=
 
 private noncomputable def mVec1_1 (nid : Nat) : Allocation :=
   ⟨nid + 1, 3, .mut,
-    [.init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 0 (some (nid + 0))
-    , .init 1 none
+    [.init 1 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2130,6 +2302,14 @@ private noncomputable def mVec1_1 (nid : Nat) : Allocation :=
     , .init 0 none
     , .init 0 none
     , .init 0 none
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
+    , .init 0 (some (nid + 0))
     , .init 1 none
     , .init 0 none
     , .init 0 none
@@ -2195,7 +2375,7 @@ private noncomputable def mVec1_dead (nid : Nat) : Allocation :=
 
 private noncomputable def mVec2_0 (nid : Nat) : Allocation :=
   ⟨nid + 2, 3, .mut,
-    [.init 1 none
+    [.init 0 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2203,7 +2383,7 @@ private noncomputable def mVec2_0 (nid : Nat) : Allocation :=
     , .init 0 none
     , .init 0 none
     , .init 0 none
-    , .init 0 none
+    , .init 1 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2222,15 +2402,7 @@ private noncomputable def mVec2_0 (nid : Nat) : Allocation :=
 
 private noncomputable def mVec2_1 (nid : Nat) : Allocation :=
   ⟨nid + 2, 3, .mut,
-    [.init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 8 none
+    [.init 8 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2238,6 +2410,14 @@ private noncomputable def mVec2_1 (nid : Nat) : Allocation :=
     , .init 0 none
     , .init 0 none
     , .init 0 none
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
     , .init 1 none
     , .init 0 none
     , .init 0 none
@@ -2249,15 +2429,7 @@ private noncomputable def mVec2_1 (nid : Nat) : Allocation :=
 
 private noncomputable def mVec2_2 (nid : Nat) : Allocation :=
   ⟨nid + 2, 3, .mut,
-    [.init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 0 (some (nid + 3))
-    , .init 8 none
+    [.init 8 none
     , .init 0 none
     , .init 0 none
     , .init 0 none
@@ -2265,6 +2437,14 @@ private noncomputable def mVec2_2 (nid : Nat) : Allocation :=
     , .init 0 none
     , .init 0 none
     , .init 0 none
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
+    , .init 0 (some (nid + 3))
     , .init 2 none
     , .init 0 none
     , .init 0 none
@@ -4087,15 +4267,7 @@ private theorem m0_tr_3 (cm : CallerMemory) :
       (((mVec1_0 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 0)) := by
     have hBs : ((mVec1_0 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 1 none
+         [.init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4103,6 +4275,14 @@ private theorem m0_tr_3 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4111,7 +4291,7 @@ private theorem m0_tr_3 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m2 true (.int .i8 false)
       ⟨some (nid + 0), 0, .isize⟩ 1 0 = .ok () :=
     ownedBuf_int_ok (mBuf0_init nid) layoutOfTyV2_u8
@@ -4143,15 +4323,7 @@ private theorem m0_tr_4 (cm : CallerMemory) :
       (((mVec1_0 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 0)) := by
     have hBs : ((mVec1_0 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 1 none
+         [.init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4159,6 +4331,14 @@ private theorem m0_tr_4 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4167,7 +4347,7 @@ private theorem m0_tr_4 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 true (.int .i8 false)
       ⟨some (nid + 0), 0, .isize⟩ 1 0 = .ok () :=
     ownedBuf_int_ok (mBuf0_init nid) layoutOfTyV2_u8
@@ -4291,7 +4471,7 @@ private theorem m0_tr_8 (cm : CallerMemory) :
       (((mVec2_0 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨none, 1, .isize⟩ 0 0)) := by
     have hBs : ((mVec2_0 nid).bytes.drop 0).take 24 =
-         [.init 1 none
+         [.init 0 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4299,7 +4479,7 @@ private theorem m0_tr_8 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
-         , .init 0 none
+         , .init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4315,7 +4495,7 @@ private theorem m0_tr_8 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_dangling]; rfl
+    rw [hBs, decodeValV2_vec_u8_dangling] <;> rfl
   have hBuf : ownedHeapBufValidInMem m2 true (.int .i8 false)
       ⟨none, 1, .isize⟩ 0 0 = .ok () :=
     ownedBuf_zero_ok layoutOfTyV2_u8 rfl rfl rfl
@@ -4343,7 +4523,7 @@ private theorem m0_tr_9 (cm : CallerMemory) :
       (((mVec2_0 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨none, 1, .isize⟩ 0 0)) := by
     have hBs : ((mVec2_0 nid).bytes.drop 0).take 24 =
-         [.init 1 none
+         [.init 0 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4351,7 +4531,7 @@ private theorem m0_tr_9 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
-         , .init 0 none
+         , .init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4367,7 +4547,7 @@ private theorem m0_tr_9 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_dangling]; rfl
+    rw [hBs, decodeValV2_vec_u8_dangling] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 true (.int .i8 false)
       ⟨none, 1, .isize⟩ 0 0 = .ok () :=
     ownedBuf_zero_ok layoutOfTyV2_u8 rfl rfl rfl
@@ -4477,15 +4657,7 @@ private theorem m0_tr_11 (cm : CallerMemory) :
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩
         8 1)) := by
     have hBs : ((mVec2_1 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4493,6 +4665,14 @@ private theorem m0_tr_11 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 1 none
          , .init 0 none
          , .init 0 none
@@ -4501,7 +4681,7 @@ private theorem m0_tr_11 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 true (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩
       8 1 = .ok () :=
@@ -4544,15 +4724,7 @@ private theorem m0_tr_13 (cm : CallerMemory) :
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩
         1 1)) := by
     have hBs : ((mVec1_1 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 1 none
+         [.init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4560,6 +4732,14 @@ private theorem m0_tr_13 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
          , .init 1 none
          , .init 0 none
          , .init 0 none
@@ -4568,7 +4748,7 @@ private theorem m0_tr_13 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 0), 0, .isize⟩
       1 1 = .ok () :=
@@ -4602,15 +4782,7 @@ private theorem m0_tr_14 (cm : CallerMemory) :
       (((mVec1_1 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 1)) := by
     have hBs : ((mVec1_1 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 1 none
+         [.init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4618,6 +4790,14 @@ private theorem m0_tr_14 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
          , .init 1 none
          , .init 0 none
          , .init 0 none
@@ -4626,7 +4806,7 @@ private theorem m0_tr_14 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 0), 0, .isize⟩ 1 1 = .ok () :=
     ownedBuf_int_ok (mBuf0_1 nid) layoutOfTyV2_u8
@@ -4699,15 +4879,7 @@ private theorem m0_tr_17 (cm : CallerMemory) :
       (((mVec2_1 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩ 8 1)) := by
     have hBs : ((mVec2_1 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4715,6 +4887,14 @@ private theorem m0_tr_17 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 1 none
          , .init 0 none
          , .init 0 none
@@ -4723,7 +4903,7 @@ private theorem m0_tr_17 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf3 : ownedHeapBufValidInMem m0 true (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩ 8 1 = .ok () :=
     ownedBuf_int_ok (mBuf3_1 nid) layoutOfTyV2_u8
@@ -4822,15 +5002,7 @@ private theorem m0_tr_19 (cm : CallerMemory) :
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩
         8 2)) := by
     have hBs : ((mVec2_2 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4838,6 +5010,14 @@ private theorem m0_tr_19 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 2 none
          , .init 0 none
          , .init 0 none
@@ -4846,7 +5026,7 @@ private theorem m0_tr_19 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩
       8 2 = .ok () :=
@@ -4884,15 +5064,7 @@ private theorem m0_tr_20 (cm : CallerMemory) :
       (((mVec2_2 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩ 8 2)) := by
     have hBs : ((mVec2_2 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4900,6 +5072,14 @@ private theorem m0_tr_20 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 2 none
          , .init 0 none
          , .init 0 none
@@ -4908,7 +5088,7 @@ private theorem m0_tr_20 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩ 8 2 = .ok () :=
     ownedBuf_int_ok (mBuf3_2 nid) layoutOfTyV2_u8
@@ -4962,15 +5142,7 @@ private theorem m0_tr_22 (cm : CallerMemory) :
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩
         8 2)) := by
     have hBs : ((mVec2_2 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -4978,6 +5150,14 @@ private theorem m0_tr_22 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 2 none
          , .init 0 none
          , .init 0 none
@@ -4986,7 +5166,7 @@ private theorem m0_tr_22 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩
       8 2 = .ok () :=
@@ -5024,15 +5204,7 @@ private theorem m0_tr_23 (cm : CallerMemory) :
       (((mVec2_2 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩ 8 2)) := by
     have hBs : ((mVec2_2 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -5040,6 +5212,14 @@ private theorem m0_tr_23 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 2 none
          , .init 0 none
          , .init 0 none
@@ -5048,7 +5228,7 @@ private theorem m0_tr_23 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hBuf : ownedHeapBufValidInMem m0 false (.int .i8 false)
       ⟨some (nid + 3), 0, .isize⟩ 8 2 = .ok () :=
     ownedBuf_int_ok (mBuf3_2 nid) layoutOfTyV2_u8
@@ -5119,15 +5299,7 @@ private theorem m0_tr_26 (cm : CallerMemory) :
       (((mVec2_2 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩ 8 2)) := by
     have hBs : ((mVec2_2 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 0 (some (nid + 3))
-         , .init 8 none
+         [.init 8 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -5135,6 +5307,14 @@ private theorem m0_tr_26 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
+         , .init 0 (some (nid + 3))
          , .init 2 none
          , .init 0 none
          , .init 0 none
@@ -5143,7 +5323,7 @@ private theorem m0_tr_26 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hLoad : loadIndirectV2 m0 (.vec (.int .i8 false)) ⟨nid + 2, 0⟩ =
       .ok (some (.vec ⟨some (nid + 3), 0, .isize⟩ 8 2)) :=
     loadIndirectV2_ok layoutOfTyV2_vec_u8
@@ -5491,15 +5671,7 @@ private theorem m0_tr_32 (cm : CallerMemory) :
       (((mVec1_1 nid).bytes.drop 0).take 24) =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 1)) := by
     have hBs : ((mVec1_1 nid).bytes.drop 0).take 24 =
-         [.init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 0 (some (nid + 0))
-         , .init 1 none
+         [.init 1 none
          , .init 0 none
          , .init 0 none
          , .init 0 none
@@ -5507,6 +5679,14 @@ private theorem m0_tr_32 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
+         , .init 0 (some (nid + 0))
          , .init 1 none
          , .init 0 none
          , .init 0 none
@@ -5515,7 +5695,7 @@ private theorem m0_tr_32 (cm : CallerMemory) :
          , .init 0 none
          , .init 0 none
          , .init 0 none] := rfl
-    rw [hBs, decodeValV2_vec_u8_zero]; rfl
+    rw [hBs, decodeValV2_vec_u8_zero] <;> rfl
   have hLoad : loadIndirectV2 m0 (.vec (.int .i8 false)) ⟨nid + 1, 0⟩ =
       .ok (some (.vec ⟨some (nid + 0), 0, .isize⟩ 1 1)) :=
     loadIndirectV2_ok layoutOfTyV2_vec_u8
@@ -6174,7 +6354,7 @@ private theorem m1_tr_boxAsRef (cm : CallerMemory) :
       (Mutability.beq .shared .mut &&
         !Mutability.beq (mBox64 nid).mutability .mut) rfl]
     unfold mBox64; dsimp only [List.drop, List.take]
-    rw [decodeValV2_u64_1234]
+    rw [decodeValV2_u64_1234]; exact ownedValidInMem_int _
   rw [evalStepV2_stmt rfl rfl rfl rfl]
   unfold evalStatementV2 placeStaticTyV2 resolvePlaceDestV2 evalRvalueV2
     evalOperandToSlotV2 readPlaceV2 evalCastKindV2
@@ -6491,14 +6671,17 @@ private theorem body2_ok (q : Query)
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
                 (.vec (.int .i8 false))) rfl]
             dsimp only
-            rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false))
+            rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false))
               rfl]
             rw [layoutOfTyV2_u8]; dsimp only
             rw [hU64, Nat.mul_one]
             rw [ite_bool_false (!Nat.blt capSv.bits.toNat isizeMaxBytes)
               (by rw [Nat.blt_eq.mpr hCapBits]; rfl)]
             rw [ite_bool_true (Nat.beq capSv.bits.toNat 0) hZero]
-            rfl
+            show Except.ok (Val.vec (danglingAligned 0) 0 0, m0) =
+              Except.ok (Val.vec ⟨none, 1, .isize⟩
+                (UInt64.ofNat capSv.bits.toNat) 0, m0)
+            rw [hCap0]; rfl
           have hChkVec : checkValV2 resVec (.vec (.int .i8 false)) = true :=
             rfl
           have hStepCall : evalStepV2 (entryProgForBody Captured.program 2)
@@ -6562,7 +6745,7 @@ private theorem body2_ok (q : Query)
             rw [ite_bool_false (!MirTy.beq (.vec (.int .i8 false))
                 (.vec (.int .i8 false))) rfl]
             dsimp only
-            rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false))
+            rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false))
               rfl]
             rw [layoutOfTyV2_u8]; dsimp only
             rw [hU64, Nat.mul_one]
@@ -6709,7 +6892,7 @@ private theorem boxPointee_slice_u8_to_refValid {m : MemoryState}
     rw [hW] at hBuf
     rw [layoutOfTyV2_u8] at hBuf
     dsimp only at hBuf
-    rw [ite_bool_false (!Nat.ble len.toNat len.toNat)
+    rw [ite_bool_false (!Nat.beq 1 0 && !Nat.ble len.toNat len.toNat)
       (by rw [Nat.ble_eq_true_of_le (Nat.le_refl _)]; rfl)] at hBuf
     rw [ite_bool_false (Nat.beq 1 0) rfl] at hBuf
     cases hBound : Nat.blt (len.toNat * 1) isizeMaxBytes with
@@ -6793,6 +6976,7 @@ private theorem boxPointee_slice_u8_to_refValid {m : MemoryState}
               rw [hChk] at hBuf
               rw [ite_bool_false (false && !Mutability.beq a.mutability .mut)
                 rfl] at hBuf
+              rw [ite_bool_true (isIntMirTy (.int .i8 false)) rfl] at hBuf
               cases hInit : isSliceAllInit
                   ((a.bytes.drop p.offsetBytes.toNat).take (len.toNat * 1)) with
               | false => rw [hInit] at hBuf; cases hBuf
@@ -6905,6 +7089,7 @@ private theorem boxSliceRef_ok_elim {m : MemoryState} {bPtr : PtrVal}
                   have hMutF : Mutability.beq .shared .mut = false := rfl
                   rw [hMutF] at hRefB
                   rw [ite_bool_false _ ptrGuard_boxSlice] at hRefB
+                  rw [ownedValidInMem_boxSlice_int] at hRefB
                   have hBoxPW : boxP.width = .isize := by
                     have hB := heap_of_owned (m := m) (isMut := false)
                       (elem := .int .i8 false) (p := boxP) (cap := boxLen)
@@ -6937,7 +7122,8 @@ private theorem boxSliceRef_ok_elim {m : MemoryState} {bPtr : PtrVal}
                     rw [hRefOrig]; dsimp only
                     rw [hLoad]; dsimp only
                     rw [ite_bool_false
-                      (!isSupportedPointeeTy (.int .i8 false)) rfl]
+                      (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+                    dsimp only [boxPointeeValidInMem]
                     rw [hRefB]
                   exact ⟨aid, bOff, boxP, boxLen, rfl, hBoxPW, hLoad,
                     hReadBox, boxPointee_slice_u8_to_refValid
@@ -7510,19 +7696,26 @@ private theorem decode_le8 (c : UInt64) :
 
 private noncomputable def vecBytes (aid : AllocId) (cap len : UInt64) :
     List AllocByte :=
-  List.replicate 8 (.init 0 (some aid)) ++
-    (encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+  (encodeUInt .little 8 cap.toNat).map (fun b => .init b none) ++
+    List.replicate 8 (.init 0 (some aid)) ++
     (encodeUInt .little 8 len.toNat).map (fun b => .init b none)
 
 private theorem vecBytes_length (aid : AllocId) (cap len : UInt64) :
     (vecBytes aid cap len).length = 24 := rfl
 
-private theorem decode_vecBytes (aid : AllocId) (cap len : UInt64) :
+private theorem decode_vecBytes (aid : AllocId) (cap len : UInt64)
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true := by decide) :
     decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
       (vecBytes aid cap len) =
       .ok (some (.vec ⟨some aid, 0, .isize⟩ cap len)) := by
+  have hDecCap : decodeUInt profileV2TargetEndian
+      (encodeUInt .little 8 cap.toNat) = cap.toNat :=
+    natOfLe_leBytes 8 cap.toNat (uint64_toNat_lt cap)
   refine (decodeValV2_vec_u8_zero aid
-      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ :
+      _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+      (by show Nat.blt (decodeUInt profileV2TargetEndian
+            (encodeUInt .little 8 cap.toNat)) isizeMaxBytes = true
+          rw [hDecCap]; exact hCapLt) :
     decodeValV2 profileV2TargetEndian (.vec (.int .i8 false))
       (vecBytes aid cap len) = _).trans ?_
   show Except.ok (some (Val.vec ⟨some aid, 0, .isize⟩
@@ -7571,6 +7764,7 @@ private theorem refValid_vec_u8_gen {m : MemoryState} {p : PtrVal}
     refValidInMem m .mut (.vec (.int .i8 false)) (.ptr p) = .ok () := by
   unfold refValidInMem
   rw [layoutOfTyV2_vec_u8]; dsimp only
+  rw [ite_bool_false _ ptrGuard_vecU8]
   rw [hP]; dsimp only; rw [hFind]; dsimp only
   rw [ite_bool_false
     (!h.live || !isInBounds h p.offsetBytes.toNat 24 ||
@@ -7579,7 +7773,9 @@ private theorem refValid_vec_u8_gen {m : MemoryState} {p : PtrVal}
   rw [ite_bool_false
     (Mutability.beq .mut .mut && !Mutability.beq h.mutability .mut)
     (by rw [hMut]; rfl)]
-  rw [hDec]; exact hBuf
+  rw [hDec]; dsimp only
+  rw [ownedValidInMem_vec_int (cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf)]
+  exact hBuf
 
 private theorem readVecFromRef_gen {m : MemoryState} {p : PtrVal}
     {vaid : AllocId} {h : Allocation} {bufPtr : PtrVal} {cap len : UInt64}
@@ -7604,11 +7800,13 @@ private theorem readVecFromRef_gen {m : MemoryState} {p : PtrVal}
     loadIndirectV2_ok layoutOfTyV2_vec_u8
       (readBytes_ok rfl hFind hLive hInB hAl) hDec
   unfold readVecFromRef
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
   dsimp only
   rw [hRef]; dsimp only; rw [hP]; dsimp only; rw [hLoad]
   dsimp only [vecValidInMem]
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl]
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl]
+  rw [ite_bool_false (!Nat.blt cap.toNat isizeMaxBytes)
+    (by rw [cap_lt_isizeMaxBytes_of_ownedHeapBuf_u8 hBuf]; rfl)]
   rw [hBuf]
 
 private theorem writeVecToRef_gen {m : MemoryState} {p : PtrVal}
@@ -7618,7 +7816,8 @@ private theorem writeVecToRef_gen {m : MemoryState} {p : PtrVal}
     (hLive : h.live = true)
     (hInB : isInBounds h p.offsetBytes.toNat 24 = true)
     (hAl : isAligned h p.offsetBytes.toNat 3 = true)
-    (hMut : h.mutability = .mut) :
+    (hMut : h.mutability = .mut)
+    (hCapLt : Nat.blt cap.toNat isizeMaxBytes = true := by decide) :
     writeVecToRef m p ⟨.int .i8 false, ⟨some X, 0, .isize⟩, cap, len⟩ =
       .ok ⟨m.nextAllocId, replaceAllocation
         ⟨h.allocId, h.alignLog2, h.mutability,
@@ -7627,7 +7826,8 @@ private theorem writeVecToRef_gen {m : MemoryState} {p : PtrVal}
         m.allocations⟩ := by
   unfold writeVecToRef
   rw [hP]; dsimp only [VecModel.toVal]
-  exact storeIndirectV2_ok layoutOfTyV2_vec_u8 (encodeValV2_vec_u8 X cap len)
+  exact storeIndirectV2_ok layoutOfTyV2_vec_u8
+    (encodeValV2_vec_u8 X cap len hCapLt)
     (writeBytes_ok h rfl hFind hLive hInB hAl hMut)
 
 private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
@@ -7646,7 +7846,7 @@ private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
       ownedHeapBufValidInMem m true (.int .i8 false) v.ptr v.cap v.len =
         .ok () := by
   unfold readVecFromRef at hR
-  rw [ite_bool_false (!isSupportedPointeeTy (.int .i8 false)) rfl] at hR
+  rw [ite_bool_false (!isOwnedDataTyV2 (.int .i8 false)) rfl] at hR
   dsimp only at hR
   cases hRef : refValidInMem m .mut (.vec (.int .i8 false)) (.ptr p) with
   | error k =>
@@ -7696,16 +7896,24 @@ private theorem readVec_inv {m : MemoryState} {p : PtrVal} {v : VecModel}
               | vec bp c l =>
                 dsimp only [vecValidInMem] at hR
                 rw [ite_bool_false
-                  (!isSupportedPointeeTy (.int .i8 false)) rfl] at hR
-                cases hO : ownedHeapBufValidInMem m true (.int .i8 false)
-                    bp c l with
-                | error k => rw [hO] at hR; cases hR
-                | ok u2 =>
-                  rw [hO] at hR
-                  injection hR with hV
-                  subst hV
-                  exact ⟨vaid, h, rfl, hF, hLive, hInB, hAl, hMut, rfl, hD,
-                    hO⟩
+                  (!isOwnedDataTyV2 (.int .i8 false)) rfl] at hR
+                cases hCapLt : Nat.blt c.toNat isizeMaxBytes with
+                | false =>
+                  rw [ite_bool_true (!Nat.blt c.toNat isizeMaxBytes)
+                    (by rw [hCapLt]; rfl)] at hR
+                  cases hR
+                | true =>
+                  rw [ite_bool_false (!Nat.blt c.toNat isizeMaxBytes)
+                    (by rw [hCapLt]; rfl)] at hR
+                  cases hO : ownedHeapBufValidInMem m true (.int .i8 false)
+                      bp c l with
+                  | error k => rw [hO] at hR; cases hR
+                  | ok u2 =>
+                    rw [hO] at hR
+                    injection hR with hV
+                    subst hV
+                    exact ⟨vaid, h, rfl, hF, hLive, hInB, hAl, hMut, rfl, hD,
+                      hO⟩
               | scalar _ | bool _ | char _ | ordering _ | enumVal _ _
               | unit | ptr _ | slicePtr _ _ | rangeTo _ | rangeFrom _
               | boxPtr _ _ | tuple _ | bytes _ | range _ _ | optionVal _ | array _ => cases hR
@@ -7756,6 +7964,7 @@ private theorem owned_u8_inv {m : MemoryState} {isMut : Bool} {bp : PtrVal}
             rw [ite_bool_false (!IntWidth.beq bp.width .isize)
               (by rw [hW]; rfl)] at hH
             rw [layoutOfTyV2_u8] at hH; dsimp only at hH
+            rw [show (!Nat.beq 1 0) = true from rfl, Bool.true_and] at hH
             cases hLC : Nat.ble len.toNat cap.toNat with
             | false =>
               rw [ite_bool_true (!Nat.ble len.toNat cap.toNat)
@@ -7789,6 +7998,7 @@ private theorem owned_u8_inv {m : MemoryState} {isMut : Bool} {bp : PtrVal}
                   | true => rw [ite_bool_true _ hM] at hH; cases hH
                   | false =>
                     rw [ite_bool_false _ hM] at hH
+                    rw [ite_bool_true (isIntMirTy (.int .i8 false)) rfl] at hH
                     cases hI : isSliceAllInit
                         ((b.bytes.drop 0).take (len.toNat * 1)) with
                     | false =>
@@ -7889,6 +8099,7 @@ private theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
   dsimp only [ensureVecCapacity]
   rw [ite_bool_false (!Nat.ble curLen.toNat (curLen.toNat + 1))
     (by rw [nat_ble_self_succ]; rfl)]
+  rw [ite_bool_false (Nat.beq 1 0) rfl]
   rw [ite_bool_true (Nat.ble (curLen.toNat + 1) cap.toNat) hCap]
   dsimp only
   rw [ite_bool_false (Nat.beq 1 0) rfl]
@@ -8110,31 +8321,45 @@ private theorem decodeVec_inv {bs : List AllocByte} {d : Val}
     cases h
   | true =>
     rw [ite_bool_false (!Nat.beq bs.length 24) (by rw [hL]; rfl)] at h
-    cases h1 : initBytes? (bs.take 8) with
+    injection h with h
+    unfold decodeVecHandleV2 at h; dsimp only at h
+    cases h1 : initBytes? (vecWordV2 bs vecPtrOffsetV2) with
     | none => rw [h1] at h; cases h
     | some pRaw =>
       rw [h1] at h
-      cases h2 : readPtrProv? (bs.take 8) with
+      cases h2 : readPtrProv? (vecWordV2 bs vecPtrOffsetV2) with
       | none => rw [h2] at h; cases h
       | some prov =>
         rw [h2] at h
-        cases h3 : initBytes? ((bs.drop 8).take 8) with
+        cases h3 : initBytes? (vecWordV2 bs vecCapOffsetV2) with
         | none => rw [h3] at h; cases h
         | some cRaw =>
           rw [h3] at h
-          cases h4 : initBytes? (bs.drop 16) with
+          cases h4 : initBytes? (vecWordV2 bs vecLenOffsetV2) with
           | none => rw [h4] at h; cases h
           | some lRaw =>
             rw [h4] at h
-            injection h with h
-            injection h with h
-            exact ⟨_, _, _, h.symm⟩
+            dsimp only at h
+            cases hCapLt : Nat.blt
+                (decodeUInt profileV2TargetEndian cRaw) isizeMaxBytes with
+            | false =>
+              rw [ite_bool_true
+                (!Nat.blt (decodeUInt profileV2TargetEndian cRaw) isizeMaxBytes)
+                (by rw [hCapLt]; rfl)] at h
+              cases h
+            | true =>
+              rw [ite_bool_false
+                (!Nat.blt (decodeUInt profileV2TargetEndian cRaw) isizeMaxBytes)
+                (by rw [hCapLt]; rfl)] at h
+              injection h with h
+              exact ⟨_, _, _, h.symm⟩
 
 private theorem readVec_of_refValid {m : MemoryState} {p : PtrVal}
     (hRef : refValidInMem m .mut (.vec (.int .i8 false)) (.ptr p) = .ok ()) :
     ∃ v : VecModel, readVecFromRef m true (.int .i8 false) p = .ok v := by
   unfold refValidInMem at hRef
   rw [layoutOfTyV2_vec_u8] at hRef; dsimp only at hRef
+  rw [ite_bool_false _ ptrGuard_vecU8] at hRef
   cases hP : p.allocId with
   | none =>
     rw [hP] at hRef; dsimp only at hRef
@@ -8170,7 +8395,21 @@ private theorem readVec_of_refValid {m : MemoryState} {p : PtrVal}
             | some d =>
               let ⟨bp, c, l, hd⟩ := decodeVec_inv hD
               subst hd
-              exact ⟨_, readVecFromRef_gen hP hF hLive hInB hAl hM hD hRef⟩
+              dsimp only at hRef
+              have hCapLt : Nat.blt c.toNat isizeMaxBytes = true := by
+                unfold ownedValidInMem recOwnedValidV2 recOwnedValidAtV2
+                  recOwnedWalkV2 at hRef
+                rw [show recResolveV2 none (.int .i8 false) =
+                  some (.int .i8 false) from rfl] at hRef
+                dsimp only at hRef
+                cases hC0 : Nat.blt c.toNat isizeMaxBytes with
+                | false =>
+                  rw [ite_bool_true (!Nat.blt c.toNat isizeMaxBytes)
+                    (by rw [hC0]; rfl)] at hRef
+                  cases hRef
+                | true => rfl
+              exact ⟨_, readVecFromRef_gen hP hF hLive hInB hAl hM hD
+                (by rw [← ownedValidInMem_vec_int hCapLt]; exact hRef)⟩
 
 private theorem owned_len_le {m : MemoryState} {isMut : Bool} {bp : PtrVal}
     {cap len : UInt64}
@@ -8191,6 +8430,7 @@ private theorem owned_len_le {m : MemoryState} {isMut : Bool} {bp : PtrVal}
       rw [ite_bool_false (!IntWidth.beq bp.width .isize)
         (by rw [hW]; rfl)] at hH
       rw [layoutOfTyV2_u8] at hH; dsimp only at hH
+      rw [show (!Nat.beq 1 0) = true from rfl, Bool.true_and] at hH
       cases hLC : Nat.ble len.toNat cap.toNat with
       | false =>
         rw [ite_bool_true (!Nat.ble len.toNat cap.toNat)
@@ -8349,7 +8589,7 @@ private theorem push_inplace_case (cm : CallerMemory) (p : PtrVal)
       ⟨.int .i8 false, ⟨some baid, 0, .isize⟩, cap,
         UInt64.ofNat (len.toNat + 1)⟩ =
       .ok ⟨nid, replaceAllocation h1 (replaceAllocation b1 L)⟩ :=
-    writeVecToRef_gen hP hFH1 hLive hInB hAl hMutH
+    writeVecToRef_gen hP hFH1 hLive hInB hAl hMutH (Nat.blt_eq.mpr hCapB)
   let m2 : MemoryState := ⟨nid, replaceAllocation h1 (replaceAllocation b1 L)⟩
   refine ⟨m2, evalVecPush_inPlace hR0 push_val_enc push_val_chk hc hWrBuf
     hWrVec, ?_⟩
@@ -8398,7 +8638,7 @@ private theorem push_inplace_case (cm : CallerMemory) (p : PtrVal)
     have hs : (h1.bytes.drop off).take 24 = E :=
       take_drop_splice (E := E) (D := h.bytes.drop (off + 24))
         (length_take_of_le hOffLe)
-    rw [hs]; exact decode_vecBytes _ _ _
+    rw [hs]; exact decode_vecBytes _ _ _ (Nat.blt_eq.mpr hCapB)
   -- The written buffer.
   have hlen1 : (UInt64.ofNat (len.toNat + 1)).toNat = len.toNat + 1 :=
     uint64_toNat_ofNat_of_lt
@@ -8674,6 +8914,9 @@ private theorem push_growCopy_case (cm : CallerMemory) (p : PtrVal)
         UInt64.ofNat (c + 1)⟩ =
       .ok ⟨nid + 1, replaceAllocation h1 (R ++ [nb2])⟩ :=
     writeVecToRef_gen hP (find_append_some hFHR) hLive hInB hAl hMutH
+      (Nat.blt_eq.mpr (by
+        rw [uint64_toNat_ofNat_of_lt (Nat.lt_trans hNewLt isize_lt_u64)]
+        exact hNewLt))
   let m2 : MemoryState := ⟨nid + 1, replaceAllocation h1 (R ++ [nb2])⟩
   refine ⟨m2, evalVecPush_growCopy hR0 push_val_enc push_val_chk hCapNz
     hGrow hReadOld hRetire hWrOld hWrBuf hWrVec, ?_⟩
@@ -8719,7 +8962,9 @@ private theorem push_growCopy_case (cm : CallerMemory) (p : PtrVal)
     have hs : (h1.bytes.drop off).take 24 = E :=
       take_drop_splice (E := E) (D := h.bytes.drop (off + 24))
         (length_take_of_le hOffLe)
-    rw [hs]; exact decode_vecBytes _ _ _
+    rw [hs]; exact decode_vecBytes _ _ _ (Nat.blt_eq.mpr (by
+      rw [uint64_toNat_ofNat_of_lt (Nat.lt_trans hNewLt isize_lt_u64)]
+      exact hNewLt))
   -- The new buffer.
   have hNewLt64 : newCap < 2 ^ 64 := Nat.lt_trans hNewLt isize_lt_u64
   have hNewTo : (UInt64.ofNat newCap).toNat = newCap :=

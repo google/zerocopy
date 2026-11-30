@@ -177,10 +177,11 @@ mutual
   `mirTyEqExact fuel a b` are exact whenever `mirTyDepth a ≤ fuel`. -/
   noncomputable def mirTyDepth : MirTy → Nat
     | .bool | .int _ _ | .unit | .never | .char | .ordering | .enum _
-    | .str | .unsupported => 1
+    | .str | .recSelf _ | .unsupported => 1
     | .tuple fs => mirTyListDepth fs + 1
     | .ref _ p | .rawPtr _ p | .slice p | .array p _ | .vec p | .box p
-    | .rangeTo p | .rangeFrom p | .range p | .option p => mirTyDepth p + 1
+    | .rangeTo p | .rangeFrom p | .range p | .option p
+    | .recAdt _ p => mirTyDepth p + 1
     | .struct_ _ fs => mirTyListDepth fs + 1
 
   /-- Maximum logical nesting depth across a list of `MirTy` values (`0` for
@@ -308,6 +309,8 @@ def mirTyBeqStep (ih : MirTy → MirTy → Bool) (a b : MirTy) : Bool :=
   | .option e₁, .option e₂ => ih e₁ e₂
   | .struct_ l₁ fs₁, .struct_ l₂ fs₂ =>
     structLayoutBeq l₁ l₂ && mirTyListBeqWith ih fs₁ fs₂
+  | .recAdt i₁ d₁, .recAdt i₂ d₂ => Nat.beq i₁ i₂ && ih d₁ d₂
+  | .recSelf i₁, .recSelf i₂ => Nat.beq i₁ i₂
   | .unsupported, .unsupported => true
   | _, _ => false
 
@@ -339,6 +342,7 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .ordering, .ordering => some true
   | .enum e₁, .enum e₂ => some (enumTyBeq e₁ e₂)
   | .str, .str => some true
+  | .recSelf i₁, .recSelf i₂ => some (Nat.beq i₁ i₂)
   | .unsupported, .unsupported => some true
   | .tuple _, .tuple _
   | .ref _ _, .ref _ _
@@ -351,7 +355,8 @@ def mirTyEqExactZero (a b : MirTy) : Option Bool :=
   | .rangeFrom _, .rangeFrom _
   | .range _, .range _
   | .option _, .option _
-  | .struct_ _ _, .struct_ _ _ => none
+  | .struct_ _ _, .struct_ _ _
+  | .recAdt _ _, .recAdt _ _ => none
   | _, _ => some false
 
 /-- Single recursive step for `mirTyEqExact`. -/
@@ -383,6 +388,9 @@ def mirTyEqExactStep (ih : MirTy → MirTy → Option Bool) (a b : MirTy) :
   | .struct_ l₁ fs₁, .struct_ l₂ fs₂ =>
     if structLayoutBeq l₁ l₂ then mirTyListEqExactWith ih fs₁ fs₂
     else some false
+  | .recAdt i₁ d₁, .recAdt i₂ d₂ =>
+    if Nat.beq i₁ i₂ then ih d₁ d₂ else some false
+  | .recSelf i₁, .recSelf i₂ => some (Nat.beq i₁ i₂)
   | .unsupported, .unsupported => some true
   | _, _ => some false
 
@@ -588,6 +596,8 @@ def sampleTys : List MirTy :=
     .range (.int .isize false),
     .option (.int .i32 false),
     .struct_ sampleLayout [.int .i32 false, .int .i32 false],
+    .recAdt 13 (.struct_ sampleLayout [.box (.recSelf 13)]),
+    .recSelf 13,
     .unsupported ]
 
 /-- Check pairwise diagonal equality across `tys` under both `mirTyBeqAt` and
@@ -603,7 +613,7 @@ def checkPairwiseMatrix (fuel : Nat) (tys : List MirTy) : Bool :=
         | none => false
       b1 && b2))
 
-/-- All `21 × 21` constructor pairs in `sampleTys` agree under both
+/-- All `23 × 23` constructor pairs in `sampleTys` agree under both
 `mirTyBeqAt 4` and `mirTyEqExact 4` by kernel reduction (`rfl`). -/
 theorem canary_sampleTys_pairwise_parity :
     checkPairwiseMatrix 4 sampleTys = true := rfl

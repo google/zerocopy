@@ -260,9 +260,10 @@ Constructor correspondence:
   `payload = some x`) (Profile v2).
 - `.aggregateStruct structTy fields` corresponds to
   `Rvalue::Aggregate(AggregateKind::Adt(def, 0, [], None, None), fields)` on a
-  concrete struct of type `structTy = .struct_ ..`, with `fields` in source
-  definition order (Profile v2; `compiler/rustc_middle/src/mir/syntax.rs`,
-  `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+  concrete struct of type `structTy = .struct_ ..` (or `.recAdt ..` for a
+  self-recursive struct), with `fields` in source definition order (Profile
+  v2; `compiler/rustc_middle/src/mir/syntax.rs`, `rust-lang/rust`
+  `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
 
   > "/// The second field is the variant index. It's equal to 0 for struct
   > /// and union expressions."

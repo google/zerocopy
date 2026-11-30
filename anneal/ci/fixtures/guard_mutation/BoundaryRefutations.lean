@@ -892,4 +892,41 @@ theorem refute_boundary_v2_rejects_nested_ref_signature :
     ¬ BodyVerifiedV2 nestedRefSigProgV2 0 nestedRefSigBodyV2 (fun _ => False) :=
   fun hVer => Bool.noConfusion hVer.2.1
 
+/-- A padding-free stand-in for `MemoryId`, a `struct Node` with fields
+`tag: u64`, `id: u64`, and `parent: Option<Box<Node>>` (layout id `7`), with
+the given field offsets. -/
+noncomputable def kRecTy (offs : List Nat) : MirTy :=
+  .recAdt 7 (.struct_ ⟨7, 24, 3, offs⟩
+    [.int .i64 false, .int .i64 false, .option (.box (.recSelf 7))])
+
+/-- A Profile v2 body taking two `&Node` arguments. -/
+noncomputable def kRecBodyV2 (t₁ t₂ : MirTy) : Body := {
+  argumentCount := 2
+  locals := [.unit, .ref .shared t₁, .ref .shared t₂]
+  basicBlocks := [{ statements := [], terminator := .return_ }]
+  identity := "guard_mutation::rec_tys_v2"
+}
+
+/-- The Profile v2 program wrapping `kRecBodyV2 t₁ t₂`. -/
+noncomputable def kRecProgV2 (t₁ t₂ : MirTy) : Program := {
+  scope := .unit
+  pointerWidthBits := 64
+  mirProfileVersion := 2
+  bodies := [kRecBodyV2 t₁ t₂]
+}
+
+/-- Guard `boundary_v2_rec_tys_admitted`: a program whose recursive binder `7`
+has two different definitions (here, different field offsets) refutes
+`BodyVerifiedV2`. -/
+theorem refute_boundary_v2_rec_tys_admitted :
+    ¬ BodyVerifiedV2 (kRecProgV2 (kRecTy [16, 0, 8]) (kRecTy [0, 16, 8])) 0
+        (kRecBodyV2 (kRecTy [16, 0, 8]) (kRecTy [0, 16, 8])) (fun _ => True) :=
+  fun hVer => Bool.noConfusion hVer.2.1
+
+/-- Anti-overreach canary: with one definition the same body is admitted. -/
+theorem positive_boundary_v2_rec_tys_admitted :
+    BodyStaticAdmittedV2 (kRecProgV2 (kRecTy [16, 0, 8]) (kRecTy [16, 0, 8]))
+        (kRecBodyV2 (kRecTy [16, 0, 8]) (kRecTy [16, 0, 8])) = true :=
+  rfl
+
 end GuardMutation

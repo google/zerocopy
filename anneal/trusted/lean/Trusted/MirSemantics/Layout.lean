@@ -222,7 +222,9 @@ mutual
   pairwise disjoint (`rustc_abi`'s `FieldsShape::Arbitrary`: "Fields are
   guaranteed to not overlap"), and the size is a multiple of the alignment below
   `structSizeBound`; any other struct has no layout, so every memory access at
-  its type fails closed with `.unsupported`. -/
+  its type fails closed with `.unsupported`. `Box` and `Vec` handles have the
+  `layoutOfTyV2` handle layouts, so a struct may own heap buffers
+  (`isOwnedDataTyV2`); capture checks every field layout against `rustc`. -/
   noncomputable def layoutOfArrayV2 : MirTy → Option LayoutData
     | .array elem len =>
       match layoutOfArrayV2 elem with
@@ -238,6 +240,11 @@ mutual
           some ⟨l.size, l.alignLog2⟩
         else
           none
+    | .box pt | .option (.box pt) =>
+      if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
+    | .vec _ | .option (.vec _) => some ⟨24, 3⟩
+    | .recAdt _ defn => layoutOfArrayV2 defn
+    | .recSelf _ => none
     | ty =>
       match layoutOfTy ty with
       | some l => some l
@@ -265,8 +272,9 @@ end
 /-- Layout of a Profile v2 local or pointee type (`layoutOfTy` extended with
 fixed-size arrays `[T; N]`, valid structs (`layoutOfArrayV2`), 64-bit thin
 pointers and `Box<T>` `⟨8, 3⟩`, 64-bit wide slice pointers and `Box<[T]>`
-`⟨16, 3⟩`, the model-internal `Vec<T>` handle `⟨24, 3⟩`, `RangeTo<usize>` /
-`RangeFrom<usize>` `⟨8, 3⟩`, and supported `Option<T>`). Returns `none` for
+`⟨16, 3⟩`, the `Vec<T>` handle `⟨24, 3⟩` (`encodeVecHandleV2`),
+`RangeTo<usize>` / `RangeFrom<usize>` `⟨8, 3⟩`, and supported `Option<T>`).
+Returns `none` for
 unsized `.slice` directly, `Range<usize>`, general tuples other than Profile v1
 overflow pairs, and unsupported aggregates.
 
@@ -362,18 +370,25 @@ noncomputable def layoutOfTyV2 (ty : MirTy) : Option LayoutData :=
     | .box pt => if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
     | .vec _ => some ⟨24, 3⟩
     | .option inner =>
-      if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
-        none
-      else
-        match inner with
-        | .bool | .unit => some ⟨1, 0⟩
-        | _ =>
+      match inner with
+      | .box pt =>
+        if isUnsizedTy pt then some ⟨16, 3⟩ else some ⟨8, 3⟩
+      | .vec _ => some ⟨24, 3⟩
+      | .bool | .unit => some ⟨1, 0⟩
+      | _ =>
+        if !isSizedNoRefV2Ty inner || !isOptionPayloadSupportedV2 inner then
+          none
+        else
           match layoutOfTyV2 inner with
           | none => none
           | some lay =>
             let tagBytes := Nat.pow 2 lay.alignLog2
             some ⟨tagBytes + lay.size, lay.alignLog2⟩
     | .struct_ _ _ => layoutOfArrayV2 ty
+    | .recAdt _ defn => layoutOfArrayV2 defn
+    -- An inline `.recSelf` (rejected by `recTyWfV2`) would have infinite
+    -- layout; it has none.
+    | .recSelf _ => none
     | _ => layoutOfPtrOrRangeV2 ty
 
 end Trusted.MirSemantics

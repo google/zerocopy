@@ -2827,10 +2827,12 @@ theorem mirIsOverflowPairTy_eq (ty : MirTy) :
         | cons t₂ r' => cases t₂ <;> cases r' <;> rfl
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-      | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ => rfl
+      | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+      | recAdt _ _ | recSelf _ => rfl
   | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | range _ | option _ | unsupported | struct_ _ _ => rfl
+  | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ => rfl
 
 theorem mirValTy?_eq (v : Val) : mirValTy? v = v.ty? := by
   cases v with
@@ -2938,7 +2940,8 @@ theorem mirTyBeq_int_eq (w : IntWidth) (s : Bool) (b : MirTy) :
     rw [mirIntWidthBeq_eq]
   | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | range _ | option _ | unsupported | struct_ _ _ => rfl
+  | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ => rfl
 
 theorem mirTyBeq_overflowPair_eq (w : IntWidth) (s : Bool) (b : MirTy) :
     mirTyBeq (.tuple [.int w s, .bool]) b =
@@ -2955,10 +2958,12 @@ theorem mirTyBeq_overflowPair_eq (w : IntWidth) (s : Bool) (b : MirTy) :
         | cons t₂ r' => cases t₂ <;> cases r' <;> cases w <;> cases w₂ <;> rfl
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-      | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ => rfl
+      | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+      | recAdt _ _ | recSelf _ => rfl
   | bool | int _ _ | unit | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | range _ | option _ | unsupported | struct_ _ _ => rfl
+  | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ => rfl
 
 /-- `mirTyBeq a b` agrees with `MirTy.beq a b` whenever `a` is in the
 supported local-type fragment `isSupportedScalarOrUnitTy` (whose types nest at
@@ -2973,7 +2978,8 @@ theorem mirTyBeq_eq_of_supported (a b : MirTy)
     | enum ety₂ => exact mirEnumTyBeq_eq ety ety₂
     | bool | int _ _ | unit | never | char | ordering | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | unsupported | struct_ _ _ => rfl
+    | range _ | option _ | unsupported | struct_ _ _
+    | recAdt _ _ | recSelf _ => rfl
   | tuple fs =>
     cases fs with
     | nil => nomatch hSup
@@ -2991,14 +2997,15 @@ theorem mirTyBeq_eq_of_supported (a b : MirTy)
           | int _ _ | unit | never | char | ordering | enum _ | tuple _
           | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
           | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-          | struct_ _ _ => nomatch hSup
+          | struct_ _ _ | recAdt _ _ | recSelf _ => nomatch hSup
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
       | rangeFrom _ | range _ | option _ | unsupported
-      | struct_ _ _ => nomatch hSup
+      | struct_ _ _ | recAdt _ _ | recSelf _ => nomatch hSup
   | bool | unit | never | char | ordering => cases b <;> rfl
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
-  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ => nomatch hSup
+  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ => nomatch hSup
 
 /-- Exact unconditional agreement between `mirCheckVal` and
 `Trusted.MirSemantics.checkVal` across all runtime `Val`s and all `MirTy`s. -/
@@ -3018,7 +3025,7 @@ theorem mirIsSupportedScalarOrUnitTy_eq (ty : MirTy) :
   | tuple fs => exact mirIsOverflowPairTy_eq (.tuple fs)
   | bool | int _ _ | unit | never | char | ordering | ref _ _ | rawPtr _ _
   | slice _ | str | array _ _ | vec _ | box _ | rangeTo _ | rangeFrom _ | range _
-  | option _ | unsupported | struct_ _ _ => rfl
+  | option _ | unsupported | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
 
 theorem mirLiveUninitSlot_eq (ty : MirTy) :
     mirLiveUninitSlot ty = liveUninitSlot ty := by
@@ -3028,7 +3035,8 @@ theorem mirLiveUninitSlot_eq (ty : MirTy) :
     rw [mirIsZstEnumTy_eq ety]
   | bool | int _ _ | unit | never | char | ordering | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | range _ | option _ | unsupported | struct_ _ _ => rfl
+  | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ => rfl
 
 theorem mirStorageAnnotationsInBounds_eq (body : Body) :
     mirStorageAnnotationsInBounds body = storageAnnotationsInBounds body := by
@@ -3116,7 +3124,7 @@ theorem mirDiscriminantTypesValid_eq (body : Body) :
                 | bool | unit | never | char | ordering | enum _ | tuple _
                 | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
                 | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-                | struct_ _ _ => rfl
+                | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
           | ordering =>
             cases Trusted.MirSemantics.getElem? body.locals dst.localId with
             | none => rfl
@@ -3126,10 +3134,11 @@ theorem mirDiscriminantTypesValid_eq (body : Body) :
               | bool | unit | never | char | ordering | enum _ | tuple _
               | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _
               | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-              | struct_ _ _ => rfl
+              | struct_ _ _ | recAdt _ _ | recSelf _ => rfl
           | bool | int _ _ | unit | never | char | tuple _ | ref _ _
           | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-          | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ => rfl
+          | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+          | recAdt _ _ | recSelf _ => rfl
     | use _ | useRetag _ | binaryOp _ _ _ | unaryOp _ _ | cast _ _ _ | ref _ _
     | addressOf _ _ | fakeAddressOf _ | aggregateTuple _ | aggregateArray _ _
     | repeat_ _ _ _ | aggregateRangeTo _ | aggregateRangeFrom _
@@ -3312,7 +3321,7 @@ private theorem isSupported_of_evalConstLit_ok {ty : MirTy} {lit : ConstLit}
     | rodataBytes _ | rodataRef _ _ _ _ => cases hOk
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | rangeTo _ | rangeFrom _
   | array _ _ | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     cases lit <;> cases hOk
 
 private theorem mirCallArgsMatchBody_eq (bodyLocals : List MirTy)
@@ -3568,7 +3577,7 @@ theorem mirEvalConstLit_eq (ty : MirTy) (lit : ConstLit) :
         rfl
   | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
   | vec _ | box _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     cases lit <;> rfl
 
 theorem mirDecodeScalar_eq (sv : ScalarVal) :
@@ -3821,7 +3830,8 @@ theorem mirEvalIntToIntCast_eq (castTy : MirTy) (v : Val) :
       cases Nat.ble bits 255 <;> rfl
     | bool | unit | never | ordering | enum _ | tuple _ | ref _ _
     | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _ | rangeFrom _
-    | range _ | option _ | unsupported | struct_ _ _ => rfl
+    | range _ | option _ | unsupported | struct_ _ _
+    | recAdt _ _ | recSelf _ => rfl
 
 /-! ## Algorithmic Straight-Line MIR Lifter (`liftStraightLineMir`)
 

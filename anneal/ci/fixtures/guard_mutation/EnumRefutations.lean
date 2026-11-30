@@ -300,4 +300,131 @@ theorem positive_enum_v2_nested_shared_int_ref :
       false :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- Guard `enum_v2_owned_struct_fields`: a struct is owned data only when every
+field is, so a struct with a reference field is not an admitted local. -/
+theorem refute_enum_v2_owned_struct_fields :
+    isSupportedV2LocalTy (.struct_ ⟨7, 8, 3, [0]⟩ [.ref .shared .bool]) =
+      false :=
+  rfl
+
+/-- Guard `enum_v2_owned_option_handle_only`: only an `Option` of a `Vec` or
+`Box` handle is owned data; an `Option` of plain data has no niche-checked
+layout inside a struct. -/
+theorem refute_enum_v2_owned_option_handle_only :
+    isOwnedDataTyV2 (.option (.int .i8 false)) = false :=
+  rfl
+
+/-- Guard `enum_v2_raw_ptr_owned_pointee_refused`: a raw pointer may not point
+to owned data that contains a handle, so the handle encoding stays
+unobservable. -/
+theorem refute_enum_v2_raw_ptr_owned_pointee_refused :
+    isSupportedV2LocalTy
+        (.rawPtr .shared (.struct_ ⟨7, 8, 3, [0]⟩ [.box .bool])) = false :=
+  rfl
+
+/-- Anti-overreach canary: owned data with handles is admitted in a `Vec`, a
+`Box<[_]>`, a struct, behind a reference, and as an `Option` of a handle. -/
+theorem positive_enum_v2_owned_data_admitted :
+    isSupportedV2LocalTy (.vec (.vec (.int .i8 false))) = true ∧
+    isSupportedV2LocalTy
+        (.box (.slice (.struct_ ⟨7, 32, 0, [0]⟩
+          [.array (.int .i8 false) 32]))) = true ∧
+    isSupportedV2LocalTy (.struct_ ⟨8, 16, 3, [0]⟩ [.box (.slice .bool)]) =
+      true ∧
+    isSupportedV2LocalTy
+        (.ref .shared (.struct_ ⟨8, 16, 3, [0]⟩ [.box (.slice .bool)])) =
+      true ∧
+    isSupportedV2LocalTy (.option (.box .bool)) = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-! ### Self-recursive structs (`recTyWfV2`, `recTysCoherentV2`) -/
+
+/-- Layout of `struct Tree { v: u64, kids: Vec<Tree> }` (layout id `7`). -/
+noncomputable def recTreeLayout : StructLayout :=
+  { id := 7, size := 32, alignLog2 := 3, fieldOffsets := [24, 0] }
+
+/-- `Tree`'s definition, with its recursive occurrence as `.recSelf 7`. -/
+noncomputable def recTreeDefn : MirTy :=
+  .struct_ recTreeLayout [.int .i64 false, .vec (.recSelf 7)]
+
+/-- A struct with layout id `8` used as a second binder. -/
+noncomputable def recOtherLayout : StructLayout :=
+  { id := 8, size := 8, alignLog2 := 3, fieldOffsets := [0] }
+
+/-- Guard `enum_v2_rec_self_inline`: a `.recSelf` outside a `Box`/`Vec`
+pointee (here an inline `Option<Self>`, which `rustc` rejects with `E0072`)
+is ill-formed. -/
+theorem refute_enum_v2_rec_self_inline :
+    recTyWfV2 none
+        (.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false, .option (.recSelf 7)])) = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_self_scope`: a back edge must name the innermost
+binder, so a mutually recursive pair (`7 → Box<8> → Box<7>`) is refused. -/
+theorem refute_enum_v2_rec_self_scope :
+    recTyWfV2 none
+        (.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false,
+            .box (.recAdt 8 (.struct_ recOtherLayout
+              [.box (.recSelf 7)]))])) = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_adt_no_rebind`: a binder may not rebind the id of an
+enclosing binder. -/
+theorem refute_enum_v2_rec_adt_no_rebind :
+    recTyWfV2 none
+        (.recAdt 7 (.struct_ recTreeLayout
+          [.int .i64 false,
+            .vec (.recAdt 7 (.struct_ recTreeLayout
+              [.int .i64 false, .vec (.recSelf 7)]))])) = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_adt_head`: a binder's definition must be the struct
+whose layout id is the binder's id. -/
+theorem refute_enum_v2_rec_adt_head :
+    recTyWfV2 none
+        (.recAdt 7 (.struct_ recOtherLayout [.box (.recSelf 7)])) = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_coherent_defs`: two binders with the same id must have
+the same definition. -/
+theorem refute_enum_v2_rec_coherent_defs :
+    recTysCoherentV2
+        [.recAdt 7 recTreeDefn,
+          .ref .shared (.recAdt 7 (.struct_ recTreeLayout
+            [.int .i32 false, .vec (.recSelf 7)]))] = false :=
+  rfl
+
+/-- Guard `enum_v2_rec_coherent_struct_id`: no plain struct may reuse a
+binder's layout id. -/
+theorem refute_enum_v2_rec_coherent_struct_id :
+    recTysCoherentV2
+        [.recAdt 7 recTreeDefn,
+          .struct_ recTreeLayout [.int .i64 false, .int .i64 false]] = false :=
+  rfl
+
+/-- Anti-overreach canary: a well-formed recursive struct, its use behind a
+reference and a `Box`, a closed recursive struct nested in another one, and
+repeated coherent binders are all accepted. -/
+theorem positive_enum_v2_rec_wf :
+    recTyWfV2 none (.recAdt 7 recTreeDefn) = true ∧
+    recTyWfV2 none (.ref .shared (.box (.recAdt 7 recTreeDefn))) = true ∧
+    recTyWfV2 none
+        (.recAdt 8 (.struct_ recOtherLayout
+          [.option (.box (.recSelf 8))])) = true ∧
+    recTyWfV2 none
+        (.recAdt 8 (.struct_ { recOtherLayout with size := 40 }
+          [.recAdt 7 recTreeDefn, .box (.recSelf 8)])) = true ∧
+    recTysCoherentV2
+        [.recAdt 7 recTreeDefn, .ref .shared (.recAdt 7 recTreeDefn)] = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Canary: unfolding closes the definition, so a field projection of `Tree`
+has the type `rustc` gives the field, `Vec<Tree>`. -/
+theorem positive_enum_v2_rec_unfold :
+    unfoldRecV2 7 recTreeDefn =
+      .struct_ recTreeLayout [.int .i64 false, .vec (.recAdt 7 recTreeDefn)] :=
+  rfl
+
 end GuardMutation

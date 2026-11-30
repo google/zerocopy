@@ -115,7 +115,7 @@ private theorem identity_body_exec {defId : DefId} {body : Body}
         [.immediate (some v), liveUninitSlot t]) cm m))
     (hStep2 : ∀ (v : Val) (cm : CallerMemory) (m : MemoryState),
       refsStayInCallerMem cm t v = true → refsValidInMem m t v = true →
-      spansPairwiseDisjoint (refAccessSpans t v) = true →
+      spansPairwiseDisjoint (valueAccessSpans m t v) = true →
       evalStepV2 (entryProgForBody Captured.program defId)
         (stateV2 (frameV2 defId 0 1
           [.immediate (some v), liveUninitSlot t]) cm m) =
@@ -145,13 +145,23 @@ private theorem identity_body_exec {defId : DefId} {body : Body}
     cases refsValidInMem (entryMemoryWithCaller q.callerMem) t v with
     | true => intro _; rfl
     | false => intro h; exact False.elim (boolFalseNeTrue h)
-  have hDisj : spansPairwiseDisjoint (refAccessSpans t v) = true := by
-    have h : spansPairwiseDisjoint (refAccessSpansList
+  have hDisj :
+      spansPairwiseDisjoint
+        (valueAccessSpans (entryMemoryWithCaller q.callerMem) t v) = true := by
+    have h : spansPairwiseDisjoint (valueAccessSpansList
+        (entryMemoryWithCaller q.callerMem)
         ((body.locals.drop 1).take body.argumentCount) q.args) = true :=
       hValid.2.2.2
     rw [hParams, hArgs] at h
-    unfold refAccessSpansList refAccessSpansList at h
-    rw [List.append_nil] at h
+    unfold valueAccessSpansList at h
+    unfold valueAccessSpans
+    have hB : tyListHasNestedHeapHandleV2 [t] = tyHasNestedHeapHandleV2 t := by
+      unfold tyListHasNestedHeapHandleV2 tyListHasNestedHeapHandleV2
+      cases tyHasNestedHeapHandleV2 t <;> rfl
+    rw [hB] at h
+    unfold nestedOwnedAccessSpansList nestedOwnedAccessSpansList
+      refAccessSpansList refAccessSpansList at h
+    rw [List.append_nil, List.append_nil] at h
     exact h
   have hMem : entryMemoryForArgsV2 q.callerMem
       ((body.locals.drop 1).take body.argumentCount) [v] =
@@ -198,7 +208,7 @@ private theorem identity_body_verified {defId : DefId} {body : Body}
         [.immediate (some v), liveUninitSlot t]) cm m))
     (hStep2 : ∀ (v : Val) (cm : CallerMemory) (m : MemoryState),
       refsStayInCallerMem cm t v = true → refsValidInMem m t v = true →
-      spansPairwiseDisjoint (refAccessSpans t v) = true →
+      spansPairwiseDisjoint (valueAccessSpans m t v) = true →
       evalStepV2 (entryProgForBody Captured.program defId)
         (stateV2 (frameV2 defId 0 1
           [.immediate (some v), liveUninitSlot t]) cm m) =

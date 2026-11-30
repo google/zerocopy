@@ -376,8 +376,11 @@ mutual
     | .struct_ _ fs => tyListHasRawPtrV2 fs
     | .vec elem => tyHasRawPtrV2 elem
     | .box pointee => tyHasRawPtrV2 pointee
+    | .recAdt _ defn => tyHasRawPtrV2 defn
+    -- A back edge stands for its enclosing binder, whose `defn` is scanned by
+    -- the `.recAdt` arm.
     | .bool | .int _ _ | .unit | .never | .char | .str | .ordering | .enum _
-    | .ref _ _ | .slice _ | .unsupported => false
+    | .ref _ _ | .slice _ | .recSelf _ | .unsupported => false
 
   noncomputable def tyListHasRawPtrV2 : List MirTy → Bool
     | [] => false

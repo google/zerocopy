@@ -723,7 +723,8 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
           [paramTy] [v] = true := hDom.2.2.1
     have hDisj :
         spansPairwiseDisjoint
-          (refAccessSpansList [paramTy] [v]) = true := hDom.2.2.2
+          (valueAccessSpansList (entryMemoryWithCaller callerMem)
+            [paramTy] [v]) = true := hDom.2.2.2
     have hInit :
         initStateV2 (entryProgForBody progV2 0)
           { args := [v], callerMem := callerMem } =
@@ -738,15 +739,22 @@ theorem v2_unit_1arg_envelope_ok (idStr : String) (paramTy : MirTy)
           callerMem := callerMem
           mem := entryMemoryForArgsV2 callerMem [paramTy] [v]
         } := by
+      have hAllocEq :=
+        Anneal.MirWp.entryMemoryForArgsV2_allocations_eq callerMem [paramTy] [v]
       have hRefsForArgs :
           refsValidInMemList (entryMemoryForArgsV2 callerMem [paramTy] [v])
             [paramTy] [v] = true := by
-        rw [Anneal.MirWp.refsValidInMemList_allocations_eq
-          (Anneal.MirWp.entryMemoryForArgsV2_allocations_eq callerMem [paramTy] [v])]
+        rw [Anneal.MirWp.refsValidInMemList_allocations_eq hAllocEq]
         exact hRefs
+      have hSpansForArgs :
+          valueAccessSpansList (entryMemoryForArgsV2 callerMem [paramTy] [v])
+            [paramTy] [v] =
+          valueAccessSpansList (entryMemoryWithCaller callerMem)
+            [paramTy] [v] :=
+        Anneal.MirWp.valueAccessSpansList_allocations_eq hAllocEq [paramTy] [v]
       simp only [initStateV2, entryProgForBody, Trusted.MirSemantics.getElem?,
         progV2, body, List.drop, List.take,
-        hValCm, hLocsSup, hChk, hRefsForArgs, hDisj]
+        hValCm, hLocsSup, hChk, hRefsForArgs, hSpansForArgs, hDisj]
       rfl
     have hRet :
         evalStepV2 (entryProgForBody progV2 0) {

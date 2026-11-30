@@ -674,7 +674,8 @@ theorem fake_caller_correct (k : Nat) (id : String)
       (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals))
       [.ptr pa, .ptr pb] = true := by
     rw [hList] at hRefs; exact hRefs
-  have hDisjC : spansPairwiseDisjoint (refAccessSpansList
+  have hDisjC : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       (List.take Captured.body_0.argumentCount (List.drop 1 Captured.body_0.locals))
       [.ptr pa, .ptr pb]) = true := by
     rw [hList] at hDisj; exact hDisj

@@ -3649,8 +3649,8 @@ fn verifies_profile_v2_vec_and_box_contracts_and_rejects_missing_cap_bound() {
 /// buffer with `with_capacity(1)`, pushes into it, and drops it, so it returns
 /// `1` with the caller's memory unchanged (the dropped buffer is freed and no
 /// longer caller-visible). Negative cases reject a spec claiming the buffer
-/// stays live after the drop, and capture refuses dropping an `Option<Vec<u8>>`
-/// (payload enums with drop glue are not modeled).
+/// stays live after the drop, and capture refuses dropping a struct with a
+/// user `Drop` impl (only compiler drop glue is modeled).
 #[test]
 fn verifies_profile_v2_vec_drop_glue_and_rejects_live_buffer() {
     let dir = TempDir::new().unwrap();
@@ -3695,14 +3695,17 @@ fn verifies_profile_v2_vec_drop_glue_and_rejects_live_buffer() {
     run_request(dir.path(), "drop-glue-live-buffer", &request).expect_proof_failed();
     fs::write(lean_dir.join("Spec.lean"), DROP_GLUE_SPEC).unwrap();
 
-    // Negative 2: dropping an `Option<Vec<u8>>` is refused in capture.
+    // Negative 2: dropping a struct with a user `Drop` impl is refused in
+    // capture (only compiler drop glue is modeled).
     fs::write(
         rust_dir.join("lib.rs"),
-        "pub fn drop_option() -> usize {\n    let _o: Option<Vec<u8>> = None;\n    0\n}\n",
+        "pub struct S { pub v: Vec<u8> }\n\
+         impl Drop for S { fn drop(&mut self) {} }\n\
+         pub fn drop_s(_s: S) -> usize {\n    0\n}\n",
     )
     .unwrap();
-    run_request(dir.path(), "drop-glue-option-refused", &request)
-        .expect_capture_refused("Option");
+    run_request(dir.path(), "drop-glue-drop-impl-refused", &request)
+        .expect_capture_refused("Drop impl");
 }
 
 /// Verifies `Rvalue::Aggregate(AggregateKind::Tuple, [])` (the ZST unit value
@@ -4633,4 +4636,142 @@ end Proof
                 || detail.contains("Type mismatch")),
         "expected OOB rfl failure on Spec.testTailQuery in execProgV2, got:\n{detail}"
     );
+}
+
+/// Verifies owned heap-field structs modeled on a Merkle-tree verifier's
+/// `MerkleVerifier`, whose `Box<[Hash]>` field owns 32-byte data structs,
+/// under `CrateTheoremV2` with `"panic": "abort"` (`["propext"]`, zero taint):
+/// `hash_count` returns the boxed slice's length, `hashes` returns its data
+/// pointer and length, `read_size` reads the field `rustc` reorders to offset
+/// 16, and the derived `Hash::clone` copies the referenced `Hash`. Capture
+/// promotes each projected box field's deref temporary to `CastKind.boxAsRef`.
+/// Negative cases reject a spec claiming one more element than the box holds
+/// and one reading `read_size` at its declaration-order offset 0.
+#[test]
+fn verifies_profile_v2_heap_field_structs_and_rejects_wrong_len() {
+    const HEAP_STRUCT_LIB: &str = include_str!("fixtures/profile_v2_heap_struct/lib.rs");
+    const HEAP_STRUCT_SPEC: &str = include_str!("fixtures/profile_v2_heap_struct/Spec.lean");
+    const HEAP_STRUCT_PROOF: &str = include_str!("fixtures/profile_v2_heap_struct/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), HEAP_STRUCT_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), HEAP_STRUCT_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), HEAP_STRUCT_PROOF).unwrap();
+    let mut request =
+        structs_request(&rust_dir, &lean_dir, "heap_struct_demo", json!({"kind": "crate"}));
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "heap-struct-ok", &request);
+    ok.expect_ok("crate_verified");
+    let VerifyReceipt::Verified(verified) = &ok.receipt else {
+        panic!("expected verified receipt, got {:?}", ok.receipt);
+    };
+    assert_eq!(verified.configuration["panic"], "abort", "{:?}", verified.configuration);
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-heap-struct-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        identities,
+        vec![
+            "rust-path-v1::Verifier::hash_count",
+            "rust-path-v1::Verifier::hashes",
+            "rust-path-v1::ReadSized::read_size",
+            "rust-path-v1::ReadSized::hash_count",
+            "rust-path-v1::<Hash as core::clone::Clone>::clone",
+        ],
+        "{capture_json}"
+    );
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-heap-struct-ok/capture/Captured.lean"))
+            .unwrap();
+    assert!(captured_lean.contains("CastKind.boxAsRef"), "{captured_lean}");
+
+    // Negative 1: `hash_count` claimed to return one more than the boxed
+    // slice's length.
+    let bad_len = HEAP_STRUCT_SPEC.replace("usizeVal len.toNat", "usizeVal (len.toNat + 1)");
+    assert_ne!(bad_len, HEAP_STRUCT_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_len).unwrap();
+    run_request(dir.path(), "heap-struct-wrong-len", &request).expect_proof_failed();
+
+    // Negative 2: `read_size` read at its declaration-order offset 0 instead
+    // of the offset 16 that `rustc` assigns after reordering the fields.
+    let bad_offset =
+        HEAP_STRUCT_SPEC.replace("self.offsetBytes.toNat + 16", "self.offsetBytes.toNat + 0");
+    assert_ne!(bad_offset, HEAP_STRUCT_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_offset).unwrap();
+    run_request(dir.path(), "heap-struct-declaration-order-offset", &request)
+        .expect_proof_failed();
+}
+
+/// Verifies the verbatim Starnix eBPF `MemoryId::id(&self) -> u64` (`self.id`)
+/// under `UnitTheoremV2`. `MemoryId` is a self-recursive struct
+/// (`parent: Option<Box<MemoryId>>`), which capture models as `MirTy.recAdt`
+/// with a `MirTy.recSelf` back edge. The negative case rejects a spec that
+/// reads the `parent` field's offset 8 instead of `id`'s offset 0.
+#[test]
+fn verifies_profile_v2_recursive_memory_id_and_rejects_wrong_field() {
+    const MEMORY_ID_LIB: &str = include_str!("fixtures/profile_v2_memory_id/lib.rs");
+    const MEMORY_ID_SPEC: &str = include_str!("fixtures/profile_v2_memory_id/Spec.lean");
+    const MEMORY_ID_PROOF: &str = include_str!("fixtures/profile_v2_memory_id/Proof.lean");
+
+    let dir = TempDir::new().unwrap();
+    let rust_dir = dir.path().join("rust");
+    let lean_dir = dir.path().join("lean");
+    fs::create_dir_all(&rust_dir).unwrap();
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    fs::write(rust_dir.join("lib.rs"), MEMORY_ID_LIB).unwrap();
+    fs::write(lean_dir.join("Spec.lean"), MEMORY_ID_SPEC).unwrap();
+    fs::write(lean_dir.join("Proof.lean"), MEMORY_ID_PROOF).unwrap();
+    let mut request = structs_request(
+        &rust_dir,
+        &lean_dir,
+        "memory_id_demo",
+        json!({"kind": "selected_unit", "roots": ["MemoryId::id"]}),
+    );
+    request["compilation"]["panic"] = json!("abort");
+
+    let ok = run_request(dir.path(), "memory-id-ok", &request);
+    ok.expect_ok("selected_unit_verified");
+    let VerifyReceipt::Verified(verified) = &ok.receipt else {
+        panic!("expected verified receipt, got {:?}", ok.receipt);
+    };
+    assert_eq!(verified.configuration["panic"], "abort", "{:?}", verified.configuration);
+    let capture_json: Value = serde_json::from_slice(
+        &fs::read(dir.path().join("artifacts-memory-id-ok/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(capture_json["program"]["mir_profile_version"], 2, "{capture_json}");
+    let identities: Vec<&str> = capture_json["program"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["identity"].as_str().unwrap())
+        .collect();
+    assert_eq!(identities, vec!["rust-path-v1::MemoryId::id"], "{capture_json}");
+    let captured_lean =
+        fs::read_to_string(dir.path().join("artifacts-memory-id-ok/capture/Captured.lean"))
+            .unwrap();
+    assert!(captured_lean.contains("MirTy.recAdt"), "{captured_lean}");
+    assert!(captured_lean.contains("MirTy.recSelf"), "{captured_lean}");
+
+    // Negative: `id` read at the `parent` field's offset 8 instead of the
+    // offset 0 that `rustc` assigns to `id` after reordering the fields.
+    let bad_offset = MEMORY_ID_SPEC.replace("pv.offsetBytes.toNat + 0", "pv.offsetBytes.toNat + 8");
+    assert_ne!(bad_offset, MEMORY_ID_SPEC);
+    fs::write(lean_dir.join("Spec.lean"), bad_offset).unwrap();
+    run_request(dir.path(), "memory-id-parent-offset", &request).expect_proof_failed();
 }

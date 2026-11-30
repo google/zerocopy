@@ -4589,12 +4589,16 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
          Box argument, owned or behind a reference, is assumed to satisfy \
          its library invariant (a non-empty buffer starts at offset 0 of a \
          live allocation with exactly the buffer's layout, len is at most \
-         cap, the first len elements are initialized and valid, a Box \
+         cap for non-zero-sized elements and Vec capacity is at most \
+         isize::MAX, the first len elements are initialized and valid, a Box \
          pointee is initialized and valid, and an empty or zero-sized buffer \
          pointer is aligned and, if it carries provenance, points into a \
-         live allocation), the heap buffer behind a Vec or Box reference \
-         argument is assumed disjoint from that handle and from every other \
-         argument (this uniqueness is not checked), and under panic=abort \
+         live allocation), every heap buffer owned by a by-value argument or \
+         reachable through a reference argument (including nested Vec/Box \
+         buffers and self-recursive struct chains) is assumed disjoint from \
+         its handle and from every other argument (uniqueness is enforced at \
+         entry for by-value owned buffers and is not checked for buffers \
+         behind references), and under panic=abort \
          the caller \
          memory that post-abort conditions see omits heap buffers that the \
          call allocated, so results say nothing about calls that pass \

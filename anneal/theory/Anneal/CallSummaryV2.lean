@@ -99,7 +99,7 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
       true)
     (hRefs : refsValidInMemList mem1 (paramTysV2 calleeBody)
       (argValues typedArgs) = true)
-    (hSpans : spansPairwiseDisjoint (refAccessSpansList
+    (hSpans : spansPairwiseDisjoint (valueAccessSpansList mem1
       (paramTysV2 calleeBody) (argValues typedArgs)) = true) :
     evalStepV2 p (mkStateV2 (caller :: rest) cm mem) =
       .step (mkStateV2 (calleeFrameV2 callee
@@ -147,8 +147,8 @@ theorem evalStepV2_call_ok {p : Program} {caller : FrameState}
           (by rw [hTyped, hChk]; rfl),
         ite_bool_false (b := (!refsValidInMemList mem1 (paramTysV2 calleeBody)
           (argValues typedArgs) ||
-          !spansPairwiseDisjoint (refAccessSpansList (paramTysV2 calleeBody)
-            (argValues typedArgs))))
+          !spansPairwiseDisjoint (valueAccessSpansList mem1
+            (paramTysV2 calleeBody) (argValues typedArgs))))
           (by rw [hRefs, hSpans]; rfl)]
       rfl
 
@@ -177,7 +177,7 @@ theorem evalStepV2_returnToCaller {p : Program}
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
     (hRefs : refsValidInMem mem1 retTy r = true)
-    (hSpans : spansPairwiseDisjoint (refAccessSpans retTy r) = true)
+    (hSpans : spansPairwiseDisjoint (valueAccessSpans mem1 retTy r) = true)
     (hRetDst : frame.retDst? = some dst)
     (hRetTarget : frame.retTarget? = some t)
     (hCallerBody : activeFrameBody p caller = some callerBody)
@@ -212,7 +212,7 @@ theorem evalStepV2_returnToCaller {p : Program}
   rw [hDealloc]
   dsimp only
   rw [ite_bool_false (b := (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (refAccessSpans retTy r)))
+      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)))
       (by rw [hRefs, hSpans]; rfl), hRetDst, hRetTarget]
   dsimp only
   rw [hCallerBody]
@@ -253,7 +253,7 @@ theorem evalStepV2_returnToCaller_ok {p : Program}
       some (.immediate (some r)))
     (hDealloc : deallocateFrameLocalsV2 mem frame.locals = .ok mem1)
     (hRefs : refsValidInMem mem1 retTy r = true)
-    (hSpans : spansPairwiseDisjoint (refAccessSpans retTy r) = true)
+    (hSpans : spansPairwiseDisjoint (valueAccessSpans mem1 retTy r) = true)
     (hRetDst : frame.retDst? = some dst)
     (hRetTarget : frame.retTarget? = some t)
     (hCallerBody : activeFrameBody p caller = some callerBody)
@@ -287,7 +287,7 @@ theorem evalStepV2_returnToCaller_ok {p : Program}
   rw [hDealloc]
   dsimp only
   rw [ite_bool_false (b := (!refsValidInMem mem1 retTy r ||
-      !spansPairwiseDisjoint (refAccessSpans retTy r)))
+      !spansPairwiseDisjoint (valueAccessSpans mem1 retTy r)))
       (by rw [hRefs, hSpans]; rfl), hRetDst, hRetTarget]
   dsimp only
   rw [hCallerBody]
@@ -328,7 +328,7 @@ locals succeeds with memory `memD` in which `r` passes the return checks, and
       some (.immediate (some r)) ∧
     deallocateFrameLocalsV2 s.mem frame.locals = .ok memD ∧
     refsValidInMem memD retTy r = true ∧
-    spansPairwiseDisjoint (refAccessSpans retTy r) = true ∧
+    spansPairwiseDisjoint (valueAccessSpans memD retTy r) = true ∧
     R r memD
 
 /-- Summary of callee `callee` under precondition `P` and result relation

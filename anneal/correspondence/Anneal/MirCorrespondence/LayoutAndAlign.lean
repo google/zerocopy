@@ -323,7 +323,8 @@ theorem layoutOfTy_props (ty : MirTy) (lay : MirSemantics.LayoutData)
           | _ => dsimp only [layoutOfTy] at h; cases h
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
-  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ =>
+  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- Every zero-sized `MirTy` layout admitted by `layoutOfTy` (`.unit`,
@@ -373,7 +374,8 @@ theorem zst_day1_alignLog2_zero (ty : MirTy) (lay : MirSemantics.LayoutData)
           | _ => dsimp only [layoutOfTy] at h; cases h
       | _ => dsimp only [layoutOfTy] at h; cases h
   | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | vec _ | box _ | rangeTo _
-  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _ =>
+  | rangeFrom _ | range _ | option _ | unsupported | struct_ _ _
+  | recAdt _ _ | recSelf _ =>
     dsimp only [layoutOfTy] at h; cases h
 
 /-- `Trusted.MirSemantics.readBytes` at `size = 0` resolves the allocation
@@ -2388,7 +2390,8 @@ theorem refValidInMem_slice_requires_sliceFromRawParts
     ∃ v, sliceFromRawPartsCheck m (Mutability.beq reqMut .mut)
       (intLayout w).size (intLayout w).alignLog2 p len = .ok v := by
   dsimp only [refValidInMem] at h_rv
-  have h_sz : (!isSizedNoRefV2Ty (.int w s)) = false := rfl
+  have h_sz : (!isSizedNoRefV2Ty (.int w s) &&
+      !isOwnedDataTyV2 (.int w s)) = false := rfl
   have h_lay : layoutOfTyV2 (.int w s) = some (intLayout w) := rfl
   rw [h_sz, ite_eq_right Bool.false_ne_true, h_lay] at h_rv
   dsimp only at h_rv
@@ -2399,14 +2402,15 @@ theorem refValidInMem_slice_requires_sliceFromRawParts
 
 /-- General slice-reference validity specification across all admitted element
 types `elem`: any `refValidInMem` success on `.slice elem` enforces
-`isSizedNoRefV2Ty elem = true`, element inhabitance whenever `0 < len.toNat`,
+that `elem` is a sized ref-free or owned data type, element inhabitance
+whenever `0 < len.toNat`,
 and raw non-null, alignment, bounds, and mutability invariants at the element's
 `layoutOfTyV2` layout. -/
 theorem refValidInMem_slice_general_spec
     (m : MirSemantics.MemoryState) (reqMut : MirAst.Mutability) (elem : MirTy)
     (p : PtrVal) (len : UInt64)
     (h_rv : refValidInMem m reqMut (.slice elem) (.slicePtr p len) = .ok ()) :
-    isSizedNoRefV2Ty elem = true ∧
+    (isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) = true ∧
     (0 < len.toNat → isInhabitedV2Ty elem = true) ∧
     ∃ lay,
       layoutOfTyV2 elem = some lay ∧
@@ -2423,36 +2427,33 @@ theorem refValidInMem_slice_general_spec
           isAligned a p.offsetBytes.toNat lay.alignLog2 = true ∧
           (Mutability.beq reqMut .mut = true → a.mutability = .mut)) := by
   dsimp only [refValidInMem] at h_rv
-  cases h_sz : (!isSizedNoRefV2Ty elem) with
+  cases h_sz : (!isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem) with
   | true => rw [h_sz] at h_rv; cases h_rv
   | false =>
     rw [h_sz, ite_eq_right Bool.false_ne_true] at h_rv
-    have h_sz_true : isSizedNoRefV2Ty elem = true := by
+    have h_sz_true :
+        (isSizedNoRefV2Ty elem || isOwnedDataTyV2 elem) = true := by
       cases h_s : isSizedNoRefV2Ty elem with
       | true => rfl
-      | false => rw [h_s] at h_sz; cases h_sz
+      | false =>
+        cases h_o : isOwnedDataTyV2 elem with
+        | true => rfl
+        | false => rw [h_s, h_o] at h_sz; cases h_sz
     cases h_lay : layoutOfTyV2 elem with
     | none => rw [h_lay] at h_rv; dsimp only at h_rv; cases h_rv
     | some lay =>
       rw [h_lay] at h_rv
       dsimp only at h_rv
       have h_other :
-          ∀ {elem' : MirTy},
+          ∀ {elem' : MirTy} {kont : Option MirSemantics.Allocation →
+              Except FaultKind Unit},
             (if (Nat.blt 0 len.toNat && !isInhabitedV2Ty elem') = true then
               Except.error FaultKind.undefined
             else
               match sliceRefRawCheck m (Mutability.beq reqMut .mut)
                   lay.size lay.alignLog2 p len with
               | .error k => .error k
-              | .ok optAlloc =>
-                if (Nat.beq len.toNat 0 || Nat.beq lay.size 0) = true then
-                  .ok ()
-                else
-                  match optAlloc with
-                  | none => .error .undefined
-                  | some a =>
-                    validateSliceElemsV2 elem' a.bytes lay.size
-                      p.offsetBytes.toNat len.toNat) = .ok () →
+              | .ok optAlloc => kont optAlloc) = .ok () →
             (0 < len.toNat → isInhabitedV2Ty elem' = true) ∧
             len.toNat * lay.size < isizeMaxBytes ∧
             (p.allocId = none →
@@ -2468,7 +2469,7 @@ theorem refValidInMem_slice_general_spec
                 isAligned a p.offsetBytes.toNat lay.alignLog2 = true ∧
                 (Mutability.beq reqMut .mut = true →
                   a.mutability = .mut)) := by
-        intro elem' h_branch_rv
+        intro elem' kont h_branch_rv
         cases h_inh_guard :
             (Nat.blt 0 len.toNat && !isInhabitedV2Ty elem') with
         | true => rw [h_inh_guard] at h_branch_rv; cases h_branch_rv
@@ -2516,7 +2517,8 @@ theorem refValidInMem_slice_general_spec
           exact ⟨a, h_fa, h_live, h_ib, h_al, h_mut⟩
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
-      | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _ =>
+      | option _ | range _ | unsupported | box _ | vec _ | struct_ _ _
+      | recAdt _ _ | recSelf _ =>
         dsimp only at h_rv
         let ⟨h_inh, h_lt, h_none, h_some⟩ := h_other h_rv
         exact ⟨h_sz_true, h_inh, lay, rfl, h_lt, h_none, h_some⟩
@@ -2715,7 +2717,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
-              | vec _ | struct_ _ _ =>
+              | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
                 dsimp only at h_ref; cases h_ref
             | immediate optVal =>
               rw [h_sl] at h_ref
@@ -2753,7 +2755,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
-              | vec _ | struct_ _ _ =>
+              | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
                 dsimp only at h_ref; cases h_ref
             | indirect mplace =>
               rw [h_sl] at h_ref
@@ -2796,7 +2798,7 @@ theorem evalRefRvalueV2_requires_refValidInMem
               | bool | int _ _ | unit | never | char | ordering | enum _
               | tuple _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _
               | rangeFrom _ | unsupported | option _ | range _ | box _
-              | vec _ | struct_ _ _ =>
+              | vec _ | struct_ _ _ | recAdt _ _ | recSelf _ =>
                 dsimp only at h_ref; cases h_ref
     | field _ _ | constantIndex _ _ _ | unsupported | downcast _ | index _ =>
       rw [h_proj] at h_ref
@@ -2857,17 +2859,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeTo_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceGetUncheckedRangeFrom` rejects `.shared -> .mut`
@@ -2924,17 +2926,17 @@ theorem execCoreCallOp_sliceGetUncheckedRangeFrom_spec
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
       | unsupported | option _ | range _ | box _ | vec _
-      | struct_ _ _ =>
+      | struct_ _ _ | recAdt _ _ | recSelf _ =>
         dsimp only at h_op; cases h_op
     | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
     | ref _ _ | rawPtr _ _ | str | array _ _ | rangeTo _ | rangeFrom _
     | unsupported | option _ | range _ | box _ | vec _
-    | struct_ _ _ =>
+    | struct_ _ _ | recAdt _ _ | recSelf _ =>
       dsimp only at h_op; cases h_op
   | bool | int _ _ | unit | never | char | ordering | enum _ | tuple _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     dsimp only at h_op; cases h_op
 
 /-- `execCoreCallOp .sliceLen` validates the slice reference via
@@ -3117,7 +3119,7 @@ theorem aggregateTuple_evalRvalueV2_preserves_checkValV2
   | bool | int _ _ | never | char | ordering | enum _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
   | unsupported | option _ | range _ | box _ | vec _
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     dsimp only at h_ev; cases h_ev
 
 /-- Every successful `writePlaceDestV2` (used by both `evalStatementV2 .assign`
@@ -3250,7 +3252,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ =>
           cases h_res
       | partialTuple _ =>
         rw [h_sl] at h_res
@@ -3274,7 +3276,7 @@ theorem resolvePlaceDestV2_deref_requires_mut_ptr
         | bool | int _ _ | unit | never | char | ordering | enum _
         | tuple _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
         | unsupported | option _ | range _ | box _ | vec _
-        | struct_ _ _ =>
+        | struct_ _ _ | recAdt _ _ | recSelf _ =>
           cases h_res
 
 /-- Any `.deref` store accepted by `writePlaceV2` must originate from a
@@ -3434,7 +3436,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
       MirSemantics.getElem? body.locals 0 = some retTy ∧
       refsStayInCallerMem callerMem retTy rv.ret = true ∧
       refsValidInMem m retTy rv.ret = true ∧
-      spansPairwiseDisjoint (refAccessSpans retTy rv.ret) = true ∧
+      spansPairwiseDisjoint (valueAccessSpans m retTy rv.ret) = true ∧
       rv.callerMem = extractReturnMemoryV2 callerMem m frame.locals := by
   dsimp only [evalTerminatorV2] at h_t
   cases h_term : bb.terminator with
@@ -3531,7 +3533,10 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
             | int _ _ | bool | char | ordering | unit | enum _
             | ref _ _ | rawPtr _ _ | slice _ | str | array _ _
             | rangeTo _ | rangeFrom _ | tuple _ | option _ | range _
-            | vec _ | box _ | struct_ _ _ | unsupported =>
+            | vec _ | box _ | struct_ _ _
+            | recAdt _ _
+            | recSelf _
+            | unsupported =>
               cases h_sl : MirSemantics.getElem? frame.locals dst.localId <;>
                 (rw [h_sl] at h_t; cases h_t)
       | _ => cases h_t
@@ -3921,7 +3926,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                  else if !refsStayInCallerMem callerMem retTy retVal ||
                      !refsValidInMem m retTy retVal ||
                      !spansPairwiseDisjoint
-                       (refAccessSpans retTy retVal) then
+                       (valueAccessSpans m retTy retVal) then
                    .fault .undefined
                  else
                    .done (TerminalOut.returned
@@ -3932,7 +3937,7 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                   (TerminalOut.returned rv)) →
               refsStayInCallerMem callerMem retTy rv.ret = true ∧
               refsValidInMem m retTy rv.ret = true ∧
-              spansPairwiseDisjoint (refAccessSpans retTy rv.ret) = true ∧
+              spansPairwiseDisjoint (valueAccessSpans m retTy rv.ret) = true ∧
               rv.callerMem =
                 extractReturnMemoryV2 callerMem m frame.locals := by
           intro retRes h_match
@@ -3952,7 +3957,8 @@ theorem evalTerminatorV2_return_enforces_callerMem_validity_and_disjoint_spans
                 | false => rw [h1, h2] at h_match; cases h_match
                 | true =>
                   cases h3 :
-                      spansPairwiseDisjoint (refAccessSpans retTy retVal) with
+                      spansPairwiseDisjoint
+                        (valueAccessSpans m retTy retVal) with
                   | false => rw [h1, h2, h3] at h_match; cases h_match
                   | true =>
                     rw [h1, h2, h3] at h_match

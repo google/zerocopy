@@ -529,7 +529,8 @@ theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
     (hArgs : checkArgsMatchV2 q.args ((body.locals.drop 1).take body.argumentCount) = true)
     (hRefs : refsValidInMemList (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
@@ -612,7 +613,7 @@ theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock} {frame : Fram
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
       a.allocId ∈ allocIdsOf callerMem.allocations := by
       exact fun _ ha => rm2_mem_allocIdsOf ha) :

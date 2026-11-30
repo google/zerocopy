@@ -135,10 +135,11 @@ fn enum_tag_repr<'tcx>(
 }
 
 /// Cross-check `rustc`'s monomorphized layout for an addressable Profile v2
-/// `core::option::Option<T>` (where both `elem.is_sized_no_ref()` and
-/// `elem.is_option_payload_supported_v2()` hold) against the exact size,
-/// alignment, tag encoding, tag offset, payload offset, and variant
-/// discriminants assumed by `Trusted.MirSemantics.{Layout,Bytes}`.
+/// `core::option::Option<T>` (either a supported scalar/unit/int payload where
+/// `elem.is_sized_no_ref() && elem.is_option_payload_supported_v2()` or a
+/// niche-encoded owned handle `Box<T>`, `Box<[T]>`, or `Vec<T>`) against the
+/// exact size, alignment, tag encoding, tag offset, payload offset, and
+/// variant discriminants assumed by `Trusted.MirSemantics.{Layout,Bytes,Step}`.
 fn verify_addressable_option_layout<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
@@ -187,11 +188,11 @@ fn verify_addressable_option_layout<'tcx>(
             layout.variants
         ));
     };
-    if tag_field.as_usize() != 0 || layout.fields.offset(0).bytes() != 0 {
+    let tag_offset = layout.fields.offset(tag_field.as_usize()).bytes();
+    if tag_field.as_usize() != 0 || tag_offset != 0 {
         return Err(format!(
-            "Option tag is not at field 0 offset 0 (tag_field={}, offset={}): {t:?}",
+            "Option tag is not at field 0 offset 0 (tag_field={}, offset={tag_offset}): {t:?}",
             tag_field.as_usize(),
-            layout.fields.offset(0).bytes(),
         ));
     }
     let dl = tcx.data_layout();
@@ -255,6 +256,38 @@ fn verify_addressable_option_layout<'tcx>(
                 ));
             }
         }
+        ir::Ty::Box { .. } | ir::Ty::Vec { .. } => {
+            let kind = match elem {
+                ir::Ty::Box { .. } => ir::OptionHandleNicheKind::Box,
+                ir::Ty::Vec { .. } => ir::OptionHandleNicheKind::Vec,
+                _ => unreachable!(),
+            };
+            let TagEncoding::Niche {
+                untagged_variant,
+                niche_variants,
+                niche_start,
+            } = tag_encoding
+            else {
+                return Err(format!(
+                    "Option<{kind:?}> layout is not niche-encoded ({tag_encoding:?}): {t:?}"
+                ));
+            };
+            let some_payload_offset = some_variant
+                .field_offsets
+                .get(FieldIdx::from_usize(0))
+                .copied()
+                .map(Size::bytes);
+            ir::check_niche_option_handle_layout(
+                kind,
+                tag_bytes,
+                tag_offset,
+                untagged_variant.as_usize(),
+                (niche_variants.start.as_usize(), niche_variants.last.as_usize()),
+                *niche_start,
+                some_payload_offset,
+            )
+            .map_err(|reason| format!("{reason}: {t:?}"))?;
+        }
         other => {
             return Err(format!(
                 "unexpected addressable Option payload {other:?} in {t:?}"
@@ -278,14 +311,28 @@ pub fn ty<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<ir::Ty> {
     ty_in(tcx, t, &mut Vec::new())
 }
 
+/// A crate-local struct whose translation is in progress, and whether a
+/// recursive occurrence of it has been emitted as [`ir::Ty::RecSelf`].
+struct RecVisit {
+    did: DefId,
+    back_edge: bool,
+}
+
 /// [`ty`] with the crate-local structs currently being translated in
-/// `visiting`. A struct can reach itself only through a pointer or an owning
-/// `Box`/`Vec` handle. [`struct_ty`] refuses reference and raw-pointer fields
-/// before recursing, and every other type constructor threads `visiting`, so
-/// re-entering a struct still in `visiting` (for example through
-/// `Option<Box<Self>>` or `Vec<Self>`) fails closed rather than recursing
-/// without bound.
-fn ty_in<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, visiting: &mut Vec<DefId>) -> Result<ir::Ty> {
+/// `visiting`, innermost last. A struct can reach itself only through a
+/// pointer or an owning `Box`/`Vec` handle, and [`struct_ty`] refuses
+/// reference and raw-pointer fields before recursing. A `Box` or `Vec` whose
+/// pointee is the innermost struct in `visiting` becomes the back edge
+/// [`ir::Ty::RecSelf`] ([`handle_pointee_ty`]), and that struct is emitted as
+/// the closed [`ir::Ty::RecAdt`], the same term wherever the struct occurs.
+/// Every other re-entry of a struct in `visiting` fails closed: inline
+/// recursion (which `rustc` rejects with `E0072`), recursion through any
+/// other type constructor (such as `Box<[Self]>`), and mutual recursion.
+fn ty_in<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
     // Every admitted value must fit the owned scalar representation. Rejecting
     // a type is deliberate: replacing a pointer, payload, or unmodeled
     // aggregate with a machine word would assign semantics the proof model does
@@ -410,7 +457,7 @@ fn ty_in<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, visiting: &mut Vec<DefId>) ->
                 return Err(format!("unsupported Box type argument: {t:?}"));
             };
             Ok(ir::Ty::Box {
-                pointee: Box::new(ty_in(tcx, pointee_ty, visiting)?),
+                pointee: Box::new(handle_pointee_ty(tcx, pointee_ty, visiting)?),
             })
         }
         // `alloc::vec::Vec<T, A>` (`library/alloc/src/vec/mod.rs:438-441`, at
@@ -436,10 +483,11 @@ fn ty_in<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, visiting: &mut Vec<DefId>) ->
             let Some(elem_ty) = args[0].as_type() else {
                 return Err(format!("unsupported Vec element type: {t:?}"));
             };
-            let elem = ty_in(tcx, elem_ty, visiting)?;
+            let elem = handle_pointee_ty(tcx, elem_ty, visiting)?;
             if !elem.is_sized() {
                 return Err(format!("unsized Vec element in {t:?} is unsupported"));
             }
+            check_vec_layout(tcx, t)?;
             Ok(ir::Ty::Vec {
                 elem: Box::new(elem),
             })
@@ -501,7 +549,9 @@ fn ty_in<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, visiting: &mut Vec<DefId>) ->
             if !elem.is_sized() {
                 return Err(format!("unsized Option payload in {t:?} is unsupported"));
             }
-            if elem.is_sized_no_ref() && elem.is_option_payload_supported_v2() {
+            if matches!(elem, ir::Ty::Box { .. } | ir::Ty::Vec { .. })
+                || (elem.is_sized_no_ref() && elem.is_option_payload_supported_v2())
+            {
                 verify_addressable_option_layout(tcx, t, adt, &elem)?;
             }
             Ok(ir::Ty::Option {
@@ -562,16 +612,132 @@ fn ty_in<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>, visiting: &mut Vec<DefId>) ->
         // `Trusted.MirAst.MirTy.struct_`, keyed by `struct_id` like enums.
         // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_span/src/def_id.rs#L291-L295
         ty::Adt(adt, args) if adt.did().is_local() && adt.is_struct() && args.is_empty() => {
-            if visiting.contains(&adt.did()) {
-                return Err(format!("recursive struct types are unsupported: {t:?}"));
+            if visiting.iter().any(|v| v.did == adt.did()) {
+                return Err(format!(
+                    "recursive struct types are unsupported except through a direct \
+                     `Box<Self>` or `Vec<Self>` field: {t:?}"
+                ));
             }
-            visiting.push(adt.did());
+            visiting.push(RecVisit {
+                did: adt.did(),
+                back_edge: false,
+            });
             let result = struct_ty(tcx, t, adt, visiting);
-            visiting.pop();
-            result
+            let back_edge = visiting.pop().is_some_and(|v| v.back_edge);
+            let sty = result?;
+            if back_edge {
+                Ok(ir::Ty::RecAdt {
+                    id: struct_id(tcx, adt.did()),
+                    defn: Box::new(sty),
+                })
+            } else {
+                Ok(sty)
+            }
         }
         _ => Err(format!("unsupported type: {t:?}")),
     }
+}
+
+/// The byte offset and size of the field reached from `t` by the struct field
+/// names in `path`, read from `rustc`'s layouts: `FieldsShape::Arbitrary`
+/// stores "Offsets for the first byte of each field".
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/lib.rs#L1663-L1667
+fn struct_field_path_offset<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    path: &[&str],
+) -> Result<(u64, u64)> {
+    let typing_env = TypingEnv::fully_monomorphized();
+    let mut cur = t;
+    let mut offset = 0u64;
+    for name in path {
+        let ty::Adt(adt, args) = *cur.kind() else {
+            return Err(format!("field `{name}` of non-ADT {cur:?} in {t:?}"));
+        };
+        if !adt.is_struct() {
+            return Err(format!("field `{name}` of non-struct {cur:?} in {t:?}"));
+        }
+        let Some((index, field)) = adt
+            .non_enum_variant()
+            .fields
+            .iter_enumerated()
+            .find(|(_, f)| f.name.as_str() == *name)
+        else {
+            return Err(format!("no field `{name}` in {cur:?} in {t:?}"));
+        };
+        let layout = tcx
+            .layout_of(typing_env.as_query_input(cur))
+            .map_err(|err| format!("failed to compute layout for {cur:?}: {err}"))?;
+        let FieldsShape::Arbitrary { offsets, .. } = &layout.fields else {
+            return Err(format!("unexpected field layout of {cur:?} in {t:?}"));
+        };
+        let field_offset = offsets
+            .get(index)
+            .ok_or_else(|| format!("no layout for field `{name}` of {cur:?} in {t:?}"))?;
+        offset = offset
+            .checked_add(field_offset.bytes())
+            .ok_or_else(|| format!("field offset overflow in {t:?}"))?;
+        cur = tcx
+            .try_normalize_erasing_regions(typing_env, field.ty(tcx, args))
+            .map_err(|_| format!("unnormalizable field `{name}` in {t:?}"))?;
+    }
+    let size = tcx
+        .layout_of(typing_env.as_query_input(cur))
+        .map_err(|err| format!("failed to compute layout for {cur:?}: {err}"))?
+        .size
+        .bytes();
+    Ok((offset, size))
+}
+
+/// Check `rustc`'s layout of the `Vec` type `t` against the model's handle
+/// (`ir::check_vec_layout`): its size and alignment, and the offsets and
+/// sizes of `buf.inner.cap`, `buf.inner.ptr`, and `len`.
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/vec/mod.rs#L438-L441
+/// https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/alloc/src/raw_vec/mod.rs#L73-L95
+fn check_vec_layout<'tcx>(tcx: TyCtxt<'tcx>, t: ty::Ty<'tcx>) -> Result<()> {
+    let layout = tcx
+        .layout_of(TypingEnv::fully_monomorphized().as_query_input(t))
+        .map_err(|err| format!("failed to compute Vec layout for {t:?}: {err}"))?;
+    let (cap, cap_size) = struct_field_path_offset(tcx, t, &["buf", "inner", "cap"])?;
+    let (ptr, ptr_size) = struct_field_path_offset(tcx, t, &["buf", "inner", "ptr"])?;
+    let (len, len_size) = struct_field_path_offset(tcx, t, &["len"])?;
+    ir::check_vec_layout(
+        layout.size.bytes(),
+        layout.align.abi.bytes().trailing_zeros(),
+        cap,
+        ptr,
+        len,
+        [cap_size, ptr_size, len_size],
+    )
+    .map_err(|reason| format!("{reason}: {t:?}"))
+}
+
+/// Translate the pointee of a `Box` or the element of a `Vec`. When it is the
+/// innermost struct being translated, emit the back edge
+/// [`ir::Ty::RecSelf`] (`Trusted.MirAst.MirTy.recSelf`) and record it, so the
+/// struct becomes [`ir::Ty::RecAdt`]. When it is a struct being translated
+/// further out, the types are mutually recursive
+/// (`Trusted.MirSemantics.recTyWfV2` admits only self-recursion), so refuse.
+fn handle_pointee_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: ty::Ty<'tcx>,
+    visiting: &mut Vec<RecVisit>,
+) -> Result<ir::Ty> {
+    if let ty::Adt(adt, args) = *t.kind()
+        && adt.did().is_local()
+        && adt.is_struct()
+        && args.is_empty()
+        && let Some(pos) = visiting.iter().position(|v| v.did == adt.did())
+    {
+        if pos + 1 != visiting.len() {
+            return Err(format!("mutually recursive struct types are unsupported: {t:?}"));
+        }
+        visiting[pos].back_edge = true;
+        return Ok(ir::Ty::RecSelf {
+            id: struct_id(tcx, adt.did()),
+        });
+    }
+    ty_in(tcx, t, visiting)
 }
 
 /// Translate a crate-local non-generic struct type, taking its size,
@@ -591,7 +757,7 @@ fn struct_ty<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: ty::Ty<'tcx>,
     adt: ty::AdtDef<'tcx>,
-    visiting: &mut Vec<DefId>,
+    visiting: &mut Vec<RecVisit>,
 ) -> Result<ir::Ty> {
     let typing_env = TypingEnv::fully_monomorphized();
     if adt.has_dtor(tcx) {
@@ -952,7 +1118,9 @@ fn operand<'tcx>(
                 | ir::Ty::RangeTo { .. }
                 | ir::Ty::RangeFrom { .. }
                 | ir::Ty::Range { .. }
-                | ir::Ty::Option { .. } => {
+                | ir::Ty::Option { .. }
+                | ir::Ty::RecAdt { .. }
+                | ir::Ty::RecSelf { .. } => {
                     return Err(format!("constants of compound/pointer type {t:?} are unsupported"));
                 }
                 ir::Ty::Int(ity) => ity.width.bits(),
@@ -4098,8 +4266,9 @@ fn check_alloc_global_arg<'tcx>(
 /// `core` callee in the `CoreCallOp` table always lowers to `CoreCall`.
 /// `Drop` is admitted in Profile v2 for unprojected locals and `*r`
 /// dereferences (`r: &mut Vec<T>` or `&mut Box<P>`) whose drop glue contains
-/// only `Vec` and `Box` (`Global` allocator) and no `Drop` impls,
-/// `ManuallyDrop`, or `Option` with drop glue ([`check_drop_glue_tree`]).
+/// only `Vec`, `Box` (`Global` allocator), structs/tuples/arrays, and `Option`
+/// over admitted owned data, with no user `Drop` impls, `ManuallyDrop`, or
+/// self-recursive structs ([`check_drop_glue_tree`]).
 /// Indirect calls, other generic or external callees, unwinds, assembly, and
 /// other terminators stay refused at capture time. `TerminatorKind::Call`
 /// runs [`check_call_source`] first so `CallSource::Use` fails closed even
@@ -4392,9 +4561,8 @@ fn terminator<'tcx>(
 ///   their elements or pointee are walked in turn.
 /// - Any other ADT with a `Drop` impl (`has_dtor`), and `ManuallyDrop`, are
 ///   refused.
-/// - `Option<T>` whose payload has drop glue is refused: dropping it first
-///   reads the discriminant of a payload enum, which the model does not
-///   represent.
+/// - `Option<T>` has no `Drop` impl, so its glue drops the payload of `Some`
+///   (`Trusted.MirSemantics.dropGlueV2`); the payload is walked in turn.
 /// - Tuples, arrays, slices, and crate-local structs are walked field by
 ///   field. References, raw pointers, and scalars end the walk because their
 ///   glue is empty. Every other type is refused.
@@ -4428,6 +4596,12 @@ fn check_drop_glue_tree<'tcx>(
             }
             let model = ty(tcx, t)?;
             match model {
+                // `Trusted.MirSemantics.dropGlueV2` does not run the glue of a
+                // self-recursive struct (its buffer chain is unbounded), and
+                // walking its fields here would not terminate.
+                ir::Ty::RecAdt { .. } => Err(format!(
+                    "Drop of a self-recursive struct ({t:?}) is unsupported"
+                )),
                 ir::Ty::Vec { .. } | ir::Ty::Box { .. } => {
                     let Some(inner) = args.first().and_then(|arg| arg.as_type()) else {
                         return Err(format!("unsupported owned handle type in drop glue: {t:?}"));
@@ -4438,12 +4612,7 @@ fn check_drop_glue_tree<'tcx>(
                     let Some(payload) = args.first().and_then(|arg| arg.as_type()) else {
                         return Err(format!("unsupported Option type in drop glue: {t:?}"));
                     };
-                    if payload.needs_drop(tcx, typing_env) {
-                        return Err(format!(
-                            "Drop of an Option whose payload has drop glue ({t:?}) is unsupported"
-                        ));
-                    }
-                    Ok(())
+                    check_drop_glue_tree(tcx, typing_env, payload)
                 }
                 _ => {
                     if adt.has_dtor(tcx) {
@@ -5260,15 +5429,40 @@ fn body_inner<'tcx>(
     // Enforce the Profile v2 local type fragment before lowering statements so
     // disallowed local types (e.g. `&&T` or `*const &T`) report the type
     // boundary error rather than secondary statement errors inside the body.
-    // The full mixed ref/raw-pointer check runs after promoting single-purpose
-    // shared `Box<P>` deref temps to `BoxAsRef`. Only non-argument `*const P`
-    // locals can be promoted, so if the other locals already mix, the body is
-    // refused here, before secondary statement or call errors.
+    // The full mixed ref/raw-pointer check (`validate_local_tys`) runs after
+    // promoting single-purpose shared `Box<P>` deref temps to `BoxAsRef`.
+    // Only non-argument `*const P` locals can be promoted, so if the other
+    // locals already mix, the body is refused here, before secondary
+    // statement or call errors. Such a local is checked here as the `&P` it
+    // may be promoted to, since `&P` admits owned pointees (such as `[S]`
+    // for a struct `S`) that `*const P` does not; `ir::Body::try_new`
+    // re-checks every local after promotion, so an unpromoted one is still
+    // refused. A raw pointer to a `Vec` or `Box` handle is never a promotion
+    // candidate (the temporary points at the box's pointee), so it is
+    // checked as itself.
     // `FakeForPtrMetadata` temporaries are pre-classified here, exempted from
     // the mixing check, and independently re-validated on the lowered
     // `ir::Body` in `ir::Body::try_new_with_callees`.
     let fake_meta_locals = collect_mir_fake_ptr_metadata_locals(body, &local_tys);
-    ir::validate_local_ty_fragment(&local_tys)?;
+    let promotable_view: Vec<ir::Ty> = local_tys
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match t {
+            ir::Ty::RawPtr {
+                mutability: ir::Mutability::Shared,
+                pointee,
+            } if i > body.arg_count
+                && !matches!(&**pointee, ir::Ty::Vec { .. } | ir::Ty::Box { .. }) =>
+            {
+                ir::Ty::Ref {
+                    mutability: ir::Mutability::Shared,
+                    pointee: pointee.clone(),
+                }
+            }
+            _ => t.clone(),
+        })
+        .collect();
+    ir::validate_local_ty_fragment(&promotable_view)?;
     let mut local_callees = Vec::new();
     let mut seen_callees = BTreeSet::new();
     let mut callees = BTreeSet::new();

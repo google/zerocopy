@@ -462,6 +462,82 @@ noncomputable def overwriteBytesAt (buf : List AllocByte) (off : Nat)
   else
     none
 
+/-! ### The `Vec<T>` handle
+
+Every byte position of the model's 24-byte `Vec<T>` handle is defined here
+and nowhere else. Rust leaves the field order unspecified
+(`library/alloc/src/vec/mod.rs:312-314`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
+
+> "Most fundamentally, `Vec` is and always will be a (pointer, capacity,
+> length) triplet. No more, no less. The order of these fields is
+> completely unspecified"
+
+The model uses `rustc`'s order at the pinned compiler, capacity at 0, buffer
+pointer at 8, and length at 16. Capture reads the offsets of
+`buf.inner.cap`, `buf.inner.ptr`, and `len` from `rustc`'s layout of every
+`Vec` it admits and refuses the `Vec` unless they are these. Only an enum
+whose niche is the capacity (`Result<Vec<T>, E>`) observes the order. -/
+
+/-- Byte offset of a `Vec` handle's capacity word. -/
+noncomputable def vecCapOffsetV2 : Nat := 0
+
+/-- Byte offset of a `Vec` handle's buffer pointer word. -/
+noncomputable def vecPtrOffsetV2 : Nat := 8
+
+/-- Byte offset of a `Vec` handle's length word. -/
+noncomputable def vecLenOffsetV2 : Nat := 16
+
+/-- The 8-byte word at `off` of a `Vec` handle's bytes. -/
+noncomputable def vecWordV2 (bytes : List AllocByte) (off : Nat) :
+    List AllocByte :=
+  (bytes.drop off).take 8
+
+/-- Encode a `Vec` handle: the capacity, pointer, and length words at
+`vecCapOffsetV2`, `vecPtrOffsetV2`, and `vecLenOffsetV2`. The pointer word
+carries the buffer's provenance; the others carry none. -/
+noncomputable def encodeVecHandleV2 (endian : TargetEndian) (p : PtrVal)
+    (cap len : UInt64) : List AllocByte :=
+  (encodeUInt endian 8 cap.toNat).map (fun b => AllocByte.init b none) ++
+    (encodeUInt endian 8 p.offsetBytes.toNat).map
+      (fun b => AllocByte.init b p.allocId) ++
+    (encodeUInt endian 8 len.toNat).map (fun b => AllocByte.init b none)
+
+/-- `rustc`'s niche value for `Option<Vec<T>>::None` in `RawVecInner.cap`
+(`UsizeNoHighBit` valid range `0..=isize::MAX`; `Niche::reserve` assigns
+`u64::MAX = 2^64 - 1`, cross-checked against `tcx.layout_of` by
+`ir::check_niche_option_handle_layout`). -/
+noncomputable def vecNoneNicheV2 : Nat := Nat.pow 2 64 - 1
+
+/-- Encode `rustc`'s `None` of `Option<Vec<T>>`: capacity `vecNoneNicheV2`
+(`u64::MAX = 2^64 - 1`, above `isize::MAX`, so no `Vec` has it) at
+`vecCapOffsetV2`, and uninitialized pointer and length words. -/
+noncomputable def encodeVecNoneV2 (endian : TargetEndian) : List AllocByte :=
+  (encodeUInt endian 8 vecNoneNicheV2).map (fun b => AllocByte.init b none) ++
+    List.replicate 16 .uninit
+
+/-- Decode a `Vec` handle encoded by `encodeVecHandleV2`, or `none` when a
+word is uninitialized or the capacity word violates `RawVecInner.cap`'s
+`UsizeNoHighBit` validity range (`0..=isize::MAX`, i.e., `< 2^63`;
+`library/alloc/src/raw_vec/mod.rs:39,85-94`, `rust-lang/rust`
+`f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`). The pointer has the provenance its
+bytes agree on (`readPtrProv?`). -/
+noncomputable def decodeVecHandleV2 (endian : TargetEndian)
+    (bytes : List AllocByte) : Option Val :=
+  let pBytes := vecWordV2 bytes vecPtrOffsetV2
+  match initBytes? pBytes, readPtrProv? pBytes,
+      initBytes? (vecWordV2 bytes vecCapOffsetV2),
+      initBytes? (vecWordV2 bytes vecLenOffsetV2) with
+  | some pRaw, some prov, some cRaw, some lRaw =>
+    let capNat := decodeUInt endian cRaw
+    if !Nat.blt capNat isizeMaxBytes then
+      none
+    else
+      some (.vec ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
+        (UInt64.ofNat capNat)
+        (UInt64.ofNat (decodeUInt endian lRaw)))
+  | _, _, _, _ => none
+
 mutual
   /-- Profile v2 byte encoder: encodes fixed-size arrays `[T; N]`, thin/wide
   pointers (preserving `allocId` provenance on the pointer bytes),
@@ -535,22 +611,16 @@ mutual
             (fun b => AllocByte.init b p.allocId) ++
           (encodeUInt endian 8 len.toNat).map
             (fun b => AllocByte.init b none))
-      -- `Vec` and `Box` handles use a model-internal encoding. Rust leaves the
-      -- layout of `Vec` unspecified (`library/alloc/src/vec/mod.rs:312-314`,
-      -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`): "Most
-      -- fundamentally, `Vec` is and always will be a (pointer, capacity,
-      -- length) triplet. No more, no less. The order of these fields is
-      -- completely unspecified". The encoding is unobservable because
+      -- A `Vec` handle has `rustc`'s word order (`encodeVecHandleV2`).
       -- Profile v2 admits no raw pointer to a `Vec` or `Box`
-      -- (`isSupportedV2LocalTy`), so only the contracts in `AllocContracts`
-      -- read and write these bytes.
+      -- (`isSupportedV2LocalTy`), so no program reads these bytes at
+      -- another type. Refuse capacities `>= 2^63`, matching
+      -- `RawVecInner.cap : UsizeNoHighBit` and `decodeVecHandleV2`.
       | .vec _, .vec p cap len =>
-        .ok ((encodeUInt endian 8 p.offsetBytes.toNat).map
-            (fun b => AllocByte.init b p.allocId) ++
-          (encodeUInt endian 8 cap.toNat).map
-            (fun b => AllocByte.init b none) ++
-          (encodeUInt endian 8 len.toNat).map
-            (fun b => AllocByte.init b none))
+        if !Nat.blt cap.toNat isizeMaxBytes then
+          .error .unsupported
+        else
+          .ok (encodeVecHandleV2 endian p cap len)
       | .box pt, .boxPtr p none =>
         if isUnsizedTy pt then
           .error .unsupported
@@ -571,6 +641,33 @@ mutual
           .error .unsupported
         else
           encodeValListWith (encodeValV2 endian elem) vs
+      -- `Option<Box<T>>` uses the null niche of the box pointer, as
+      -- `Option<&T>` does above, and `Option<Vec<T>>` uses `rustc`'s
+      -- `UsizeNoHighBit` niche (`vecNoneNicheV2 = u64::MAX`, cross-checked
+      -- against `tcx.layout_of` at capture time): a `Some` handle with a
+      -- null box pointer or a capacity `>= 2^63` (checked in the `.vec` arm)
+      -- is refused. (The `Vec` contracts never produce that capacity; see
+      -- `ensureVecCapacity` and `vecGrowCap`.)
+      | .option (.box pt), .optionVal optV =>
+        match optV with
+        | none =>
+          if isUnsizedTy pt then
+            .ok (List.replicate 8 (AllocByte.init 0 none) ++
+              List.replicate 8 .uninit)
+          else
+            .ok (List.replicate 8 (AllocByte.init 0 none))
+        | some (.boxPtr p optLen) =>
+          if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
+            .error .unsupported
+          else
+            encodeValV2 endian (.box pt) (.boxPtr p optLen)
+        | some _ => .error .unsupported
+      | .option (.vec e), .optionVal optV =>
+        match optV with
+        | none => .ok (encodeVecNoneV2 endian)
+        | some (.vec p cap len) =>
+          encodeValV2 endian (.vec e) (.vec p cap len)
+        | some _ => .error .unsupported
       | .option .bool, .optionVal optV =>
         match optV with
         | none => .ok [AllocByte.init 2 none]
@@ -608,6 +705,7 @@ mutual
         | some _ =>
           encodeStructFieldsV2 endian (List.replicate l.size .uninit)
             l.fieldOffsets fs vs
+      | .recAdt _ defn, v => encodeValV2 endian defn v
       | _, _ => encodeVal endian ty v
 
   /-- Write the encodings of struct field values `vs` of types `tys` into
@@ -655,6 +753,12 @@ noncomputable def decodePtrLikeV2 (endian : TargetEndian) (pt : MirTy)
         .ok (some (.ptr ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩))
       | _, _ => .ok none
 
+/-- Check if `bytes` is an all-zero, provenance-free, initialized scalar. -/
+noncomputable def isAllZeroNoProv : List AllocByte → Bool
+  | [] => true
+  | .init b none :: rest => Nat.beq b.toNat 0 && isAllZeroNoProv rest
+  | _ => false
+
 mutual
   /-- Profile v2 byte decoder: decodes fixed-size arrays `[T; N]`, thin/wide
   pointers (recovering uniform byte provenance), `RangeTo`/`RangeFrom`, and
@@ -674,6 +778,9 @@ mutual
   return `.ok none` (which `loadIndirectV2` and `refValidInMem` reject as
   `.error .undefined`, matching `throw_ub!(InvalidTag)` in
   `compiler/rustc_const_eval/src/interpret/discriminant.rs:157`).
+  So does `Option<Box<T>>` whose pointer bytes are zero but carry mixed
+  provenance: they decode to a null box, the `None` niche, which
+  `encodeValV2` refuses under `Some`.
   `Option<&T>`, `Option<&[T]>`, and `Option<*const T>` have no byte layout
   (they stay immediate locals), so they fail closed here; `Option<bool>`
   accepts `0`, `1`, and niche tag `2`
@@ -702,24 +809,45 @@ mutual
         | none => .ok none
         | some raw =>
           .ok (some (.rangeFrom (UInt64.ofNat (decodeUInt endian raw))))
-    -- Inverse of the model-internal `Vec` encoding in `encodeValV2`, which no
-    -- program can observe (see the comment there).
+    | .option (.box pt), bytes =>
+      if !Nat.beq bytes.length (if isUnsizedTy pt then 16 else 8) then
+        .error .unsupported
+      else if isAllZeroNoProv (bytes.take 8) then
+        .ok (some (.optionVal none))
+      else
+        match decodeValV2 endian (.box pt) bytes with
+        | .ok (some innerV) =>
+          -- Zero pointer bytes with mixed provenance decode to a null box,
+          -- which is the `None` niche: `encodeValV2` refuses `Some` of it,
+          -- so it is not a valid `Some` either.
+          match innerV with
+          | .boxPtr p _ =>
+            if p.allocId.isNone && Nat.beq p.offsetBytes.toNat 0 then
+              .ok none
+            else
+              .ok (some (.optionVal (some innerV)))
+          | _ => .ok (some (.optionVal (some innerV)))
+        | .ok none => .ok none
+        | .error k => .error k
+    | .option (.vec e), bytes =>
+      if !Nat.beq bytes.length 24 then
+        .error .unsupported
+      else
+        match initBytes? (vecWordV2 bytes vecCapOffsetV2) with
+        | none => .ok none
+        | some cRaw =>
+          if Nat.beq (decodeUInt endian cRaw) vecNoneNicheV2 then
+            .ok (some (.optionVal none))
+          else
+            match decodeValV2 endian (.vec e) bytes with
+            | .ok (some innerV) => .ok (some (.optionVal (some innerV)))
+            | .ok none => .ok none
+            | .error k => .error k
     | .vec _, bytes =>
       if !Nat.beq bytes.length 24 then
         .error .unsupported
       else
-        let pBytes := bytes.take 8
-        let cBytes := (bytes.drop 8).take 8
-        let lBytes := bytes.drop 16
-        match initBytes? pBytes, readPtrProv? pBytes,
-            initBytes? cBytes, initBytes? lBytes with
-        | some pRaw, some prov, some cRaw, some lRaw =>
-          let p : PtrVal :=
-            ⟨prov, UInt64.ofNat (decodeUInt endian pRaw), .isize⟩
-          let cap := UInt64.ofNat (decodeUInt endian cRaw)
-          let len := UInt64.ofNat (decodeUInt endian lRaw)
-          .ok (some (.vec p cap len))
-        | _, _, _, _ => .ok none
+        .ok (decodeVecHandleV2 endian bytes)
     | .box pt, bytes =>
       if isUnsizedTy pt then
         match pt with
@@ -818,6 +946,8 @@ mutual
           | .error k => .error k
           | .ok none => .ok none
           | .ok (some vs) => .ok (some (.tuple vs))
+    | .recAdt _ defn, bytes => decodeValV2 endian defn bytes
+    | .recSelf _, _ => .error .unsupported
     | ty, bytes => decodeVal endian ty bytes
 
   /-- Decode struct fields of types `tys` at offsets `offs` from the struct
@@ -924,10 +1054,13 @@ noncomputable def zeroCapPtrValidInMem (m : MemoryState) (isMut : Bool)
         .ok ()
 
 /-- Validate `len` initialized `elem` elements (out of `cap >= len` capacity
-slots) at `(p, elem)` in `m`. When `elemSize > 0` and `cap > 0`, `p` must
-carry live provenance in `m` covering `[offset, offset + cap * elemSize)` with
-alignment `elemAlignLog2`, mutable when `isMut = true`, and valid initialized
-element bytes over `[offset, offset + len * elemSize)`. -/
+slots for non-zero-sized elements) at `(p, elem)` in `m`. When `elemSize = 0`,
+upstream `RawVecInner::capacity(0)` is `usize::MAX` regardless of
+`self.cap : UsizeNoHighBit`, so `len` is not bounded by `cap` (`len` may reach
+`usize::MAX`, including `>= 2^63`). When `elemSize > 0` and `cap > 0`, `p`
+must carry live provenance in `m` covering `[offset, offset + cap * elemSize)`
+with alignment `elemAlignLog2`, mutable when `isMut = true`, and valid
+elements over `[offset, offset + len * elemSize)`. -/
 noncomputable def heapBufValidInMem (m : MemoryState) (isMut : Bool)
     (elem : MirTy) (p : PtrVal) (cap len : UInt64) : Except FaultKind Unit :=
   if !IntWidth.beq p.width .isize then
@@ -936,7 +1069,7 @@ noncomputable def heapBufValidInMem (m : MemoryState) (isMut : Bool)
     match layoutOfTyV2 elem with
     | none => .error .unsupported
     | some lay =>
-      if !Nat.ble len.toNat cap.toNat then
+      if !Nat.beq lay.size 0 && !Nat.ble len.toNat cap.toNat then
         .error .undefined
       else
         let capBytes := cap.toNat * lay.size
@@ -970,10 +1103,15 @@ noncomputable def heapBufValidInMem (m : MemoryState) (isMut : Bool)
               else
                 let lenBytes := len.toNat * lay.size
                 let initSlice := (a.bytes.drop p.offsetBytes.toNat).take lenBytes
-                if !isSliceAllInit initSlice then
-                  .error .undefined
-                else if isIntMirTy elem then
-                  .ok ()
+                -- An integer has no padding, so its elements are valid exactly
+                -- when every byte is initialized. Any other element is decoded
+                -- (`decodeValV2`), which reads only its fields' bytes, so the
+                -- padding of a struct element may stay uninitialized.
+                if isIntMirTy elem then
+                  if !isSliceAllInit initSlice then
+                    .error .undefined
+                  else
+                    .ok ()
                 else
                   sliceElemsValidV2 elem lay.size len.toNat initSlice
 
@@ -1058,6 +1196,222 @@ noncomputable def sharedIntRefValidInMem (m : MemoryState) (w : IntWidth)
         | .ok none => .error .undefined
         | .error k => .error k
 
+/-- Decode `count` consecutive `elem` values of `elemSize` bytes each,
+starting at byte `off` of `bytes`. -/
+noncomputable def decodeElemsV2 (elem : MirTy) (bytes : List AllocByte)
+    (elemSize : Nat) : Nat → Nat → Except FaultKind (List Val)
+  | _, 0 => .ok []
+  | off, n + 1 =>
+    match decodeValV2 profileV2TargetEndian elem
+        ((bytes.drop off).take elemSize) with
+    | .ok (some v) =>
+      match decodeElemsV2 elem bytes elemSize (off + elemSize) n with
+      | .ok vs => .ok (v :: vs)
+      | .error k => .error k
+    | .ok none => .error .undefined
+    | .error k => .error k
+
+/-- Decode the first `count` elements of the buffer of `elem` values at `p` in
+`m`. A pointer without provenance has no bytes, which is only valid for a
+zero-sized `elem` (the buffer validators reject it otherwise). -/
+noncomputable def heapElemsOfV2 (m : MemoryState) (elem : MirTy) (p : PtrVal)
+    (count : Nat) : Except FaultKind (List Val) :=
+  match layoutOfTyV2 elem with
+  | none => .error .unsupported
+  | some lay =>
+    match p.allocId with
+    | none => decodeElemsV2 elem [] lay.size 0 count
+    | some aid =>
+      match findAllocation aid m.allocations with
+      | none => .error .undefined
+      | some a => decodeElemsV2 elem a.bytes lay.size p.offsetBytes.toNat count
+
+/-! ## Heap validity of owned data and self-recursive structs
+
+A value of a self-recursive struct `.recAdt id defn` (such as
+`struct Node { next: Option<Box<Node>> }`) owns a chain of heap buffers whose
+length no type bounds, so its validity cannot recurse on the type alone. The
+walk below recurses structurally on the type within one buffer and on a heap
+fuel across buffers, and records every buffer it enters. Ownership makes the
+buffers a tree: a buffer entered twice (a cycle, which safe Rust cannot build,
+or two handles to one buffer) is `.undefined`, and since every entered buffer
+is a distinct live allocation, `m.allocations.length + 2` fuel always
+suffices; running out still fails closed with `.unsupported`. -/
+
+/-- Return `true` when `aid` occurs in `ids`. -/
+noncomputable def allocIdListContains (aid : AllocId) : List AllocId → Bool
+  | [] => false
+  | a :: as => Nat.beq a aid || allocIdListContains aid as
+
+/-- The closed type of a handle's pointee or elements `t` inside the
+definition of the innermost recursive binder `self`: every back edge
+`.recSelf id` in `t`, including one under further handles (`Vec<Box<Self>>`),
+becomes the closed `.recAdt id defn` (`substRecSelfV2`). The result must be
+closed and well formed (`recTyWfV2 none`), so a back edge to no binder or to
+another binder is `none`. -/
+noncomputable def recResolveV2 (self : Option (Nat × MirTy)) (t : MirTy) :
+    Option MirTy :=
+  let t' :=
+    match self with
+    | some (i, d) => substRecSelfV2 i (.recAdt i d) t
+    | none => t
+  if recTyWfV2 none t' then some t' else none
+
+/-- Check `vs` in order with `check`, threading the entered-buffer list. -/
+noncomputable def recAllValsV2
+    (check : List AllocId → Val → Except FaultKind (List AllocId)) :
+    List AllocId → List Val → Except FaultKind (List AllocId)
+  | vis, [] => .ok vis
+  | vis, v :: vs =>
+    match check vis v with
+    | .error k => .error k
+    | .ok vis' => recAllValsV2 check vis' vs
+
+/-- Enter the heap buffer of a handle `(p, cap, len)` with element type `elem`
+(closed): when the buffer owns a non-zero byte span (`cap * size > 0`), its
+allocation must not have been entered before (`.undefined`); the buffer must
+pass `ownedHeapBufValidInMem`; and each of its first `len` elements must pass
+`heapRec` (the walk at one less fuel) when `elem` may own buffers in turn.
+Zero-capacity and zero-sized-element handles own no allocation and leave `vis`
+unchanged. -/
+noncomputable def recEnterBufV2 (m : MemoryState) (isMut : Bool)
+    (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
+    (vis : List AllocId) (elem : MirTy) (p : PtrVal) (cap len : UInt64) :
+    Except FaultKind (List AllocId) :=
+  let ownsBytes : Bool :=
+    match layoutOfTyV2 elem with
+    | some lay => !Nat.beq (cap.toNat * lay.size) 0
+    | none => false
+  let entered : Option (List AllocId) :=
+    match ownsBytes, p.allocId with
+    | true, some aid =>
+      if allocIdListContains aid vis then none else some (aid :: vis)
+    | _, _ => some vis
+  match entered with
+  | none => .error .undefined
+  | some vis' =>
+    match ownedHeapBufValidInMem m isMut elem p cap len with
+    | .error k => .error k
+    | .ok () =>
+      if !tyHasHeapHandleV2 elem then
+        .ok vis'
+      else
+        match heapElemsOfV2 m elem p len.toNat with
+        | .error k => .error k
+        | .ok vs => recAllValsV2 (fun vs' v => heapRec vs' elem v) vis' vs
+
+mutual
+  /-- One buffer's worth of the owned-data validity walk: recurse on the type
+  through struct fields, tuple components, `Option` payloads, array elements,
+  and recursive binders (switching `self` to the innermost binder), and hand
+  every heap buffer to `recEnterBufV2` with the closed element type
+  (`recResolveV2`). An inline `.recSelf` or an unbound back edge is
+  `.unsupported`; a value that does not have the shape of its type is
+  `.undefined`. -/
+  noncomputable def recOwnedWalkV2 (m : MemoryState) (isMut : Bool)
+      (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
+      (self : Option (Nat × MirTy)) :
+      List AllocId → MirTy → Val → Except FaultKind (List AllocId)
+    | vis, .recAdt j defn, v =>
+      recOwnedWalkV2 m isMut heapRec (some (j, defn)) vis defn v
+    | vis, .vec e, .vec p cap len =>
+      match recResolveV2 self e with
+      | none => .error .unsupported
+      | some e' =>
+        -- Upstream `RawVecInner.cap : UsizeNoHighBit` requires `cap < 2^63`
+        -- even for zero-sized elements (`lay.size = 0`).
+        if !Nat.blt cap.toNat isizeMaxBytes then
+          .error .undefined
+        else
+          recEnterBufV2 m isMut heapRec vis e' p cap len
+    | vis, .box (.slice e), .boxPtr p (some len) =>
+      match recResolveV2 self e with
+      | none => .error .unsupported
+      | some e' => recEnterBufV2 m isMut heapRec vis e' p len len
+    | vis, .box pt, .boxPtr p none =>
+      match recResolveV2 self pt with
+      | none => .error .unsupported
+      | some pt' =>
+        if isUnsizedTy pt' then .error .unsupported
+        else recEnterBufV2 m isMut heapRec vis pt' p 1 1
+    | vis, .struct_ _ fs, .tuple vs =>
+      recOwnedWalkListV2 m isMut heapRec self vis fs vs
+    | vis, .tuple fs, .tuple vs =>
+      recOwnedWalkListV2 m isMut heapRec self vis fs vs
+    | vis, .option inner, .optionVal (some v) =>
+      recOwnedWalkV2 m isMut heapRec self vis inner v
+    | vis, .option _, .optionVal none => .ok vis
+    | vis, .array elem n, .array vs =>
+      match recResolveV2 self elem with
+      | none => .error .unsupported
+      | some _ =>
+        if !Nat.beq vs.length n then
+          .error .undefined
+        else
+          recAllValsV2
+            (fun vis' v => recOwnedWalkV2 m isMut heapRec self vis' elem v)
+            vis vs
+    | _, .recSelf _, _ => .error .unsupported
+    | _, .vec _, _ | _, .box _, _ | _, .struct_ _ _, _ | _, .tuple _, _
+    | _, .option _, _ | _, .array _ _, _ => .error .undefined
+    | vis, _, _ => .ok vis
+
+  noncomputable def recOwnedWalkListV2 (m : MemoryState) (isMut : Bool)
+      (heapRec : List AllocId → MirTy → Val → Except FaultKind (List AllocId))
+      (self : Option (Nat × MirTy)) :
+      List AllocId → List MirTy → List Val → Except FaultKind (List AllocId)
+    | vis, [], [] => .ok vis
+    | vis, t :: ts, v :: vs =>
+      match recOwnedWalkV2 m isMut heapRec self vis t v with
+      | .error k => .error k
+      | .ok vis' => recOwnedWalkListV2 m isMut heapRec self vis' ts vs
+    | _, _, _ => .error .undefined
+end
+
+/-- The recursive validity walk with heap fuel `fuel` (structural on `fuel`;
+each buffer entered recurses at one less fuel). Values entered at a closed
+type start with no enclosing binder. -/
+noncomputable def recOwnedValidAtV2 (m : MemoryState) (isMut : Bool) :
+    Nat → List AllocId → MirTy → Val → Except FaultKind (List AllocId)
+  | 0 => fun _ _ _ => .error .unsupported
+  | fuel + 1 => recOwnedWalkV2 m isMut (recOwnedValidAtV2 m isMut fuel) none
+
+/-- Validate the heap buffers owned by a value `v` of type `ty`, which may
+contain self-recursive structs: every reachable `Vec`/`Box` buffer is a
+valid owned buffer whose elements are valid in turn, and no positive-byte
+buffer is owned twice. -/
+noncomputable def recOwnedValidV2 (m : MemoryState) (isMut : Bool)
+    (ty : MirTy) (v : Val) : Except FaultKind Unit :=
+  match recOwnedValidAtV2 m isMut (m.allocations.length + 2) [] ty v with
+  | .ok _ => .ok ()
+  | .error k => .error k
+
+/-- Validate the owned heap buffers reachable from a value `v` of owned data
+type `ty` (`isOwnedDataTyV2`): the buffer of every `Vec` and `Box` handle
+(`ownedHeapBufValidInMem`, mutable when `isMut = true`), and, through each
+buffer's decoded elements and each compound component, the buffers those own in
+turn, enforcing pairwise allocation-ID disjointness across all positive-byte
+buffers via `recOwnedValidV2`.
+
+The Reference requires a `Box` to point to a valid value and every `struct`,
+tuple, and array element to be valid
+(`src/behavior-considered-undefined.md:186-187, 195-199`,
+`rust-lang/reference` `ad35aca481751a06afeb23820a672b0f3b11a476`):
+
+> "* A `struct`, tuple, and array requires all fields/elements to be valid
+>   at their respective type."
+
+> "* A reference or [`Box<T>`] must be aligned and non-null, it cannot be
+>   [dangling], and it must point to a valid value (in case of dynamically
+>   sized types, using the actual dynamic type of the pointee as determined
+>   by the metadata)."
+
+and a `Vec` must own a buffer of `len` initialized elements, as
+`ownedHeapBufValidInMem` describes. -/
+noncomputable def ownedValidInMem (m : MemoryState) (isMut : Bool)
+    (ty : MirTy) (v : Val) : Except FaultKind Unit :=
+  recOwnedValidV2 m isMut ty v
+
 /-- UTF-8 validation state machine over `bs`, structurally recursive on the
 byte list. `need` counts the continuation bytes still expected for the current
 code point, and `lo`/`hi` bound the next continuation byte (the second byte of
@@ -1124,13 +1478,53 @@ noncomputable def ownedBufAccessSpans (elem : MirTy) (p : PtrVal)
       [(true, aid, p.offsetBytes.toNat, cap.toNat * lay.size)]
   | _, _ => []
 
-/-- The access spans of the heap buffer that an owned `Vec` or `Box` value
-`(ty, v)` owns (`ownedBufAccessSpans`), or `[]` for any other value. -/
+/-- Collect access spans produced by `f` across a list of values. -/
+noncomputable def collectValSpansV2
+    (f : Val → List (Bool × AllocId × Nat × Nat)) :
+    List Val → List (Bool × AllocId × Nat × Nat)
+  | [] => []
+  | v :: vs => f v ++ collectValSpansV2 f vs
+
+mutual
+  /-- Top-level owned-buffer access spans inside the body `t` of an enclosing
+  self-recursive binder `.recAdt j defn`, resolving back edges `.recSelf j` to
+  `.recAdt j defn`. -/
+  noncomputable def ownedHandleRecAccessSpans (j : Nat) (defn : MirTy) :
+      MirTy → Val → List (Bool × AllocId × Nat × Nat)
+    | .vec elem, .vec p cap _ =>
+      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) elem) p cap
+    | .box (.slice elem), .boxPtr p (some len) =>
+      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) elem) p len
+    | .box pt, .boxPtr p none =>
+      ownedBufAccessSpans (substRecSelfV2 j (.recAdt j defn) pt) p 1
+    | .option inner, .optionVal (some innerV) =>
+      ownedHandleRecAccessSpans j defn inner innerV
+    | .tuple ts, .tuple vs | .struct_ _ ts, .tuple vs =>
+      ownedHandleRecAccessSpansList j defn ts vs
+    | .array elem _, .array vs =>
+      collectValSpansV2 (fun v => ownedHandleRecAccessSpans j defn elem v) vs
+    | .recAdt k defn2, v =>
+      ownedHandleRecAccessSpans k defn2 defn2 v
+    | _, _ => []
+
+  noncomputable def ownedHandleRecAccessSpansList (j : Nat) (defn : MirTy) :
+      List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+    | [], [] => []
+    | t :: ts, v :: vs =>
+      ownedHandleRecAccessSpans j defn t v ++
+        ownedHandleRecAccessSpansList j defn ts vs
+    | _, _ => []
+end
+
+/-- The access spans of the top-level heap buffers that an owned `Vec`, `Box`,
+or self-recursive `.recAdt` value `(ty, v)` owns (`ownedBufAccessSpans`), or
+`[]` for any other value. -/
 noncomputable def ownedHandleAccessSpans :
     MirTy → Val → List (Bool × AllocId × Nat × Nat)
   | .vec elem, .vec p cap _ => ownedBufAccessSpans elem p cap
   | .box (.slice elem), .boxPtr p (some len) => ownedBufAccessSpans elem p len
   | .box pt, .boxPtr p none => ownedBufAccessSpans pt p 1
+  | .recAdt j defn, v => ownedHandleRecAccessSpans j defn defn v
   | _, _ => []
 
 /-- Validate Rust language validity invariants for a `&T`, `&mut T`, `&[T]`,
@@ -1185,7 +1579,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
       | .ok _ => .ok ()
       | .error k => .error k
   | .slice elem, .slicePtr p len =>
-    if !isSizedNoRefV2Ty elem then
+    if !isSizedNoRefV2Ty elem && !isOwnedDataTyV2 elem then
       .error .unsupported
     else
       match layoutOfTyV2 elem with
@@ -1211,8 +1605,24 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
                 match optAlloc with
                 | none => .error .undefined
                 | some a =>
-                  validateSliceElemsV2 elem a.bytes lay.size
-                    p.offsetBytes.toNat len.toNat
+                  match validateSliceElemsV2 elem a.bytes lay.size
+                      p.offsetBytes.toNat len.toNat with
+                  | .error k => .error k
+                  | .ok () =>
+                    if !tyHasHeapHandleV2 elem then
+                      .ok ()
+                    else
+                      match decodeElemsV2 elem a.bytes lay.size
+                          p.offsetBytes.toNat len.toNat with
+                      | .error k => .error k
+                      | .ok vs =>
+                        match recAllValsV2
+                            (fun vis v =>
+                              recOwnedValidAtV2 m isMut
+                                (m.allocations.length + 2) vis elem v)
+                            [] vs with
+                        | .ok _ => .ok ()
+                        | .error k => .error k
   | .str, _ => .error .unsupported
   | .ref .shared (.int w s), .ptr p =>
     if !Mutability.beq reqMut .shared then
@@ -1237,7 +1647,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
             | .ok none => .error .undefined
             | .error k => .error k
   | _, .ptr p =>
-    if !isSupportedV2PointeeTy pointee && !isHeapHandleTyV2 pointee then
+    if !isSupportedV2PointeeTy pointee && !isOwnedDataTyV2 pointee then
       .error .unsupported
     else
       match layoutOfTyV2 pointee with
@@ -1253,13 +1663,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
           else
             match decodeValV2 profileV2TargetEndian pointee [] with
             | .ok (some decVal) =>
-              match pointee, decVal with
-              | .vec elem, .vec bufPtr cap len =>
-                ownedHeapBufValidInMem m (Mutability.beq reqMut .mut) elem bufPtr
-                  cap len
-              | .box pt, .boxPtr boxP optLen =>
-                boxPointeeValidInMem m (Mutability.beq reqMut .mut) pt boxP optLen
-              | _, _ => .ok ()
+              ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
             | .ok none => .error .undefined
             | .error k => .error k
         | some aid =>
@@ -1276,14 +1680,7 @@ noncomputable def refValidInMem (m : MemoryState) (reqMut : Mutability)
               let sliceBytes := (a.bytes.drop p.offsetBytes.toNat).take lay.size
               match decodeValV2 profileV2TargetEndian pointee sliceBytes with
               | .ok (some decVal) =>
-                match pointee, decVal with
-                | .vec elem, .vec bufPtr cap len =>
-                  ownedHeapBufValidInMem m (Mutability.beq reqMut .mut) elem
-                    bufPtr cap len
-                | .box pt, .boxPtr boxP optLen =>
-                  boxPointeeValidInMem m (Mutability.beq reqMut .mut) pt boxP
-                    optLen
-                | _, _ => .ok ()
+                ownedValidInMem m (Mutability.beq reqMut .mut) pointee decVal
               | .ok none => .error .undefined
               | .error k => .error k
   | _, _ => .error .unsupported
@@ -1307,7 +1704,8 @@ mutual
   The pointee of a raw pointer has no validity requirement, and initialization
   of the raw pointer itself is enforced by `checkValV2` and `decodeValV2`.
   Profile v2 pointees contain no references (`isSupportedV2LocalTy`), so the
-  recursion stops at the first reference or owned heap handle. -/
+  recursion stops at the first reference, owned heap handle, or
+  self-recursive struct, whose owned data `ownedValidInMem` checks whole. -/
   noncomputable def refsValidInMem (m : MemoryState) : MirTy → Val → Bool
     | .ref reqMut pt, v =>
       match refValidInMem m reqMut pt v with
@@ -1316,16 +1714,20 @@ mutual
     | .option inner, .optionVal (some innerV) => refsValidInMem m inner innerV
     | .option _, .optionVal none => true
     | .vec elem, .vec bufPtr cap len =>
-      match ownedHeapBufValidInMem m true elem bufPtr cap len with
+      match ownedValidInMem m true (.vec elem) (.vec bufPtr cap len) with
       | .ok () => true
       | .error _ => false
     | .box pt, .boxPtr boxP optLen =>
-      match boxPointeeValidInMem m true pt boxP optLen with
+      match ownedValidInMem m true (.box pt) (.boxPtr boxP optLen) with
       | .ok () => true
       | .error _ => false
     | .tuple ts, .tuple vs => refsValidInMemList m ts vs
     | .array elem _, .array vs => refsValidInMemArray m elem vs
     | .struct_ _ ts, .tuple vs => refsValidInMemList m ts vs
+    | .recAdt id defn, v =>
+      match ownedValidInMem m true (.recAdt id defn) v with
+      | .ok () => true
+      | .error _ => false
     | _, _ => true
 
   noncomputable def refsValidInMemList (m : MemoryState) :
@@ -1382,6 +1784,112 @@ mutual
     | [] => []
     | v :: vs => refAccessSpans elem v ++ refAccessSpansArray elem vs
 end
+
+/-- Emit nested owned-buffer spans for a handle `(p, cap, len)` of closed
+element type `elem`: include `(true, aid, off, cap * size)` only when already
+inside an outer heap buffer (`inHeap = true`, avoiding duplicating top-level
+spans from `refAccessSpans`), and walk the first `len` elements in `m` when
+`elem` may own further heap handles. -/
+noncomputable def nestedOwnedEnterBufSpansV2 (m : MemoryState)
+    (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
+    (inHeap : Bool) (elem : MirTy) (p : PtrVal) (cap len : UInt64) :
+    List (Bool × AllocId × Nat × Nat) :=
+  let own := if inHeap then ownedBufAccessSpans elem p cap else []
+  if !tyHasHeapHandleV2 elem then
+    own
+  else
+    match heapElemsOfV2 m elem p len.toNat with
+    | .error _ => own
+    | .ok vs => own ++ collectValSpansV2 (heapRec elem) vs
+
+mutual
+  /-- Walk one level of `(ty, v)` to collect strictly nested owned heap-buffer
+  spans stored in `m`. References are never traversed (their pointee buffers
+  remain covered by the disclosed Profile v2 entry assumption). -/
+  noncomputable def nestedOwnedWalkSpansV2 (m : MemoryState)
+      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap : Bool) (self : Option (Nat × MirTy)) :
+      MirTy → Val → List (Bool × AllocId × Nat × Nat)
+    | .recAdt j defn, v =>
+      nestedOwnedWalkSpansV2 m heapRec inHeap (some (j, defn)) defn v
+    | .vec e, .vec p cap len =>
+      match recResolveV2 self e with
+      | none => []
+      | some e' => nestedOwnedEnterBufSpansV2 m heapRec inHeap e' p cap len
+    | .box (.slice e), .boxPtr p (some len) =>
+      match recResolveV2 self e with
+      | none => []
+      | some e' => nestedOwnedEnterBufSpansV2 m heapRec inHeap e' p len len
+    | .box pt, .boxPtr p none =>
+      match recResolveV2 self pt with
+      | none => []
+      | some pt' =>
+        if isUnsizedTy pt' then []
+        else nestedOwnedEnterBufSpansV2 m heapRec inHeap pt' p 1 1
+    | .struct_ _ fs, .tuple vs | .tuple fs, .tuple vs =>
+      nestedOwnedWalkSpansListV2 m heapRec inHeap self fs vs
+    | .option inner, .optionVal (some v) =>
+      nestedOwnedWalkSpansV2 m heapRec inHeap self inner v
+    | .array elem _, .array vs =>
+      collectValSpansV2
+        (fun v => nestedOwnedWalkSpansV2 m heapRec inHeap self elem v) vs
+    | _, _ => []
+
+  noncomputable def nestedOwnedWalkSpansListV2 (m : MemoryState)
+      (heapRec : MirTy → Val → List (Bool × AllocId × Nat × Nat))
+      (inHeap : Bool) (self : Option (Nat × MirTy)) :
+      List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+    | [], [] => []
+    | t :: ts, v :: vs =>
+      nestedOwnedWalkSpansV2 m heapRec inHeap self t v ++
+        nestedOwnedWalkSpansListV2 m heapRec inHeap self ts vs
+    | _, _ => []
+end
+
+/-- Fuelled nested owned-buffer span walk (`inHeap = false` at top level,
+`inHeap = true` inside decoded heap buffers). -/
+noncomputable def nestedOwnedSpansAtV2 (m : MemoryState) :
+    Nat → Bool → MirTy → Val → List (Bool × AllocId × Nat × Nat)
+  | 0, _, _, _ => []
+  | fuel + 1, inHeap, ty, v =>
+    nestedOwnedWalkSpansV2 m (nestedOwnedSpansAtV2 m fuel true) inHeap none ty v
+
+/-- Strictly nested owned-buffer spans reachable from `(ty, v)` in `m`,
+short-circuiting to `[]` whenever `ty` cannot own two levels of heap handles. -/
+noncomputable def nestedOwnedAccessSpans (m : MemoryState) (ty : MirTy)
+    (v : Val) : List (Bool × AllocId × Nat × Nat) :=
+  if !tyHasNestedHeapHandleV2 ty then
+    []
+  else
+    nestedOwnedSpansAtV2 m (m.allocations.length + 2) false ty v
+
+/-- Elementwise `nestedOwnedAccessSpans`. -/
+noncomputable def nestedOwnedAccessSpansList (m : MemoryState) :
+    List MirTy → List Val → List (Bool × AllocId × Nat × Nat)
+  | [], [] => []
+  | t :: ts, v :: vs =>
+    nestedOwnedAccessSpans m t v ++ nestedOwnedAccessSpansList m ts vs
+  | _, _ => []
+
+/-- All reference and owned heap-buffer spans (top-level and nested in `m`) of
+`(ty, v)`, reducing definitionally to `refAccessSpans ty v` whenever
+`tyHasNestedHeapHandleV2 ty = false`. -/
+noncomputable def valueAccessSpans (m : MemoryState) (ty : MirTy) (v : Val) :
+    List (Bool × AllocId × Nat × Nat) :=
+  if !tyHasNestedHeapHandleV2 ty then
+    refAccessSpans ty v
+  else
+    nestedOwnedAccessSpans m ty v ++ refAccessSpans ty v
+
+/-- List form of `valueAccessSpans`, reducing definitionally to
+`refAccessSpansList tys vs` whenever `tyListHasNestedHeapHandleV2 tys = false`.
+-/
+noncomputable def valueAccessSpansList (m : MemoryState) (tys : List MirTy)
+    (vs : List Val) : List (Bool × AllocId × Nat × Nat) :=
+  if !tyListHasNestedHeapHandleV2 tys then
+    refAccessSpansList tys vs
+  else
+    nestedOwnedAccessSpansList m tys vs ++ refAccessSpansList tys vs
 
 mutual
   /-- Extract all allocation ids referenced by any `.ref` inside `(ty, v)`. -/

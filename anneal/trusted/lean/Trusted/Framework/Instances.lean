@@ -239,7 +239,8 @@ def ValidMirReturnValV2 (body : Body) (ret : Val)
     validCallerMemory mem = true ∧
     refsStayInCallerMem mem retTy ret = true ∧
     refsValidInMem (entryMemoryWithCaller mem) retTy ret = true ∧
-    spansPairwiseDisjoint (refAccessSpans retTy ret) = true
+    spansPairwiseDisjoint
+      (valueAccessSpans (entryMemoryWithCaller mem) retTy ret) = true
   | none => False
 
 /-- Per-body semantic gaps required by Profile v2 (`mir_profile_v2`): every

@@ -72,7 +72,17 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 /// - `277 -> 279`: `Anneal.LoopInvV2.isFrameLocalTerminatorV2` and
 ///   `Anneal.WlpStepV2.SwitchTargetV2`, whose wildcard arms make new
 ///   `TerminatorKind` and `Val` constructors fail closed.
-const MAX_SPARSE_CASES_ON: usize = 279;
+/// - `279 -> 287`: the splitters `V2Memory` generates for the recursive
+///   `ownedValidInMem` (+7) and `ownedValidInMemList` (+2), and the match of
+///   `ownedValidInMem_shared_of_mut` (+1); the `refsValidInMemList` splitter
+///   is no longer generated (-2).
+/// - `287 -> 301`: the diagonal `MirTy.recAdt` and `MirTy.recSelf` arms of
+///   `mirTyEqExact` (+2), and the splitters `V2Memory` generates after unifying
+///   `ownedValidInMem` (`recOwnedWalkV2`/`recOwnedWalkListV2`, replacing
+///   `ownedValidInMem`/`ownedValidInMemList`), adding `nestedOwnedWalkSpansV2`/
+///   `nestedOwnedWalkSpansListV2`, and factoring `recEnterBufV2` (`+12` net
+///   from `287`, exact bundled count verified by `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 301;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

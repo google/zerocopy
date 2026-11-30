@@ -595,6 +595,14 @@ fn lean_ty(ty: &Value) -> Result<String, String> {
                 lean_list(&discriminants)
             )
         }
+        "rec_adt" => {
+            let id = ty.get("id").and_then(Value::as_u64).ok_or("rec_adt has no id")?;
+            format!("(MirTy.recAdt {id} {})", boxed(ty, "defn")?)
+        }
+        "rec_self" => {
+            let id = ty.get("id").and_then(Value::as_u64).ok_or("rec_self has no id")?;
+            format!("(MirTy.recSelf {id})")
+        }
         other => return Err(format!("unknown type kind `{other}`")),
     })
 }
@@ -1065,7 +1073,7 @@ mod tests {
             // One value carrying every field any type kind reads.
             let ty = serde_json::json!({
                 "kind": kind, "width": "i8", "signed": true, "mutability": "shared",
-                "pointee": unit, "elem": unit, "len": 1, "fields": [unit], "id": 0,
+                "pointee": unit, "elem": unit, "defn": unit, "len": 1, "fields": [unit], "id": 0,
                 "discr_width": "i8", "discr_signed": true,
                 "tag_repr": { "kind": "zero_sized" }, "discriminants": ["0"],
                 "layout": { "id": 0, "size": 0, "align_log2": 0, "field_offsets": [0] },

@@ -224,9 +224,9 @@ private theorem enum_ref_load {m : MemoryState} {ety : EnumTy} {v : Val}
       unfold refValidInMem at hRef
       dsimp only at hRef
       have hSupT : (!isSupportedV2PointeeTy (.enum ety) &&
-          !isHeapHandleTyV2 (.enum ety)) = false := by
+          !isOwnedDataTyV2 (.enum ety)) = false := by
         cases hSup : (!isSupportedV2PointeeTy (.enum ety) &&
-            !isHeapHandleTyV2 (.enum ety)) with
+            !isOwnedDataTyV2 (.enum ety)) with
         | false => rfl
         | true =>
           rw [ite_bool_true hSup] at hRef

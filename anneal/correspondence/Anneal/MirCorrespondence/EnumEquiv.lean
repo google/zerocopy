@@ -669,7 +669,7 @@ theorem evalRefConstLit_eq (ty : MirTy) (lit : ConstLit) :
   cases ty with
   | unit | never | tuple _ | ref _ _ | rawPtr _ _ | slice _ | str | vec _ | box _
   | array _ _ | rangeTo _ | rangeFrom _ | range _ | option _ | unsupported
-  | struct_ _ _ =>
+  | struct_ _ _ | recAdt _ _ | recSelf _ =>
     cases lit <;> rfl
   | char =>
     cases lit with
@@ -886,7 +886,7 @@ theorem checkRefVal_eq (v : Val) (ty : MirTy) :
       cases ty with
       | bool | unit | never | char | ordering | enum _ | tuple _ | ref _ _
       | rawPtr _ _ | slice _ | vec _ | box _ | str | array _ _ | rangeTo _
-      | rangeFrom _ | range _ | option _ | struct_ _ _
+      | rangeFrom _ | range _ | option _ | struct_ _ _ | recAdt _ _ | recSelf _
       | unsupported =>
         dsimp only [checkRefVal, checkVal, Val.ty?]
         cases (ScalarVal.wf ⟨vw, vs, vbits⟩) <;> rfl

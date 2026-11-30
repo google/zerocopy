@@ -216,7 +216,8 @@ private theorem initStateV2_ok_of {p : Program} {q : Query} {body : Body}
       ((body.locals.drop 1).take body.argumentCount) = true)
     (hRefs : refsValidInMemList (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpansList
+    (hDisj : spansPairwiseDisjoint (valueAccessSpansList
+      (entryMemoryWithCaller q.callerMem)
       ((body.locals.drop 1).take body.argumentCount) q.args) = true)
     (hNoRaw : tyListHasRawPtrV2
       ((body.locals.drop 1).take body.argumentCount) = false := by rfl) :
@@ -727,7 +728,7 @@ private theorem evalTerminatorV2_return_any {body : Body} {bb : BasicBlock}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
       .done (.returned ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) := by
   unfold evalTerminatorV2
@@ -748,7 +749,7 @@ private theorem evalTerminatorV2_return_ok {body : Body} {bb : BasicBlock}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
       a.allocId ∈ allocIdsOf callerMem.allocations) :
     evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
@@ -813,7 +814,7 @@ private theorem evalStepV2_return_any {p : Program} {body : Body}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true) :
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true) :
     evalStepV2 p ⟨[frame], callerMem, mem⟩ =
       .done (.returned ⟨retVal, extractReturnMemoryV2 callerMem mem frame.locals⟩) := by
   unfold evalStepV2; dsimp only
@@ -838,7 +839,7 @@ private theorem evalStepV2_return_ok {p : Program} {body : Body}
     (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
     (hStay : refsStayInCallerMem callerMem retTy retVal = true)
     (hValid : refsValidInMem mem retTy retVal = true)
-    (hDisj : spansPairwiseDisjoint (refAccessSpans retTy retVal) = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
     (hIds : ∀ a, a ∈ mem.allocations →
       a.allocId ∈ allocIdsOf callerMem.allocations := by
       exact fun _ ha => rm2_mem_allocIdsOf ha) :
@@ -1149,7 +1150,8 @@ private theorem sliceCheck_of_refValidInMem {m : MemoryState}
       .ok (.slicePtr ptr len) := by
   unfold refValidInMem at hValid
   dsimp only at hValid
-  rw [ite_bool_false (b := !isSizedNoRefV2Ty (.int .i8 false)) rfl] at hValid
+  rw [ite_bool_false (b := !isSizedNoRefV2Ty (.int .i8 false) &&
+      !isOwnedDataTyV2 (.int .i8 false)) rfl] at hValid
   rw [layoutOfTyV2_u8] at hValid
   dsimp only at hValid
   cases hChk : sliceFromRawPartsCheck m (Mutability.beq reqMut .mut) 1 0 ptr len with
@@ -1167,7 +1169,8 @@ private theorem refValidInMem_of_sliceCheck {m : MemoryState}
       .ok () := by
   unfold refValidInMem
   dsimp only
-  rw [ite_bool_false (b := !isSizedNoRefV2Ty (.int .i8 false)) rfl]
+  rw [ite_bool_false (b := !isSizedNoRefV2Ty (.int .i8 false) &&
+      !isOwnedDataTyV2 (.int .i8 false)) rfl]
   rw [layoutOfTyV2_u8]
   dsimp only
   rw [hChk]
@@ -1683,18 +1686,19 @@ private theorem subslice_correct (q : Query)
           true
         dsimp only [refsValidInMemList, refsValidInMem]
         rw [hRefValid0]; rfl
-      have hDisjList : spansPairwiseDisjoint (refAccessSpansList
+      have hDisjList : spansPairwiseDisjoint (valueAccessSpansList m
           ((Captured.body_0.locals.drop 1).take Captured.body_0.argumentCount)
           [.slicePtr ⟨ptrAid, ptrOff, .isize⟩ len,
            .scalar ⟨.isize, false, aBits⟩, .scalar ⟨.isize, false, bBits⟩]) =
           true := by
-        change spansPairwiseDisjoint (refAccessSpansList
+        change spansPairwiseDisjoint (valueAccessSpansList m
           [.ref .shared (.slice (.int .i8 false)),
            .int .isize false, .int .isize false]
           [.slicePtr ⟨ptrAid, ptrOff, .isize⟩ len,
            .scalar ⟨.isize, false, aBits⟩, .scalar ⟨.isize, false, bBits⟩]) =
           true
-        dsimp only [refAccessSpansList, refAccessSpans]
+        dsimp only [valueAccessSpansList, tyListHasNestedHeapHandleV2,
+          tyHasNestedHeapHandleV2, refAccessSpansList, refAccessSpans]
         cases ptrAid <;> rfl
       have h0 := initStateV2_ok_of (p := entryProgForBody Captured.program 0)
         (q := ⟨[.slicePtr ⟨ptrAid, ptrOff, .isize⟩ len,
@@ -1769,7 +1773,7 @@ private theorem subslice_correct (q : Query)
       apply execOutcomeStateV2_done (by
         apply evalStepV2_return_ok rfl rfl rfl rfl rfl rfl rfl rfl
           (hasEscapingRodataPtr_of_slice hOrig hOutAid) hStay hRefsOut
-        dsimp only [refAccessSpans]
+        dsimp only [valueAccessSpans, tyHasNestedHeapHandleV2, refAccessSpans]
         cases hOutAid' : pOut.allocId <;> rfl)
       · rw [hExt]
     let ⟨hWf, hBeh, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
@@ -2787,7 +2791,7 @@ private theorem execMemReplace_u64_ok (m : MemoryState) (p : PtrVal)
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.int .i64 false) &&
-      !isHeapHandleTyV2 (.int .i64 false)) rfl] at hValid
+      !isOwnedDataTyV2 (.int .i64 false)) rfl] at hValid
   cases hAid : p.allocId with
   | none =>
     rw [hAid] at hValid
@@ -2937,7 +2941,7 @@ private theorem slice_and_replace_correct (q : Query)
             .dead, .dead, .dead, .dead, .dead
           ], none, none, none⟩], q.callerMem, m⟩ := by
         rw [hQ]
-        have hDisjList : spansPairwiseDisjoint (refAccessSpansList
+        have hDisjList : spansPairwiseDisjoint (valueAccessSpansList m
             ((Captured.body_3.locals.drop 1).take Captured.body_3.argumentCount)
             [.slicePtr sPtr sLen, .ptr dPtr,
              .scalar ⟨.i64, false, nBits⟩]) = true := by
@@ -3123,7 +3127,7 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
   unfold refValidInMem at hValid
   dsimp only at hValid
   rw [ite_bool_false (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !isHeapHandleTyV2 (.option (.int .i64 false))) rfl]
+      !isOwnedDataTyV2 (.option (.int .i64 false))) rfl]
     at hValid
   cases hAid : p.allocId with
   | none =>
@@ -3166,11 +3170,12 @@ private theorem option_ops_of_valid (m : MemoryState) (p : PtrVal)
                 dsimp only
                 rw [ite_bool_false
                   (b := !isSupportedV2PointeeTy (.option (.int .i64 false)) &&
-      !isHeapHandleTyV2 (.option (.int .i64 false))) rfl]
+      !isOwnedDataTyV2 (.option (.int .i64 false))) rfl]
                 rw [hAid]; dsimp only
                 rw [hFind, layoutOfTyV2_opt_u64]; dsimp only
                 rw [ite_bool_false hBad, ite_bool_false (by rfl)]
-                rw [hDec]
+                rw [hDec]; dsimp only
+                cases optBits <;> rfl
               have hLoad : loadIndirectV2 m (.option (.int .i64 false))
                   ⟨aid, p.offsetBytes.toNat⟩ =
                   .ok (some (.optionVal
@@ -3290,7 +3295,8 @@ private theorem take_option_correct (q : Query)
                     (.ptr optPtr) && true = true
                 dsimp only [refsValidInMem]
                 rw [hOptValid]; rfl)
-              (by dsimp only [refAccessSpansList, refAccessSpans]
+              (by dsimp only [valueAccessSpansList, tyListHasNestedHeapHandleV2,
+                    tyHasNestedHeapHandleV2, refAccessSpansList, refAccessSpans]
                   cases optAid <;> rfl)
             rw [h0]; rfl
           have hExec : execStateV2 (entryProgForBody Captured.program 4) 15

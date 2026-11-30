@@ -623,7 +623,8 @@ private theorem body0_ok (q : Query)
         Trusted.MirSemantics.getElem?, List.length, Nat.beq, hasEscapingRodataPtr,
         ptrOrRefAllocIds, ptrOrRefAllocIdsList, anyRodataAllocId,
         refsStayInCallerMem, refAllocIds, refAllocIdsList, refsValidInMem,
-        refsValidInMemList, refAccessSpans, refAccessSpansList,
+        refsValidInMemList, valueAccessSpans, tyHasNestedHeapHandleV2,
+        refAccessSpans, refAccessSpansList,
         spansPairwiseDisjoint]
       rw [extractReturnMemoryV2_entry hCM]; rfl
     exact wellFormed_and_behavior_of_chain hInit hChain
@@ -1061,7 +1062,7 @@ private theorem body1_ok (q : Query)
       else if !refsValidInMemList m0
           (List.take Captured.body_1.argumentCount
             (List.drop 1 Captured.body_1.locals)) [.ptr p1, .ptr p2] ||
-          !spansPairwiseDisjoint (refAccessSpansList
+          !spansPairwiseDisjoint (valueAccessSpansList m0
             (List.take Captured.body_1.argumentCount
               (List.drop 1 Captured.body_1.locals)) [.ptr p1, .ptr p2]) then _
       else _) = _
@@ -1460,7 +1461,8 @@ private theorem body1_ok (q : Query)
       hasEscapingRodataPtr, ptrOrRefAllocIds,
       ptrOrRefAllocIdsList, anyRodataAllocId, refsStayInCallerMem,
       refAllocIds, refAllocIdsList, refsValidInMem,
-      refsValidInMemList, refAccessSpans, refAccessSpansList,
+      refsValidInMemList, valueAccessSpans, tyHasNestedHeapHandleV2,
+      refAccessSpans, refAccessSpansList,
       spansPairwiseDisjoint]
     have hF1 : natNotElem nid (frameLocalAllocIds
         [.immediate (some (.tuple [.bool eqB, .bool (!eqB)])),
@@ -1931,7 +1933,8 @@ private theorem body2_ok (q : Query)
       hasEscapingRodataPtr, ptrOrRefAllocIds,
       ptrOrRefAllocIdsList, anyRodataAllocId, refsStayInCallerMem,
       refAllocIds, refAllocIdsList, refsValidInMem,
-      refsValidInMemList, refAccessSpans, refAccessSpansList,
+      refsValidInMemList, valueAccessSpans, tyHasNestedHeapHandleV2,
+      refAccessSpans, refAccessSpansList,
       spansPairwiseDisjoint]
     have hF1 : natNotElem nid (frameLocalAllocIds
         [.immediate (some (.tuple [.bool true, .bool false])),
@@ -2099,7 +2102,8 @@ private theorem body3_ok (q : Query)
     rw [hL0]
     dsimp only [hasEscapingRodataPtr, ptrOrRefAllocIds,
       anyRodataAllocId, refsStayInCallerMem, refAllocIds,
-      refsValidInMem, refAccessSpans, spansPairwiseDisjoint]
+      refsValidInMem, valueAccessSpans, tyHasNestedHeapHandleV2,
+      refAccessSpans, spansPairwiseDisjoint]
     rw [extractReturnMemoryV2_entry hCM]; rfl
   have hChain : ChainStepV2 p
       ⟨[⟨3, 0, 0,

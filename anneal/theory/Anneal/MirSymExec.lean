@@ -141,6 +141,8 @@ private theorem mirTyListEqExact_eq
       | .vec _, .vec _ => none
       | .box _, .box _ => none
       | .struct_ _ _, .struct_ _ _ => none
+      | .recAdt _ _, .recAdt _ _ => none
+      | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | _, _ => some false)
     (fun _ ih x y =>
       match x, y with
@@ -169,6 +171,9 @@ private theorem mirTyListEqExact_eq
       | .struct_ l1 fs1, .struct_ l2 fs2 =>
         if structLayoutBeqComp l1 l2 then mirTyListEqExact ih fs1 fs2
         else some false
+      | .recAdt i1 d1, .recAdt i2 d2 =>
+        if Nat.beq i1 i2 then ih d1 d2 else some false
+      | .recSelf i1, .recSelf i2 => some (Nat.beq i1 i2)
       | .unsupported, .unsupported => some true
       | _, _ => some false)
     fuel a b
@@ -322,6 +327,18 @@ theorem mirTyEqExact_eq :
           exact mirTyListEqExact_eq (mirTyEqExact fuel)
             (mirTyEqExact_eq fuel) fs1 fs2 r h
       | _ => cases h; rfl
+    | recAdt i1 d1 =>
+      cases b with
+      | recAdt i2 d2 =>
+        change (if Nat.beq i1 i2 then mirTyEqExact fuel d1 d2
+          else some false) = some r at h
+        dsimp only [MirTy.beq]
+        cases hi : Nat.beq i1 i2 with
+        | false => rw [hi] at h; cases h; rfl
+        | true => rw [hi] at h; exact mirTyEqExact_eq fuel d1 d2 r h
+      | _ => cases h; rfl
+    | recSelf i1 =>
+      cases b <;> (cases h; rfl)
     | unsupported =>
       cases b <;> (cases h; rfl)
 
@@ -2850,7 +2867,8 @@ theorem symCastIntToInt_sound {v res : SymVal} {castTy : MirTy}
         cases (s.eval env).signed <;> rfl
       | bool | unit | never | char | ordering | enum _ | tuple _
       | ref _ _ | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
-      | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _ =>
+      | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
+      | recAdt _ _ | recSelf _ =>
         cases h
 
 /-- Symbolic local slot (uninitialized/initialized immediate or dead; indirect
@@ -2882,7 +2900,8 @@ theorem liveSymUninitSlot_eval (env : SymEnv) (ty : MirTy) :
     cases isZstEnumTy ety <;> rfl
   | bool | int _ _ | char | ordering | unit | never | tuple _ | ref _ _
   | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
-  | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _ => rfl
+  | unsupported | option _ | range _ | box _ | vec _ | struct_ _ _
+  | recAdt _ _ | recSelf _ => rfl
 
 /-- Symbolic single-frame MIR execution state (always at `defId = 0`, `mem =
 entryMemory`, `callerMem = ⟨[]⟩`). -/
@@ -3331,7 +3350,7 @@ theorem symRvalue_sound {tys : List MirTy} {ls ls' : List SymSlot}
                 | bool | int _ _ | char | unit | never | tuple _ | ref _ _
                 | rawPtr _ _ | slice _ | str | array _ _ | rangeTo _ | rangeFrom _
                 | unsupported | option _ | range _ | box _ | vec _
-                | struct_ _ _ =>
+                | struct_ _ _ | recAdt _ _ | recSelf _ =>
                   rw [ht, hs] at h; cases h
 
 /-- Symbolic `evalStatement`. -/
