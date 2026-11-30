@@ -164,3 +164,90 @@ pub fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
         "non-string panic payload".to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::panic_any;
+
+    use super::*;
+
+    fn ab() -> ScheduledAbortPayload {
+        ScheduledAbortPayload { callee: "c".into(), reason: "r".into() }
+    }
+
+    fn sd(c: &str, e: ScheduleError) -> ScheduleDecodeErrorPayload {
+        ScheduleDecodeErrorPayload { callee: c.into(), error: e }
+    }
+
+    fn run_empty<R>(f: impl FnOnce() -> R) -> TraceRunDisposition<R> {
+        run_with_trace_recorder(EnvSchedule::default(), f).0
+    }
+
+    #[test]
+    fn hooks_frame_check_and_panic_payload_messages() {
+        let u1 = ScheduleError::UnconsumedActions { remaining: 1 };
+        record_call_enter("x", vec![], vec![]);
+        record_call_return("x", vec![], "()".into());
+        record_call_unwind("x", "u");
+        record_schedule_error("x", u1.clone());
+        assert!(pop_scheduled_action("x").is_none());
+
+        let mut rec = TraceRecorder::new(EnvSchedule::default());
+        rec.record_branch(1, "eq", 2);
+        let (t, f) = (true, false);
+        for (l, a, exp) in [(t, t, t), (t, f, f), (f, t, f)] {
+            rec.record_caller_frame_check("p", l, a);
+            let last = rec.spine.caller_frame_checks().pop().unwrap();
+            assert_eq!(last, ("p".into(), l, a, exp));
+        }
+        assert_eq!(rec.spine.branch_tags(), vec![(1, "eq".into(), 2)]);
+
+        let msg = panic_payload_message;
+        let se = sd("k", u1.clone());
+        assert_eq!(msg(&ab()), "abort:c:r");
+        assert_eq!(msg(&se), format!("schedule_error:k:{u1}"));
+        assert_eq!(msg(&"lit"), "lit");
+        assert_eq!(msg(&String::from("own")), "own");
+        assert_eq!(msg(&42u32), "non-string panic payload");
+    }
+
+    #[test]
+    fn run_with_recorder_dispositions_nesting_and_unconsumed() {
+        let mut sched = EnvSchedule::default();
+        let act = EnvAction::ReturnBytes(vec![7]);
+        sched.push_callee("outer", act.clone());
+        let (disp, rec) = run_with_trace_recorder(sched, || {
+            assert_eq!(run_empty(|| 9u8), TraceRunDisposition::Returned(9));
+            assert_eq!(pop_scheduled_action("outer"), Some(act));
+            record_call_enter("f", vec![], vec![]);
+            record_call_return("f", vec![], "u8".into());
+            record_call_unwind("f", "p");
+            let e = ScheduleError::UnconsumedActions { remaining: 3 };
+            record_schedule_error("f", e);
+            11u8
+        });
+        assert_eq!(disp, TraceRunDisposition::Returned(11));
+        assert_eq!(rec.spine.events.len(), 3);
+        assert!(rec.schedule_error.is_some());
+
+        let d_ab = run_empty(|| panic_any(ab()));
+        assert_eq!(d_ab, TraceRunDisposition::ScheduledAbort(ab()));
+        let se = sd("k", ScheduleError::UnconsumedActions { remaining: 2 });
+        let d_se = run_empty(|| panic_any(se.clone()));
+        assert_eq!(d_se, TraceRunDisposition::InvalidSchedule(se));
+
+        let uw = |m: &str| TraceRunDisposition::Unwound { message: m.into() };
+        assert_eq!(run_empty(|| panic_any("str")), uw("str"));
+        assert_eq!(run_empty(|| panic_any(String::from("own"))), uw("own"));
+        let u42 = run_empty(|| panic_any(42u32));
+        assert_eq!(u42, uw("non-string panic payload"));
+
+        let mut rem = EnvSchedule::default();
+        rem.push_global(EnvAction::ReturnBytes(vec![1]));
+        let (rd, rrec) = run_with_trace_recorder(rem, || ());
+        let uerr = ScheduleError::UnconsumedActions { remaining: 1 };
+        let exp = sd("<unconsumed>", uerr.clone());
+        assert_eq!(rd, TraceRunDisposition::InvalidSchedule(exp));
+        assert_eq!(rrec.schedule_error, Some(("<unconsumed>".into(), uerr)));
+    }
+}
