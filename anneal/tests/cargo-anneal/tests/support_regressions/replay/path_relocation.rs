@@ -40,6 +40,12 @@ pub(super) fn relative_tmpdir_records_absolute_paths_and_replays_moved_evidence(
     }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("test relative_tmpdir_child_fixture ... ok"),
+        "fixture did not run: {output:?}"
+    );
+    assert!(stdout.contains("1 passed; 0 failed"), "{output:?}");
 }
 
 pub(super) fn moved_replay_relocates_owned_paths_and_preserves_literal_values() {

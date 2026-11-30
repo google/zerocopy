@@ -94,11 +94,12 @@ fn exported_evidence_remains_private_under_a_permissive_umask() {
     }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        String::from_utf8_lossy(&output.stdout)
-            .contains("test export_permissions_child_fixture ... ok"),
+        stdout.contains("test export_permissions_child_fixture ... ok"),
         "fixture did not run: {output:?}"
     );
+    assert!(stdout.contains("1 passed; 0 failed"), "{output:?}");
 }
 
 #[cfg(unix)]
