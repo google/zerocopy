@@ -181,3 +181,98 @@ pub(super) fn u128_mix_expr_folds_sign_extended_negative_locals_without_checked_
         );
     }
 }
+
+#[test]
+fn gen_expr_ast_queries_and_remap() {
+    let bx = Box::new;
+    let u32_v = MirValue::Int { int_kind: IntKind::U32, bits: 1 };
+    let (u32_t, i32_t) = (GenType::Int(IntKind::U32), GenType::Int(IntKind::I32));
+    let params = [
+        GenParam { ty: GenType::Bool, value: MirValue::Bool { value: true } },
+        GenParam { ty: u32_t, value: u32_v.clone() },
+    ];
+    let locals = [
+        GenLocal { ty: u32_t, init: GenExpr::Lit(u32_v.clone()) },
+        GenLocal { ty: GenType::Bool, init: GenExpr::Lit(MirValue::Bool { value: false }) },
+    ];
+    let add = GenExpr::BinArith {
+        op: GenArithOp::Add,
+        ty: IntKind::U32,
+        lhs: bx(GenExpr::Param(1)),
+        rhs: bx(GenExpr::Local(0)),
+    };
+    let cast = GenExpr::Cast { expr: bx(add), src_ty: u32_t, dst_ty: i32_t };
+    let un = GenExpr::Unary { op: GenUnOp::Neg, ty: i32_t, operand: bx(cast) };
+    let z = GenExpr::Lit(MirValue::Int { int_kind: IntKind::I32, bits: 0 });
+    let cmp = GenExpr::Cmp { op: GenCmpOp::Lt, lhs: bx(un), rhs: bx(z) };
+    let mut expr =
+        GenExpr::BoolLogic { op: GenBoolBinOp::And, lhs: bx(cmp), rhs: bx(GenExpr::Local(1)) };
+    assert_eq!(
+        (expr.node_count(), expr.ty(&params, &locals), expr.uses_unsafe()),
+        (9, GenType::Bool, false)
+    );
+    assert_eq!(
+        (GenExpr::Param(1).ty(&params, &locals), GenExpr::Local(1).ty(&params, &locals)),
+        (u32_t, GenType::Bool)
+    );
+
+    let refs = |e: &GenExpr| {
+        let (mut ps, mut ls) = (BTreeSet::new(), BTreeSet::new());
+        e.collect_refs(&mut ps, &mut ls);
+        (ps, ls)
+    };
+    assert_eq!(refs(&expr), (BTreeSet::from([1]), BTreeSet::from([0, 1])));
+
+    let unchk = GenExpr::SysrootNum {
+        op: GenSysrootNumOp::UncheckedAdd,
+        ty: IntKind::U32,
+        lhs: bx(GenExpr::Param(1)),
+        rhs: bx(GenExpr::Lit(u32_v)),
+        guarded: true,
+    };
+    assert_eq!(unchk.node_count(), 3);
+    assert!(unchk.uses_unsafe() && unchk.ty(&params, &locals) == u32_t);
+
+    expr.remap_indices(&[None, Some(0)], &[Some(2), Some(0)]);
+    assert_eq!(refs(&expr), (BTreeSet::from([0]), BTreeSet::from([0, 2])));
+}
+
+#[test]
+fn gen_stmt_and_program_counts_unsafe_and_remap() {
+    let mut stmt = GenStmt::IfElse {
+        cond: GenExpr::Local(1),
+        then_body: vec![GenStmt::Assign { local: 0, expr: GenExpr::Param(1) }],
+        else_body: vec![GenStmt::HintUnreachable],
+    };
+    assert_eq!((stmt.stmt_count(), stmt.node_count(), stmt.uses_unsafe()), (3, 5, true));
+    let srefs = |s: &GenStmt| {
+        let (mut ps, mut ls) = (BTreeSet::new(), BTreeSet::new());
+        s.collect_refs(&mut ps, &mut ls);
+        (ps, ls)
+    };
+    assert_eq!(srefs(&stmt), (BTreeSet::from([1]), BTreeSet::from([0, 1])));
+    stmt.remap_indices(&[None, Some(0)], &[Some(3), Some(0)]);
+    assert_eq!(srefs(&stmt), (BTreeSet::from([0]), BTreeSet::from([0, 3])));
+
+    let u32_v = MirValue::Int { int_kind: IntKind::U32, bits: 1 };
+    let u32_t = GenType::Int(IntKind::U32);
+    let safe_if = GenStmt::IfElse {
+        cond: GenExpr::Lit(MirValue::Bool { value: true }),
+        then_body: vec![GenStmt::Assign { local: 0, expr: GenExpr::Param(0) }],
+        else_body: vec![GenStmt::Abort],
+    };
+    assert!(!safe_if.uses_unsafe());
+    let mut prog = generate_case(&GenConfig::default(), 0);
+    prog.is_unsafe = false;
+    prog.params = vec![GenParam { ty: u32_t, value: u32_v.clone() }];
+    prog.locals = vec![GenLocal { ty: u32_t, init: GenExpr::Lit(u32_v) }];
+    prog.body = vec![safe_if];
+    prog.ret_expr = GenExpr::Param(0);
+    assert_eq!((prog.total_stmt_count(), prog.node_count()), (3, 9));
+    assert!(!prog.has_syntactic_unsafe() && !prog.needs_unsafe());
+    prog.is_unsafe = true;
+    assert!(!prog.has_syntactic_unsafe() && prog.needs_unsafe());
+    prog.is_unsafe = false;
+    prog.body.push(GenStmt::HintUnreachable);
+    assert!(prog.has_syntactic_unsafe() && prog.needs_unsafe());
+}
