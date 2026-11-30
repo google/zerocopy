@@ -93,3 +93,155 @@ fn cargo_shortcut_handles_rlib_shared_target_paths_and_bin_required_features() {
     assert_result(&out_bo, 2, "", "");
     assert_eq!(rec_bo["phase"], "capture-tool", "{rec_bo}");
 }
+
+fn mk(root: &Path, dir: &str, tail: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let pkg = root.join(dir);
+    for (rel, body) in files {
+        let p = pkg.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    let name = dir.rsplit('/').next().unwrap();
+    let toml = if tail.starts_with("[workspace]") {
+        tail.to_owned()
+    } else {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{tail}")
+    };
+    std::fs::create_dir_all(pkg.join("proof")).unwrap();
+    std::fs::write(pkg.join("Cargo.toml"), toml).unwrap();
+    std::fs::write(pkg.join("proof/Spec.lean"), "-- placeholder\n").unwrap();
+    pkg
+}
+
+fn req(proj: &Path, pkg: &Path, tag: &str, args: &[&str]) -> serde_json::Value {
+    let ev = proj.join(tag);
+    let (out, rec) = run_cargo_shortcut_probe(proj, pkg, &ev, args);
+    assert_result(&out, 2, "", "");
+    assert_eq!(rec["phase"], "capture-tool", "{rec}");
+    serde_json::from_slice(&std::fs::read(ev.join("request.json")).unwrap()).unwrap()
+}
+
+fn bad(proj: &Path, pkg: &Path, tag: &str, args: &[&str], msg: &str) {
+    let (out, rec) = run_cargo_shortcut_probe(proj, pkg, &proj.join(tag), args);
+    assert_result(&out, 1, "", "");
+    assert_eq!(
+        (rec["status"].as_str(), rec["phase"].as_str()),
+        (Some("unsupported"), Some("cargo")),
+        "{rec}"
+    );
+    assert!(rec["detail"].as_str().unwrap_or_default().contains(msg), "{rec}");
+}
+
+#[test]
+fn cargo_shortcut_rejects_unsupported_and_multi_target_layouts() {
+    let proj = tempfile::tempdir().unwrap();
+    let p = proj.path();
+    let _m = mk(p, "ws/m", "", &[("src/lib.rs", "")]);
+    let cases = [
+        ("ws", "[workspace]\nmembers = [\"m\"]\n", &[][..], "virtual workspace"),
+        ("pm", "[lib]\nproc-macro = true\n", &[("src/lib.rs", "")][..], "procedural macros"),
+        ("bs", "", &[("src/lib.rs", ""), ("build.rs", "fn main() {}\n")][..], "build scripts"),
+        ("cd", "[lib]\ncrate-type = [\"cdylib\"]\n", &[("src/lib.rs", "")][..], "single library"),
+        ("two", "", &[("src/lib.rs", ""), ("src/main.rs", "fn main() {}\n")][..], "explicit"),
+    ];
+    for (i, (dir, tail, files, msg)) in cases.into_iter().enumerate() {
+        let pkg = mk(p, dir, tail, files);
+        bad(p, &pkg, &format!("ev-u{i}"), &[], msg);
+    }
+}
+
+#[test]
+fn cargo_shortcut_selects_bin_benches_lib_and_rejects_escape_and_ws_cfg() {
+    let proj = tempfile::tempdir().unwrap();
+    let p = proj.path();
+    let bt = "[[bin]]\nname=\"hyphen-bin\"\npath=\"src/main.rs\"\n";
+    let bin = mk(
+        p,
+        "hyphen-bin",
+        bt,
+        &[("src/main.rs", "fn main() {}\n"), ("benches/sub/h.rs", ""), ("examples/sub/h.rs", "")],
+    );
+    let rb = req(p, &bin, "ev-bin", &["--panic", "abort", "--overflow-checks"]);
+    assert_eq!(rb["compilation"]["crate_type"], "bin");
+    assert_eq!(rb["compilation"]["crate_name"], "hyphen_bin");
+    assert_eq!(rb["compilation"]["panic"], "abort");
+    assert_eq!(rb["compilation"]["overflow_checks"], true);
+    assert_eq!(rb["compilation"]["source_files"], serde_json::json!(["src/main.rs"]));
+
+    for (dir, root, other) in [
+        ("bench_lib", "benches/lib.rs", "benches/o.rs"),
+        ("ex_lib", "examples/lib.rs", "examples/o.rs"),
+    ] {
+        let pkg = mk(
+            p,
+            dir,
+            &format!("[lib]\npath=\"{root}\"\n"),
+            &[(root, ""), (other, "fn main() {}\n")],
+        );
+        let r = req(p, &pkg, &format!("ev-{dir}"), &[]);
+        assert_eq!(r["compilation"]["crate_root"], root);
+        assert_eq!(r["compilation"]["source_files"], serde_json::json!([root]));
+    }
+
+    std::fs::write(p.join("escape.rs"), "").unwrap();
+    let esc = mk(p, "esc", "[lib]\npath=\"../escape.rs\"\n", &[]);
+    let (oe, re) = run_cargo_shortcut_probe(p, &esc, &p.join("ev-esc"), &[]);
+    assert_result(&oe, 1, "", "");
+    assert_eq!(
+        (re["status"].as_str(), re["phase"].as_str()),
+        (Some("unsupported"), Some("request"))
+    );
+    assert!(re["detail"].as_str().unwrap_or_default().contains("empty compilation"), "{re}");
+
+    let mem = mk(p, "sib/mem", "workspace = \"../ws\"\n", &[("src/lib.rs", "")]);
+    std::fs::create_dir_all(p.join("sib/ws/.cargo")).unwrap();
+    std::fs::write(p.join("sib/ws/Cargo.toml"), "[workspace]\nmembers = [\"../mem\"]\n").unwrap();
+    std::fs::write(p.join("sib/ws/.cargo/config.toml"), "[build]\nrustflags = []\n").unwrap();
+    bad(p, &mem, "ev-wcfg", &[], "table [build]");
+}
+
+#[test]
+fn cargo_shortcut_resolves_all_no_default_transitive_and_required_features() {
+    let proj = tempfile::tempdir().unwrap();
+    let p = proj.path();
+    let toml = "[[bin]]\nname=\"app\"\npath=\"src/main.rs\"\nrequired-features=[\"a\",\"c\"]\n\
+         [features]\ndefault=[\"a\"]\na=[\"b\"]\nb=[]\nc=[]\n";
+    let pkg = mk(p, "feat_pkg", toml, &[("src/main.rs", "fn main() {}\n")]);
+    bad(p, &pkg, "ev-f0", &["--no-default-features"], "requires Cargo feature `a`");
+    bad(p, &pkg, "ev-f1", &["--no-default-features", "--features", "a"], "Cargo feature `c`");
+    for (tag, args, want) in [
+        ("ev-f2", &["--no-default-features", "--features", "a, c"][..], &["a", "b", "c"][..]),
+        ("ev-f3", &["--all-features"][..], &["a", "b", "c", "default"][..]),
+    ] {
+        let r = req(p, &pkg, tag, args);
+        let exp: Vec<_> = want.iter().map(|f| format!("feature=\"{f}\"")).collect();
+        assert_eq!(r["compilation"]["cfg"], serde_json::json!(exp));
+    }
+}
+
+#[test]
+fn cargo_shortcut_rejects_dependencies_and_invalid_feature_specs() {
+    let proj = tempfile::tempdir().unwrap();
+    let p = proj.path();
+    let _dep = mk(p, "dep", "[features]\nstd = []\n", &[("src/lib.rs", "")]);
+    let ot = "[dependencies]\ndep={path=\"../dep\",optional=true}\n\
+         [features]\nuse_d=[\"dep:dep\"]\nsub=[\"dep/std\"]\nweak=[\"dep?/std\"]\n";
+    let opt = mk(p, "opt", ot, &[("src/lib.rs", "")]);
+    let rw = req(p, &opt, "ev-weak", &["--features", "weak"]);
+    assert_eq!(rw["compilation"]["cfg"], serde_json::json!(["feature=\"weak\""]));
+    for (i, (dir, tail, args, msg)) in [
+        ("reg", "[dependencies]\ndep={path=\"../dep\"}\n", &[][..], "dependency-free"),
+        ("bld", "[build-dependencies]\ndep={path=\"../dep\"}\n", &[][..], "dependency-free"),
+        ("opt", "", &["--features", "use_d"][..], "activates dependency `dep`"),
+        ("opt", "", &["--features", "sub"][..], "activates dependency `dep`"),
+        ("opt", "", &["--features", "dep:dep"][..], "cannot activate dependency feature"),
+        ("opt", "", &["--features", "nope"][..], "does not have feature `nope`"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pkg =
+            if tail.is_empty() { opt.clone() } else { mk(p, dir, tail, &[("src/lib.rs", "")]) };
+        bad(p, &pkg, &format!("ev-d{i}"), args, msg);
+    }
+}
