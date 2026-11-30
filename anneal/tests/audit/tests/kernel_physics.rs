@@ -82,7 +82,13 @@ const ALLOWED_QUOT_SOUND_ENTRIES: &[(&str, &str)] = &[
 ///   `ownedValidInMem`/`ownedValidInMemList`), adding `nestedOwnedWalkSpansV2`/
 ///   `nestedOwnedWalkSpansListV2`, and factoring `recEnterBufV2` (`+12` net
 ///   from `287`, exact bundled count verified by `kernel_physics_census.lean`).
-const MAX_SPARSE_CASES_ON: usize = 301;
+/// - `301 -> 499`: bundling `Anneal.ElfX86.*`, `Anneal.ElfAArch64.*`,
+///   `Anneal.Hybrid.ExtGateKit`, and their transitive dependencies
+///   (`Anneal.Backend.*`, `Anneal.Core.SpecRealizability`, `Anneal.Hybrid`) in
+///   `theory/bundle-manifest.json` (`+198` match splitters across the 18 newly
+///   bundled modules, exact bundled count verified by
+///   `kernel_physics_census.lean`).
+const MAX_SPARSE_CASES_ON: usize = 499;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()

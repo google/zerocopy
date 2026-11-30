@@ -34,6 +34,26 @@
       "sha256": "101e10211324ef455c79722c9901717945ba373770d01aa4c095ef413de7856d"
     },
     {
+      "path": "theory/Anneal/Backend.lean",
+      "sha256": "9927b32bed75ea32c014d195623ae6d673e635db83582cf987cdf65f3a24fb4f"
+    },
+    {
+      "path": "theory/Anneal/Backend/CongruenceDagCtx.lean",
+      "sha256": "b2f9884a90e6e7bd0ca73a54a94253743c4803dd6135a79f681f88d5fc7b7e49"
+    },
+    {
+      "path": "theory/Anneal/Backend/CtxFact.lean",
+      "sha256": "0376562bcf51392c10c8463bbb1eb5d5a8b30aae7d3263f8cd9c0739bf0dcda9"
+    },
+    {
+      "path": "theory/Anneal/Backend/PassRefines.lean",
+      "sha256": "ba0b7f191c7719fd271537f083c87346091cda2e344f5ff756a9af1e52c31c6c"
+    },
+    {
+      "path": "theory/Anneal/Backend/Rules.lean",
+      "sha256": "56c2b7444e83108676c1ab660c7275ef764782fc0b06c1f243e3cdebce003a96"
+    },
+    {
       "path": "theory/Anneal/BitTrieLrat.lean",
       "sha256": "1eb35e47d6ffde41c969f2c52f48467f73fb48755a50e8be26a678d0d36da98a"
     },
@@ -58,8 +78,52 @@
       "sha256": "fea13f20ec00dceece4ed7a09183411442ab7e23e934093b75aa083e21e5f744"
     },
     {
+      "path": "theory/Anneal/Core/SpecRealizability.lean",
+      "sha256": "fee419257d164b1ffde172965ab756b9f8f5b58e01cd5bf2a1170f3f65757911"
+    },
+    {
       "path": "theory/Anneal/CppEquiv.lean",
       "sha256": "12e84a6dfa0aa34c72d1130f2091a128941b4c1a407e00a4f098115a2e212b5b"
+    },
+    {
+      "path": "theory/Anneal/ElfAArch64.lean",
+      "sha256": "431636949e501a0a5580560bdb0cca5122b64ae960c1229ff39fa7554e217bcf"
+    },
+    {
+      "path": "theory/Anneal/ElfAArch64/AbiAndStride.lean",
+      "sha256": "f2765922085bcc7efcee2612fda7e67faf6648eebe9f14577a4ced59f531e550"
+    },
+    {
+      "path": "theory/Anneal/ElfAArch64/Decode.lean",
+      "sha256": "86d5b1bc3a4ad437b4bf6584a600c90a85919aacc684e387a75766c783b66fa4"
+    },
+    {
+      "path": "theory/Anneal/ElfAArch64/ProgramHdrsAndCt.lean",
+      "sha256": "d200f784850965fbc5ba33cde02bf3b5e72f6ef899c5d2eb02a36537734a8b07"
+    },
+    {
+      "path": "theory/Anneal/ElfAArch64/RelocAndElf.lean",
+      "sha256": "15034d6c872295d1f07636ee228b58a014676917a51d69e0e9ccfe3129c3ac92"
+    },
+    {
+      "path": "theory/Anneal/ElfX86.lean",
+      "sha256": "7b35bc75ed655666f87dc5f18adb72639595a9bb6f59724ec14d77af75ae6d81"
+    },
+    {
+      "path": "theory/Anneal/ElfX86/DeadFlagAndSfi.lean",
+      "sha256": "7633fade78743db9c535ea955d7da258a9a6058a88666fc35870e450170a8e8c"
+    },
+    {
+      "path": "theory/Anneal/ElfX86/PrefixDecode.lean",
+      "sha256": "9959654e90ab73fc52e76d47032a24bbb7ad781302b986ad1422490fa91b2feb"
+    },
+    {
+      "path": "theory/Anneal/ElfX86/ProgramHdrsAndCt.lean",
+      "sha256": "6cfacb2eae70a8b6e6d62c9ce5c3087153011b47c9391c74124004142b8f22a6"
+    },
+    {
+      "path": "theory/Anneal/ElfX86/RelocAndElf.lean",
+      "sha256": "7ebb7fea35ef77f781c012fb1ddfd26ffc8bb3fb6fc3e60dcd81c88445fb82e9"
     },
     {
       "path": "theory/Anneal/Firewall.lean",
@@ -76,6 +140,14 @@
     {
       "path": "theory/Anneal/Framework/StepWp.lean",
       "sha256": "ddd07897cd8fb07d6447741271db0dfd514f37103ac500ef63503f58f630e524"
+    },
+    {
+      "path": "theory/Anneal/Hybrid.lean",
+      "sha256": "b53ccf4d6bd09c61a5b7ea05087c349ea26feee1f300086788ff59c9f3187912"
+    },
+    {
+      "path": "theory/Anneal/Hybrid/ExtGateKit.lean",
+      "sha256": "425081635dcc6c60cb9d4ebdf7506ac57ba987dc75b7259f3e380e1677a230a2"
     },
     {
       "path": "theory/Anneal/InitLemmas.lean",
