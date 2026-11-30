@@ -98,6 +98,24 @@ theorem findAllocation_allocId_eq {aid : AllocId} :
       rw [hEq] at h
       exact findAllocation_allocId_eq h
 
+/-- `findAllocation` returns the head allocation when its id matches. -/
+theorem findAllocation_cons_eq {aid : AllocId} {x : Allocation}
+    {xs : List Allocation} (h : Nat.beq x.allocId aid = true) :
+    findAllocation aid (x :: xs) = some x := by
+  change (if Nat.beq x.allocId aid then some x
+    else findAllocation aid xs) = some x
+  rw [h]
+  rfl
+
+/-- `findAllocation` skips a head allocation whose id is boolean-unequal. -/
+theorem findAllocation_cons_ne_beq {aid : AllocId} {x : Allocation}
+    {xs : List Allocation} (h : Nat.beq x.allocId aid = false) :
+    findAllocation aid (x :: xs) = findAllocation aid xs := by
+  change (if Nat.beq x.allocId aid then some x
+    else findAllocation aid xs) = findAllocation aid xs
+  rw [h]
+  rfl
+
 /-- `findAllocation` skips a head allocation with a different id. -/
 theorem findAllocation_cons_ne {aid : AllocId} {x : Allocation}
     {xs : List Allocation} (hNe : x.allocId ≠ aid) :
@@ -107,6 +125,57 @@ theorem findAllocation_cons_ne {aid : AllocId} {x : Allocation}
   cases hEq : Nat.beq x.allocId aid with
   | false => rfl
   | true => exact False.elim (hNe (Nat.eq_of_beq_eq_true hEq))
+
+/-- `replaceAllocation` replaces the head allocation when its id matches. -/
+theorem replaceAllocation_cons_eq {a' x : Allocation}
+    {xs : List Allocation} (h : Nat.beq x.allocId a'.allocId = true) :
+    replaceAllocation a' (x :: xs) = a' :: xs := by
+  change (if Nat.beq x.allocId a'.allocId then a' :: xs
+    else x :: replaceAllocation a' xs) = a' :: xs
+  rw [h]
+  rfl
+
+/-- `replaceAllocation` skips a head allocation whose id is boolean-unequal. -/
+theorem replaceAllocation_cons_ne {a' x : Allocation}
+    {xs : List Allocation} (h : Nat.beq x.allocId a'.allocId = false) :
+    replaceAllocation a' (x :: xs) = x :: replaceAllocation a' xs := by
+  change (if Nat.beq x.allocId a'.allocId then a' :: xs
+    else x :: replaceAllocation a' xs) = x :: replaceAllocation a' xs
+  rw [h]
+  rfl
+
+/-- `findAllocation` skips any prefix whose allocation ids are strictly below
+`aid`. -/
+theorem findAllocation_append_of_lt {aid : AllocId}
+    {pref ext : List Allocation}
+    (hLt : ∀ a, a ∈ pref → a.allocId < aid) :
+    findAllocation aid (pref ++ ext) = findAllocation aid ext := by
+  induction pref with
+  | nil => rfl
+  | cons x xs ih =>
+    have hNe : x.allocId ≠ aid := Nat.ne_of_lt (hLt x (.head _))
+    dsimp only [List.cons_append]
+    rw [findAllocation_cons_ne hNe]
+    exact ih (fun a ha => hLt a (.tail _ ha))
+
+/-- `replaceAllocation` skips any prefix whose allocation ids are strictly below
+`a'.allocId`. -/
+theorem replaceAllocation_append_of_lt {a' : Allocation}
+    {pref ext : List Allocation}
+    (hLt : ∀ a, a ∈ pref → a.allocId < a'.allocId) :
+    replaceAllocation a' (pref ++ ext) = pref ++ replaceAllocation a' ext := by
+  induction pref with
+  | nil => rfl
+  | cons x xs ih =>
+    have hBeq : Nat.beq x.allocId a'.allocId = false := by
+      cases hEq : Nat.beq x.allocId a'.allocId with
+      | false => rfl
+      | true =>
+        exact False.elim
+          (Nat.ne_of_lt (hLt x (.head _)) (Nat.eq_of_beq_eq_true hEq))
+    dsimp only [List.cons_append]
+    rw [replaceAllocation_cons_ne hBeq]
+    exact congrArg (x :: ·) (ih (fun a ha => hLt a (.tail _ ha)))
 
 /-- Appending allocations preserves any lookup that already succeeds in `xs`. -/
 theorem findAllocation_append_left {aid : AllocId} :
@@ -198,10 +267,61 @@ theorem mem_replaceAllocation_ids {a' : Allocation} {ids : List AllocId} :
       | tail _ hr =>
         exact mem_replaceAllocation_ids (fun c hc => hl c (.tail _ hc)) a hr
 
-/-- Every allocation in `entryMemoryWithCaller cm` has id strictly below
+/-- `writeBytes` preserves membership of all allocation ids in `ids`. -/
+theorem writeBytes_allocIds {ids : List AllocId} {m m' : MemoryState}
+    {place : MemPlace} {al : Nat} {bs : List AllocByte}
+    (h : writeBytes m place al bs = .ok m')
+    (hm : ∀ b, b ∈ m.allocations → b.allocId ∈ ids) :
+    ∀ b, b ∈ m'.allocations → b.allocId ∈ ids := by
+  unfold writeBytes at h
+  cases hF : findAllocation place.allocId m.allocations with
+  | none => rw [hF] at h; cases h
+  | some alloc =>
+    rw [hF] at h
+    dsimp only at h
+    cases hEmpty : bs.length.beq 0 with
+    | true =>
+      rw [hEmpty] at h
+      cases hAl : (!isAligned alloc place.offset al) with
+      | true => rw [hAl] at h; cases h
+      | false => rw [hAl] at h; cases h; exact hm
+    | false =>
+      rw [hEmpty] at h
+      cases hChk : (!alloc.live || !isInBounds alloc place.offset bs.length ||
+          !isAligned alloc place.offset al) with
+      | true => rw [hChk] at h; cases h
+      | false =>
+        rw [hChk] at h
+        cases hMut : alloc.mutability with
+        | shared => rw [hMut] at h; cases h
+        | «mut» =>
+          rw [hMut] at h
+          cases h
+          exact mem_replaceAllocation_ids hm
+
+/-- `storeIndirectV2` preserves membership of all allocation ids in `ids`. -/
+theorem storeIndirectV2_allocIds {ids : List AllocId} {m m' : MemoryState}
+    {ty : MirTy} {place : MemPlace} {v : Val}
+    (h : storeIndirectV2 m ty place v = .ok m')
+    (hm : ∀ b, b ∈ m.allocations → b.allocId ∈ ids) :
+    ∀ b, b ∈ m'.allocations → b.allocId ∈ ids := by
+  unfold storeIndirectV2 at h
+  cases hLay : layoutOfTyV2 ty with
+  | none => rw [hLay] at h; cases h
+  | some lay =>
+    rw [hLay] at h
+    dsimp only at h
+    cases hEnc : encodeValV2 profileV2TargetEndian ty v with
+    | error _ => rw [hEnc] at h; cases h
+    | ok bs =>
+      rw [hEnc] at h
+      dsimp only at h
+      exact writeBytes_allocIds h hm
+
+/-- Every allocation in `cm.allocations` has id strictly below
 `(entryMemoryWithCaller cm).nextAllocId`. -/
 theorem entry_allocId_lt (cm : CallerMemory) :
-    ∀ a, a ∈ (entryMemoryWithCaller cm).allocations →
+    ∀ a, a ∈ cm.allocations →
       a.allocId < (entryMemoryWithCaller cm).nextAllocId := by
   intro a ha
   have hLe : a.allocId ≤ maxAllocAndProvId cm.allocations :=
@@ -209,6 +329,68 @@ theorem entry_allocId_lt (cm : CallerMemory) :
   change a.allocId <
     Nat.max entryMemory.nextAllocId (maxAllocAndProvId cm.allocations + 1)
   exact Nat.lt_of_lt_of_le (Nat.lt_succ_of_le hLe) (nat_le_max_right _ _)
+
+/-- Every allocation in `cm.allocations` has id strictly below
+`(entryMemoryWithCaller cm).nextAllocId + k`. -/
+theorem entry_allocId_lt_add (cm : CallerMemory) (k : Nat) :
+    ∀ a, a ∈ cm.allocations →
+      a.allocId < (entryMemoryWithCaller cm).nextAllocId + k :=
+  fun a ha => Nat.lt_of_lt_of_le (entry_allocId_lt cm a ha) (Nat.le_add_right _ k)
+
+/-- `findAllocation` at `(entryMemoryWithCaller cm).nextAllocId + k` skips
+`cm.allocations`. -/
+theorem findAllocation_append_entry_nid {cm : CallerMemory}
+    {ext : List Allocation} (k : Nat) :
+    findAllocation ((entryMemoryWithCaller cm).nextAllocId + k)
+        (cm.allocations ++ ext) =
+      findAllocation ((entryMemoryWithCaller cm).nextAllocId + k) ext :=
+  findAllocation_append_of_lt (entry_allocId_lt_add cm k)
+
+/-- `replaceAllocation` at `(entryMemoryWithCaller cm).nextAllocId + k` skips
+`cm.allocations`. -/
+theorem replaceAllocation_append_entry_nid {cm : CallerMemory}
+    {a' : Allocation} {ext : List Allocation} {k : Nat}
+    (hId : a'.allocId = (entryMemoryWithCaller cm).nextAllocId + k) :
+    replaceAllocation a' (cm.allocations ++ ext) =
+      cm.allocations ++ replaceAllocation a' ext :=
+  replaceAllocation_append_of_lt
+    (fun x hx => hId ▸ entry_allocId_lt_add cm k x hx)
+
+/-- Membership in `allocIdsOf l` witnesses a matching element of `l`. -/
+theorem mem_allocIdsOf_inv {s : AllocId} :
+    ∀ {l : List Allocation}, s ∈ allocIdsOf l → ∃ a, a ∈ l ∧ a.allocId = s
+  | [], h => by cases h
+  | a :: rest, h => by
+    cases h with
+    | head _ => exact ⟨a, .head rest, rfl⟩
+    | tail _ hIn =>
+      let ⟨b, hb, hEq⟩ := mem_allocIdsOf_inv hIn
+      exact ⟨b, .tail a hb, hEq⟩
+
+/-- `natNotElem x l = true` whenever every element of `l` is strictly below
+`x`. -/
+theorem natNotElem_true_of_forall_lt {x : AllocId} :
+    ∀ {l : List AllocId}, (∀ s, s ∈ l → s < x) → natNotElem x l = true
+  | [], _ => rfl
+  | l0 :: ls, h => by
+    unfold natNotElem
+    have hNe : Nat.beq x l0 = false := by
+      cases hEq : Nat.beq x l0 with
+      | false => rfl
+      | true =>
+        have h1 := Nat.eq_of_beq_eq_true hEq
+        exact False.elim (Nat.lt_irrefl _ (h1 ▸ h l0 (.head ls)))
+    rw [hNe]
+    exact natNotElem_true_of_forall_lt (fun s hs => h s (.tail l0 hs))
+
+/-- `(entryMemoryWithCaller cm).nextAllocId + k` is absent from
+`allocIdsOf cm.allocations`. -/
+theorem natNotElem_entry_callerIds (cm : CallerMemory) (k : Nat) :
+    natNotElem ((entryMemoryWithCaller cm).nextAllocId + k)
+      (allocIdsOf cm.allocations) = true :=
+  natNotElem_true_of_forall_lt (fun _ hs =>
+    let ⟨a, ha, hEq⟩ := mem_allocIdsOf_inv hs
+    hEq ▸ entry_allocId_lt_add cm k a ha)
 
 /-- Appending an allocation with id `n` preserves the `< nextAllocId` invariant
 with successor bound `n + 1`. -/
@@ -363,6 +545,104 @@ theorem extractCallerMemory_append {cm : CallerMemory} {n : Nat}
       intro a ha
       rw [findAllocation_append_left (hSelf a ha)]
     rw [extractCallerAllocations_of_found _ allocs hApp]
+
+/-- `calleeLiveAllocations` distributes over list append. -/
+theorem calleeLiveAllocations_append (cIds fIds : List AllocId) :
+    ∀ l1 l2 : List Allocation,
+      calleeLiveAllocations cIds fIds (l1 ++ l2) =
+        calleeLiveAllocations cIds fIds l1 ++
+          calleeLiveAllocations cIds fIds l2
+  | [], _ => rfl
+  | a :: rest, l2 => by
+    change (if (a.live && Mutability.beq a.mutability .mut &&
+        natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+        a :: calleeLiveAllocations cIds fIds (rest ++ l2)
+      else calleeLiveAllocations cIds fIds (rest ++ l2)) =
+      (if (a.live && Mutability.beq a.mutability .mut &&
+        natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+        a :: calleeLiveAllocations cIds fIds rest
+      else calleeLiveAllocations cIds fIds rest) ++
+        calleeLiveAllocations cIds fIds l2
+    cases (a.live && Mutability.beq a.mutability .mut &&
+        natNotElem a.allocId cIds && natNotElem a.allocId fIds) with
+    | true =>
+      exact congrArg (a :: ·) (calleeLiveAllocations_append cIds fIds rest l2)
+    | false =>
+      exact calleeLiveAllocations_append cIds fIds rest l2
+
+/-- `calleeLiveAllocations` keeps a live mutable non-caller non-frame head. -/
+theorem calleeLiveAllocations_cons_keep {cIds fIds : List AllocId}
+    {a : Allocation} {rest : List Allocation}
+    (hLive : a.live = true) (hC : natNotElem a.allocId cIds = true)
+    (hF : natNotElem a.allocId fIds = true)
+    (hMut : a.mutability = .mut := by rfl) :
+    calleeLiveAllocations cIds fIds (a :: rest) =
+      a :: calleeLiveAllocations cIds fIds rest := by
+  change (if (a.live && Mutability.beq a.mutability .mut &&
+      natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+      a :: calleeLiveAllocations cIds fIds rest
+    else calleeLiveAllocations cIds fIds rest) = _
+  rw [hLive, hMut, hC, hF]; rfl
+
+/-- `calleeLiveAllocations` drops a dead head allocation. -/
+theorem calleeLiveAllocations_cons_dead {cIds fIds : List AllocId}
+    {a : Allocation} {rest : List Allocation} (hLive : a.live = false) :
+    calleeLiveAllocations cIds fIds (a :: rest) =
+      calleeLiveAllocations cIds fIds rest := by
+  change (if (a.live && Mutability.beq a.mutability .mut &&
+      natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+      a :: calleeLiveAllocations cIds fIds rest
+    else calleeLiveAllocations cIds fIds rest) = _
+  rw [hLive]; rfl
+
+/-- `calleeLiveAllocations` drops a shared (`.rodata`) head allocation. -/
+theorem calleeLiveAllocations_cons_shared {cIds fIds : List AllocId}
+    {a : Allocation} {rest : List Allocation} (hMut : a.mutability = .shared) :
+    calleeLiveAllocations cIds fIds (a :: rest) =
+      calleeLiveAllocations cIds fIds rest := by
+  change (if (a.live && Mutability.beq a.mutability .mut &&
+      natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+      a :: calleeLiveAllocations cIds fIds rest
+    else calleeLiveAllocations cIds fIds rest) = _
+  rw [hMut, show Mutability.beq .shared .mut = false from rfl,
+    Bool.and_false, Bool.false_and, Bool.false_and]; rfl
+
+/-- `calleeLiveAllocations` drops a head allocation owned by the returning
+frame. -/
+theorem calleeLiveAllocations_cons_frame {cIds fIds : List AllocId}
+    {a : Allocation} {rest : List Allocation}
+    (hF : natNotElem a.allocId fIds = false) :
+    calleeLiveAllocations cIds fIds (a :: rest) =
+      calleeLiveAllocations cIds fIds rest := by
+  change (if (a.live && Mutability.beq a.mutability .mut &&
+      natNotElem a.allocId cIds && natNotElem a.allocId fIds) = true then
+      a :: calleeLiveAllocations cIds fIds rest
+    else calleeLiveAllocations cIds fIds rest) = _
+  rw [hF, Bool.and_false]; rfl
+
+/-- A callee `.shared` (`.rodata`) allocation prepended to caller memory is not
+caller-visible on return. -/
+theorem extractReturnMemoryV2_cons_shared {cm : CallerMemory} {n : Nat}
+    {a : Allocation} {locals : List LocalSlot} (hA : a.mutability = .shared) :
+    extractReturnMemoryV2 cm ⟨n, a :: cm.allocations⟩ locals =
+      extractCallerMemory cm ⟨n, a :: cm.allocations⟩ := by
+  unfold extractReturnMemoryV2
+  rw [calleeLiveAllocations_cons_shared hA,
+    calleeLiveAllocations_nil_of_sub (fun _ hb => mem_allocIdsOf hb),
+    List.append_nil]
+
+/-- On return from `cm.allocations ++ ext`, the caller-visible memory is `cm`
+followed by the live callee allocations in `ext`. -/
+theorem extractReturnMemoryV2_append {cm : CallerMemory} {nid' : Nat}
+    {ext : List Allocation} {locals : List LocalSlot}
+    (hCM : validCallerMemory cm = true) :
+    extractReturnMemoryV2 cm ⟨nid', cm.allocations ++ ext⟩ locals =
+      ⟨cm.allocations ++ calleeLiveAllocations (allocIdsOf cm.allocations)
+        (frameLocalAllocIds locals) ext⟩ := by
+  unfold extractReturnMemoryV2
+  rw [extractCallerMemory_append ext hCM, calleeLiveAllocations_append,
+    calleeLiveAllocations_nil_of_sub (fun _ ha => mem_allocIdsOf ha)]
+  rfl
 
 /-- `extractCallerMemory` ignores a fresh allocation prepended ahead of the
 caller's allocations. -/

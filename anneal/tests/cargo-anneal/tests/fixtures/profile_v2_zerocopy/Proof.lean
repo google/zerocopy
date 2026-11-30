@@ -11,57 +11,14 @@ import Init.SimpLemmas
 import Init.Data.List.Basic
 import Expected
 import Anneal.MirWp.V2Memory
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
 
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
 
 /-! ## Problem-Specific Helpers & Shared `split_at_unchecked` Correctness -/
-
-/-! ## Profile v2 Return Memory -/
-
-theorem natNotElem_false_of_mem {x : Nat} {xs : List Nat}
-    (h : x ∈ xs) : natNotElem x xs = false := by
-  induction h with
-  | head _ =>
-    unfold natNotElem
-    rw [Nat.beq_refl]
-    rfl
-  | tail _ _ ih =>
-    unfold natNotElem
-    rw [ih, Bool.and_false]
-
-theorem mem_allocIdsOf {a : Allocation} {l : List Allocation}
-    (h : a ∈ l) : a.allocId ∈ allocIdsOf l := by
-  induction h with
-  | head _ => unfold allocIdsOf; exact .head _
-  | tail _ _ ih => unfold allocIdsOf; exact .tail _ ih
-
-/-- No allocation whose id the caller already owns is a callee allocation. -/
-theorem calleeLive_nil_of_sub {ids f : List AllocId} :
-    ∀ {l : List Allocation}, (∀ a, a ∈ l → a.allocId ∈ ids) →
-      calleeLiveAllocations ids f l = []
-  | [], _ => rfl
-  | a :: _, h => by
-    unfold calleeLiveAllocations
-    rw [natNotElem_false_of_mem (h a (.head _)), Bool.and_false,
-      Bool.false_and]
-    exact calleeLive_nil_of_sub (fun b hb => h b (.tail _ hb))
-
-/-- If the call created no allocation outside the caller's ids, the Profile v2
-return memory is exactly the updated caller memory. -/
-theorem extractReturnMemoryV2_eq {cm : CallerMemory} {mem : MemoryState}
-    (locals : List LocalSlot)
-    (h : ∀ a, a ∈ mem.allocations → a.allocId ∈ allocIdsOf cm.allocations) :
-    extractReturnMemoryV2 cm mem locals = extractCallerMemory cm mem := by
-  unfold extractReturnMemoryV2
-  rw [calleeLive_nil_of_sub h, List.append_nil]
-
-theorem extractReturnMemoryV2_entry (cm : CallerMemory)
-    (locals : List LocalSlot) :
-    extractReturnMemoryV2 cm (entryMemoryWithCaller cm) locals =
-      extractCallerMemory cm (entryMemoryWithCaller cm) :=
-  extractReturnMemoryV2_eq locals (fun _ ha => mem_allocIdsOf ha)
 
 theorem initLocalsLoop_body0 (ptrAid : Option AllocId) (ptrOff : UInt64) (len : UInt64)
     (midBits : BitVec 128) :
@@ -446,13 +403,10 @@ theorem split_at_shared_correct (q : Query)
       apply execOutcomeStateV2_step (by rfl)
       -- bb2 term: return_
       apply execOutcomeStateV2_done (by
-        dsimp only [evalStepV2, activeFrameBody, attachCallers, List.cons_append,
-            List.nil_append, entryProgForBody, Captured.program, Captured.body_0,
-          Trusted.MirSemantics.getElem?]
-        rw [evalTerminatorV2_return_ok (by rfl) (by rfl) (by rfl) (by rfl) hStay
-          (by dsimp only [refsValidInMem, refsValidInMemList]; rw [hRefValidL, hRefValidR]; rfl)
-          hDisjOut, extractReturnMemoryV2_entry, hExt]
-        rfl)
+        exact evalStepV2_return_entry_ok hCM rfl rfl rfl rfl rfl rfl rfl rfl
+          hStay
+          (by dsimp only [refsValidInMem, refsValidInMemList, argValues, m]; rw [hRefValidL, hRefValidR]; rfl)
+          hDisjOut)
       rfl
     have hRes := spec_and_behaviorV2_of_exec_eq hExec
     rw [← hQ] at hRes

@@ -449,6 +449,67 @@ theorem evalTerminatorV2_return_ok_of_retMem {body : Body} {bb : BasicBlock}
   rw [evalTerminatorV2_return_ok_of_noRodata hTerm hCleanup hRetTy hRetSlot
     hNoRodata hStay hValid hDisj, hRet]
 
+/-- Evaluate `TerminatorKind.return_` when every allocation id in `mem` already
+belongs to `callerMem.allocations`. -/
+theorem evalTerminatorV2_return_ok_of_sub {body : Body} {bb : BasicBlock}
+    {frame : FrameState} {mem : MemoryState} {callerMem : CallerMemory}
+    {retTy : MirTy} {retVal : Val} {ps : PanicStrategy} {hLocal oc : Bool}
+    (hTerm : bb.terminator = .return_)
+    (hCleanup : bb.cleanup = false)
+    (hRetTy : Trusted.MirSemantics.getElem? body.locals 0 = some retTy)
+    (hRetSlot : Trusted.MirSemantics.getElem? frame.locals 0 =
+      some (.immediate (some retVal)))
+    (hNoRodata : hasEscapingRodataPtr callerMem mem retTy retVal = false)
+    (hStay : refsStayInCallerMem callerMem retTy retVal = true)
+    (hValid : refsValidInMem mem retTy retVal = true)
+    (hDisj : spansPairwiseDisjoint (valueAccessSpans mem retTy retVal) = true)
+    (hIds : ∀ a, a ∈ mem.allocations →
+      a.allocId ∈ allocIdsOf callerMem.allocations) :
+    evalTerminatorV2 body bb frame mem callerMem ps hLocal oc =
+      .done (.returned ⟨retVal, extractCallerMemory callerMem mem⟩) :=
+  evalTerminatorV2_return_ok_of_retMem hTerm hCleanup hRetTy hRetSlot hNoRodata
+    hStay hValid hDisj (extractReturnMemoryV2_of_sub _ hIds)
+
+/-- `getElem? xs xs.length = none` for any list `xs`. -/
+theorem getElem?_length_none {α : Type} :
+    ∀ xs : List α, Trusted.MirSemantics.getElem? xs xs.length = none
+  | [] => rfl
+  | _ :: rest => getElem?_length_none rest
+
+/-- Single-frame statement step parameterized by an explicit `State`. -/
+theorem evalStepV2_stmt_single {p : Program} {s : State} {frame : FrameState}
+    {body : Body} {bb : BasicBlock} {stmt : StatementKind}
+    (hF : s.frames = [frame])
+    (hB : activeFrameBody p frame = some body)
+    (hBB :
+      Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb)
+    (hSt :
+      Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx = some stmt) :
+    evalStepV2 p s = evalStatementV2 body frame s.mem s.callerMem stmt := by
+  unfold evalStepV2; rw [hF]; dsimp only; rw [hB]; dsimp only
+  rw [hBB]; dsimp only; rw [hSt]; rfl
+
+/-- Single-frame non-call terminator step parameterized by an explicit
+`State`. -/
+theorem evalStepV2_term_single {p : Program} {s : State} {frame : FrameState}
+    {body : Body} {bb : BasicBlock}
+    (hF : s.frames = [frame])
+    (hB : activeFrameBody p frame = some body)
+    (hBB :
+      Trusted.MirSemantics.getElem? body.basicBlocks frame.blockIdx = some bb)
+    (hEnd : frame.stmtIdx = bb.statements.length)
+    (hNotCall : isCallTerminatorV2 bb.terminator = false := by rfl) :
+    evalStepV2 p s =
+      evalTerminatorV2 body bb frame s.mem s.callerMem p.panicStrategy
+        p.hasLocalPanicHandler p.overflowChecks := by
+  unfold evalStepV2; rw [hF]; dsimp only; rw [hB]; dsimp only
+  rw [hBB]; dsimp only; rw [hEnd, getElem?_length_none, Nat.beq_refl]
+  revert hNotCall
+  cases bb.terminator with
+  | call _ _ _ _ _ => intro h; cases h
+  | callNe _ _ _ _ _ => intro h; cases h
+  | _ => intro _; rfl
+
 /-! ## Multi-Frame Steps, Calls, and Returns -/
 
 /-- A statement in the active frame steps above arbitrary caller frames. -/
@@ -649,6 +710,48 @@ theorem execProgV2_of_runsV2 {p : Program} {q : Query} {s₀ : State}
   let ⟨fuel, h⟩ := hRuns
   ⟨fuel, by unfold execProgV2; rw [hInit]; exact h⟩
 
+/-- Zero or more deterministic `evalStepV2` transitions from `s` to `s'`. -/
+inductive RunsToV2 (p : Program) : State → State → Prop where
+  | refl (s : State) : RunsToV2 p s s
+  | step {s s' s'' : State}
+      (hStep : evalStepV2 p s = .step s')
+      (hRest : RunsToV2 p s' s'') : RunsToV2 p s s''
+
+theorem runsToV2_trans {p : Program} {s1 s2 s3 : State}
+    (h1 : RunsToV2 p s1 s2) (h2 : RunsToV2 p s2 s3) :
+    RunsToV2 p s1 s3 := by
+  induction h1 with
+  | refl _ => exact h2
+  | step h _ ih => exact .step h (ih h2)
+
+theorem runsToV2_runsV2 {p : Program} {s1 s2 : State}
+    {post : TerminalOut → Prop} (h1 : RunsToV2 p s1 s2)
+    (h2 : RunsV2 p post s2) : RunsV2 p post s1 := by
+  induction h1 with
+  | refl _ => exact h2
+  | step h _ ih => exact runsV2_step h (ih h2)
+
+/-- Derive `WellFormedV2` from an entry state and any `RunsV2` derivation. -/
+theorem wellFormedV2_of_runsV2 {p : Program} {q : Query} {s₀ : State}
+    {post : TerminalOut → Prop} (hInit : initStateV2 p q = .ok s₀)
+    (hRuns : RunsV2 p post s₀) : WellFormedV2 p q := by
+  let ⟨_, hExec⟩ := hRuns
+  refine ⟨⟨s₀, hInit, fun _ _ => ⟨0, rfl⟩⟩, fun k hFault => ?_⟩
+  unfold ReachesResultV2 at hFault
+  rw [hInit] at hFault
+  let ⟨s, hReach, _, _, hEval⟩ := hFault
+  let ⟨fuel', hE⟩ := execOutcomeStateV2_of_reaches hExec hReach
+  cases fuel' with
+  | zero => exact False.elim hE
+  | succ f' =>
+    have hEval' : evalStepV2 p s = .fault k := hEval
+    change (match evalStepV2 p s with
+      | .step st' => execOutcomeStateV2 p post (fun _ => False) f' st'
+      | .done out => post out
+      | .fault _ => False) at hE
+    rw [hEval'] at hE
+    exact hE
+
 /-- Derive both `WellFormedV2` and exact `BehaviorV2` directly from an entry
 state and a `RunsV2` derivation. -/
 theorem wellFormed_and_behaviorV2_of_runsV2 {p : Program} {q : Query}
@@ -658,6 +761,16 @@ theorem wellFormed_and_behaviorV2_of_runsV2 {p : Program} {q : Query}
   let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit hRuns
   let ⟨hWf, hBeh, _⟩ := spec_and_behaviorV2_of_exec_eq hExec
   exact ⟨hWf, hBeh⟩
+
+/-- A program whose entry state runs deterministically to `out` has no other
+terminal behavior. -/
+theorem behaviorV2_eq_of_runsV2 {p : Program} {q : Query} {s₀ : State}
+    {out o : TerminalOut} (hInit : initStateV2 p q = .ok s₀)
+    (hRuns : RunsV2 p (fun o' => o' = out) s₀)
+    (hBeh : BehaviorV2 p q o) : o = out := by
+  let ⟨_, hExec⟩ := execProgV2_of_runsV2 hInit hRuns
+  let ⟨_, _, _, hPost⟩ := spec_and_behaviorV2_of_exec_eq hExec
+  exact (hPost (fun o' => o' = out) rfl).2 o hBeh
 
 end Anneal.MirWp
 
