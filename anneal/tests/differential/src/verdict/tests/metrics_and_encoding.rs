@@ -72,3 +72,162 @@ pub(super) fn scalar_range_validation_enforced() {
     );
     assert_eq!(IntKind::Isize.format_rust_literal((i64::MIN as u64) as u128), "isize::MIN");
 }
+
+#[test]
+fn int_kind_parses_all_widths_and_formats_scalars() {
+    let all = [
+        (IntKind::U8, "i8", false),
+        (IntKind::U16, "i16", false),
+        (IntKind::U32, "i32", false),
+        (IntKind::U64, "i64", false),
+        (IntKind::U128, "i128", false),
+        (IntKind::Usize, "isize", false),
+        (IntKind::I8, "i8", true),
+        (IntKind::I16, "i16", true),
+        (IntKind::I32, "i32", true),
+        (IntKind::I64, "i64", true),
+        (IntKind::I128, "i128", true),
+        (IntKind::Isize, "isize", true),
+    ];
+    for (kind, width, signed) in all {
+        assert_eq!(IntKind::parse_rust_name(kind.rust_name()), Ok(kind));
+        assert_eq!(IntKind::parse_rust_name(&format!(" {} ", kind.rust_name())), Ok(kind));
+        assert_eq!(IntKind::from_lean_parts(width, signed), Ok(kind));
+    }
+    for bad in ["u256", "", "bool"] {
+        assert!(IntKind::parse_rust_name(bad).is_err(), "{bad:?}");
+    }
+    for (w, s) in [("u8", false), ("i256", true), ("", false)] {
+        assert!(IntKind::from_lean_parts(w, s).is_err(), "{w:?}");
+    }
+
+    let i128_min =
+        IntKind::I128.parse_decimal_bits("-170141183460469231731687303715884105728").unwrap();
+    assert_eq!(IntKind::I128.format_decimal(i128_min), "-170141183460469231731687303715884105728");
+    assert_eq!(IntKind::I128.format_rust_literal(i128_min), "i128::MIN");
+    let i128_max =
+        IntKind::I128.parse_decimal_bits("170141183460469231731687303715884105727").unwrap();
+    assert_eq!(
+        IntKind::I128.format_rust_literal(i128_max),
+        "(170141183460469231731687303715884105727i128)"
+    );
+    let u128_max =
+        IntKind::U128.parse_decimal_bits("340282366920938463463374607431768211455").unwrap();
+    assert_eq!(
+        IntKind::U128.format_rust_literal(u128_max),
+        "340282366920938463463374607431768211455u128"
+    );
+
+    assert_eq!(IntKind::I8.format_rust_literal(128), "i8::MIN");
+    assert_eq!(IntKind::I16.format_rust_literal(0x8000), "i16::MIN");
+    assert_eq!(IntKind::I32.format_rust_literal(0x8000_0000), "i32::MIN");
+    assert_eq!(IntKind::I64.format_rust_literal(i64::MIN as u64 as u128), "i64::MIN");
+    assert_eq!(
+        IntKind::I32.format_rust_literal(IntKind::I32.parse_decimal_bits("-1").unwrap()),
+        "(-1i32)"
+    );
+    assert_eq!(IntKind::U8.format_rust_literal(0), "0u8");
+    assert_eq!(IntKind::I8.format_rust_literal(0), "(0i8)");
+
+    for (k, raw) in [
+        (IntKind::U128, "340282366920938463463374607431768211456"),
+        (IntKind::I8, "128"),
+        (IntKind::U8, "-1"),
+        (IntKind::I32, "abc"),
+        (IntKind::U32, ""),
+    ] {
+        assert!(k.parse_decimal_bits(raw).is_err(), "{k:?}: {raw:?}");
+    }
+
+    assert_eq!(IntKind::I8.to_lean_scalar(0x1ff), "⟨.i8, true, BitVec.ofNat 128 255⟩");
+    assert_eq!(IntKind::U8.to_lean_scalar(0x105), "⟨.i8, false, BitVec.ofNat 128 5⟩");
+    assert_eq!(IntKind::Usize.to_lean_scalar(42), "⟨.isize, false, BitVec.ofNat 128 42⟩");
+    assert_eq!(IntKind::I8.to_mir_eval_arg(255), "i8:-1");
+    assert_eq!(IntKind::U16.to_mir_eval_arg(9), "u16:9");
+    assert_eq!(IntKind::Isize.to_mir_eval_arg(u64::MAX as u128), "isize:-1");
+}
+
+#[test]
+fn ordering_kind_and_to_terminal_outcome_cover_all_variants() {
+    for (raw, expected) in [
+        ("less", OrderingKind::Less),
+        (" Equal ", OrderingKind::Equal),
+        ("GREATER", OrderingKind::Greater),
+    ] {
+        assert_eq!(OrderingKind::parse(raw), Ok(expected));
+    }
+    for bad in ["", "lt", "eq"] {
+        assert!(OrderingKind::parse(bad).is_err(), "{bad:?}");
+    }
+
+    assert_eq!(
+        ret_u32(5).to_terminal_outcome(),
+        Ok(TerminalOutcome::Returned { value: int_u32(5) })
+    );
+    assert_eq!(
+        ObservedOutcome::Panic { detail: "p".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::Unwound { detail: "p".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::Unwound { detail: "u".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::Unwound { detail: "u".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::AbnormalAbort { detail: "a".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::Aborted { detail: "a".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::UndefinedBehavior { detail: "ub".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::UndefinedBehavior { detail: "ub".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::Unsupported { detail: "s".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::Unsupported { detail: "s".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::InitUnsupported { detail: "i".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::Unsupported { detail: "i".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::OutOfFuel { detail: "f".into() }.to_terminal_outcome(),
+        Ok(TerminalOutcome::OutOfFuel { detail: "f".into() })
+    );
+    assert_eq!(
+        ObservedOutcome::ToolError { detail: "err".into() }.to_terminal_outcome(),
+        Err("err".into())
+    );
+}
+
+#[test]
+fn outcomes_agree_mir_enforces_exact_fault_and_value_matrix() {
+    let ub = ObservedOutcome::UndefinedBehavior { detail: "ub".into() };
+    let panic = ObservedOutcome::Panic { detail: "p".into() };
+    let unwound = ObservedOutcome::Unwound { detail: "u".into() };
+    let abort = ObservedOutcome::AbnormalAbort { detail: "a".into() };
+    let unsup = ObservedOutcome::Unsupported { detail: "s".into() };
+    let init_unsup = ObservedOutcome::InitUnsupported { detail: "i".into() };
+    let fuel = ObservedOutcome::OutOfFuel { detail: "f".into() };
+    let tool = ObservedOutcome::ToolError { detail: "t".into() };
+
+    assert!(outcomes_agree_mir(&ret_u32(42), &ret_u32(42)));
+    assert!(!outcomes_agree_mir(&ret_u32(42), &ret_u32(43)));
+    assert!(outcomes_agree_mir(&ub, &ub));
+    assert!(outcomes_agree_mir(&unsup, &unsup));
+    assert!(outcomes_agree_mir(&init_unsup, &unsup));
+    assert!(!outcomes_agree_mir(&unsup, &init_unsup));
+    assert!(outcomes_agree_mir(&fuel, &fuel));
+    assert!(outcomes_agree_mir(&abort, &abort));
+    for (a, b) in [(&panic, &panic), (&panic, &unwound), (&unwound, &panic), (&unwound, &unwound)] {
+        assert!(outcomes_agree_mir(a, b));
+    }
+    for (a, b) in [
+        (&ub, &ret_u32(1)),
+        (&panic, &ub),
+        (&abort, &panic),
+        (&fuel, &unsup),
+        (&tool, &tool),
+        (&tool, &ub),
+    ] {
+        assert!(!outcomes_agree_mir(a, b));
+    }
+}
