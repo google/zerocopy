@@ -96,9 +96,15 @@ fn containment_handles_symlink_checkouts_relative_paths_and_cli_env_precedence()
     // Symlinked checkout root resolves before checking containment.
     let repo_link = out_p.join("repo-link");
     symlink(&fix.root, &repo_link).unwrap();
-    assert_eq!(
-        ensure_miri_cache_outside_checkout(&repo_link, &fix.root.join("in")).unwrap_err().code,
-        1
+    let e_repo_link =
+        ensure_miri_cache_outside_checkout(&repo_link, &fix.root.join("in")).unwrap_err();
+    assert!(
+        e_repo_link.code == 1
+            && e_repo_link.phase == "miri-pin"
+            && e_repo_link.message.contains(
+                "Miri .olean cache directory must reside outside the repository checkout"
+            ),
+        "{e_repo_link}"
     );
     ensure_miri_cache_outside_checkout(&repo_link, &out_p.join("ok-cache")).unwrap();
 
@@ -111,7 +117,9 @@ fn containment_handles_symlink_checkouts_relative_paths_and_cli_env_precedence()
     symlink(&inside_link, &esc_link).unwrap();
     let e_esc = ensure_miri_cache_outside_checkout(&fix.root, &esc_link.join("sub")).unwrap_err();
     assert!(
-        e_esc.code == 1 && e_esc.message.contains("must not traverse a symlink inside"),
+        e_esc.code == 1
+            && e_esc.phase == "miri-pin"
+            && e_esc.message.contains("must not traverse a symlink inside"),
         "{e_esc}"
     );
 
@@ -123,14 +131,25 @@ fn containment_handles_symlink_checkouts_relative_paths_and_cli_env_precedence()
     fs::create_dir_all(&rel_sub).unwrap();
     let rel_link = rel_sub.join("rel-in");
     symlink("../repo/inner", &rel_link).unwrap();
-    assert_eq!(ensure_miri_cache_outside_checkout(&fake_repo, &rel_link).unwrap_err().code, 1);
+    let e_rel = ensure_miri_cache_outside_checkout(&fake_repo, &rel_link).unwrap_err();
+    assert!(
+        e_rel.code == 1
+            && e_rel.phase == "miri-pin"
+            && e_rel.message.contains(
+                "Miri .olean cache directory must reside outside the repository checkout"
+            ),
+        "{e_rel}"
+    );
 
     // Symlink loop fails with policy exit code 1.
     let (la, lb) = (out_p.join("loop-a"), out_p.join("loop-b"));
     symlink(&lb, &la).unwrap();
     symlink(&la, &lb).unwrap();
     let e_loop = ensure_miri_cache_outside_checkout(&fix.root, &la).unwrap_err();
-    assert!(e_loop.code == 1 && e_loop.message.contains("symlink loop"), "{e_loop}");
+    assert!(
+        e_loop.code == 1 && e_loop.phase == "miri-pin" && e_loop.message.contains("symlink loop"),
+        "{e_loop}"
+    );
 
     // CLI relative paths, empty `ANNEAL_MIRI_CACHE_DIR`, and flag precedence.
     let run_cli = |cwd: &Path, env_dir: Option<&Path>, flag: Option<&Path>| {
@@ -145,19 +164,48 @@ fn containment_handles_symlink_checkouts_relative_paths_and_cli_env_precedence()
         }
         cmd.output().unwrap()
     };
+    let assert_cli_rejected = |out: &std::process::Output, label: &str| {
+        assert_eq!(out.status.code(), Some(1), "{label}: expected exit code 1: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Trusted check failed (miri-pin):"),
+            "{label}: expected miri-pin failure: {stderr}"
+        );
+        assert!(
+            stderr.contains(
+                "Miri .olean cache directory must reside outside the repository checkout"
+            ),
+            "{label}: expected containment diagnostic: {stderr}"
+        );
+    };
+    let assert_cli_passed_containment = |out: &std::process::Output, label: &str| {
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{label}: expected toolchain exit code 2 after passing containment: {out:?}"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Trusted check failed (toolchain):"),
+            "{label}: expected toolchain failure from --lean /nonexistent/lean: {stderr}"
+        );
+        assert!(
+            !stderr.contains("must reside outside"),
+            "{label}: unexpected containment diagnostic: {stderr}"
+        );
+    };
     let in_cli = run_cli(&fix.root, None, Some(Path::new("rel-inside")));
-    assert_eq!(in_cli.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&in_cli.stderr).contains("must reside outside"));
+    assert_cli_rejected(&in_cli, "in_cli");
     let out_rel = run_cli(&fix.root, None, Some(Path::new("../rel-outside-ok")));
-    assert!(!String::from_utf8_lossy(&out_rel.stderr).contains("must reside outside"));
+    assert_cli_passed_containment(&out_rel, "out_rel");
     let env_in = run_cli(&out_p, Some(&fix.root.join("env-in")), None);
-    assert_eq!(env_in.status.code(), Some(1));
+    assert_cli_rejected(&env_in, "env_in");
     let env_empty = run_cli(&fix.root, Some(Path::new("")), None);
-    assert!(!String::from_utf8_lossy(&env_empty.stderr).contains("must reside outside"));
+    assert_cli_passed_containment(&env_empty, "env_empty");
     let cli_wins_ok = run_cli(&out_p, Some(&fix.root.join("env-in")), Some(&out_p.join("cli-ok")));
-    assert!(!String::from_utf8_lossy(&cli_wins_ok.stderr).contains("must reside outside"));
+    assert_cli_passed_containment(&cli_wins_ok, "cli_wins_ok");
     let cli_wins_bad = run_cli(&out_p, Some(&out_p.join("env-ok")), Some(&fix.root.join("cli-in")));
-    assert_eq!(cli_wins_bad.status.code(), Some(1));
+    assert_cli_rejected(&cli_wins_bad, "cli_wins_bad");
 }
 
 #[test]
@@ -205,7 +253,14 @@ fn outside_cache_rejects_non_dir_roots_symlinked_entries_and_corrupt_sidecars() 
     let e_in = chk
         .verify_and_stage_miri_entries(&vendor, std::slice::from_ref(&entry), &valid_srcs)
         .unwrap_err();
-    assert_eq!((e_in.code, e_in.phase.as_str()), (1, "miri-pin"));
+    assert!(
+        e_in.code == 1
+            && e_in.phase == "miri-pin"
+            && e_in.message.contains(
+                "Miri .olean cache directory must reside outside the repository checkout"
+            ),
+        "{e_in}"
+    );
 
     let file_root = out_p.join("file-root");
     fs::write(&file_root, b"not-a-dir").unwrap();
@@ -231,7 +286,7 @@ fn outside_cache_rejects_non_dir_roots_symlinked_entries_and_corrupt_sidecars() 
         let e = chk
             .verify_and_stage_miri_entries(&vendor, std::slice::from_ref(&entry), &valid_srcs)
             .unwrap_err();
-        assert!((e.code == 1) && e.message.contains(msg), "{e}");
+        assert!(e.code == 1 && e.phase == "miri-pin" && e.message.contains(msg), "{e}");
     }
 
     // Spurious `.olean.server` or corrupt `.olean` bypasses cache hit.
