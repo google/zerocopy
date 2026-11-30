@@ -1,0 +1,183 @@
+{#-
+Copyright 2026 The Fuchsia Authors
+
+Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+<LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+This file may not be copied, modified, or distributed except according to
+those terms.
+-#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ config.title }}</title>
+  <link rel="stylesheet" href="{{ get_url(path='bookplate-border.css') }}">
+  <link rel="stylesheet" href="{{ get_url(path='meander-border.css') }}">
+  <link rel="stylesheet" href="{{ get_url(path='library-frame.css') }}">
+  <link rel="stylesheet" href="{{ get_url(path='style.css') }}">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true">
+    <defs>
+      <path id="brace-top"
+        d="M10.5 18C10.5 6.5 13 1 23 1V2.4C16 2.6 13.5 7 13.5 18Z"/>
+      <path id="brace-mid"
+        d="M10.5 0C10.5 9 8 13 1 13.4V14.6C8 15 10.5 19 10.5 28H13.5C13.5 19 11 15 4.5 14C11 13 13.5 9 13.5 0Z"/>
+      <path id="brace-bot"
+        d="M10.5 0C10.5 11.5 13 17 23 17V15.6C16 15.4 13.5 11 13.5 0Z"/>
+      <rect id="brace-stem" x="10.5" y="0" width="3" height="10"/>
+    </defs>
+  </svg>
+  <header>
+    <hgroup class="masthead">
+      <h1 class="wordmark">anneal</h1>
+      <p class="subtitle">
+        The <span>New Framework</span> for&nbsp;the
+        <span>Formal Verification</span> and
+        <span>Optimization</span> of
+        <span>Rust Programs</span>
+      </p>
+    </hgroup>
+  </header>
+  <section class="intro bookplate bookplate-ornaments">
+    <section class="motto" aria-label="Motto">
+      <div class="set">
+        <span class="sr-only">{ </span>
+        <span class="brace" aria-hidden="true">
+          <svg class="brace-cap" viewBox="0 0 24 18"><use href="#brace-top"/></svg>
+          <svg class="brace-stem" viewBox="0 0 24 10" preserveAspectRatio="none">
+            <use href="#brace-stem"/>
+          </svg>
+          <svg class="brace-mid" viewBox="0 0 24 28"><use href="#brace-mid"/></svg>
+          <svg class="brace-stem" viewBox="0 0 24 10" preserveAspectRatio="none">
+            <use href="#brace-stem"/>
+          </svg>
+          <svg class="brace-cap" viewBox="0 0 24 18"><use href="#brace-bot"/></svg>
+        </span>
+        <span class="set-items">
+          <span class="set-line">fast, correct,</span>
+          <span class="set-line">compile error</span>
+        </span>
+        <span class="brace brace-close" aria-hidden="true">
+          <svg class="brace-cap" viewBox="0 0 24 18"><use href="#brace-top"/></svg>
+          <svg class="brace-stem" viewBox="0 0 24 10" preserveAspectRatio="none">
+            <use href="#brace-stem"/>
+          </svg>
+          <svg class="brace-mid" viewBox="0 0 24 28"><use href="#brace-mid"/></svg>
+          <svg class="brace-stem" viewBox="0 0 24 10" preserveAspectRatio="none">
+            <use href="#brace-stem"/>
+          </svg>
+          <svg class="brace-cap" viewBox="0 0 24 18"><use href="#brace-bot"/></svg>
+        </span>
+        <span class="sr-only"> }</span>
+      </div>
+      <p class="motto-caption">{{ section.extra.motto_caption }}</p>
+    </section>
+    <nav class="toc" aria-labelledby="toc-heading">
+      <h2 id="toc-heading">Table of Contents</h2>
+      <ol>
+        {%- for entry in section.extra.toc %}
+        <li>
+          {%- if entry.href is defined %}
+          <a class="toc-entry" href="{{ entry.href }}">
+            <span class="toc-title">{{ entry.title }}</span>
+            <span class="toc-leader" aria-hidden="true"></span>
+            <span class="toc-page">{{ entry.page }}</span>
+          </a>
+          {%- else %}
+          <span class="toc-entry">
+            <span class="toc-title">{{ entry.title }}</span>
+            <span class="toc-leader" aria-hidden="true"></span>
+            <span class="toc-page">{{ entry.page }}</span>
+          </span>
+          {%- endif %}
+        </li>
+        {%- endfor %}
+      </ol>
+    </nav>
+  </section>
+  <section id="preface" class="chapter" aria-labelledby="preface-heading">
+    <h2 id="preface-heading">Preface</h2>
+    <img class="chapter-art" src="{{ get_url(path='pavilion.svg') }}"
+      width="506" height="440" alt="">
+    <div class="chapter-body">
+      <p>
+        Formal methods have long been relegated to resolving hypotheticals like
+        the Riemann Hypothesis. Anneal reconstitutes the tools of formal methods
+        (namely, Lean 4) to solve the thorny problems of software optimization
+        and verification.
+      </p>
+      <p>
+        As the Rust aphorism goes, if it compiles, it works. Anneal is built to
+        extend this aphorism beyond safe Rust (to unsafe Rust) and beyond memory
+        safety (to other safety or correctness properties).
+      </p>
+      <p>
+        Anneal requires three ingredients: your <strong>program</strong>, your
+        <strong>specification</strong> of intended program behavior, and your
+        <strong>proof</strong> that your program conforms to your specification.
+        Anneal validates these artifacts against each other and produces a
+        human-readable <strong>receipt</strong> of what has been <em>proven</em>
+        to be correct, what is being <em>assumed</em> to be correct, and what
+        <em>isn't</em> correct.
+      </p>
+    </div>
+  </section>
+  <section id="field-reports" class="field-reports meander"
+    aria-labelledby="field-reports-heading">
+    <h2 id="field-reports-heading">Field Reports</h2>
+    <p>Coming Soon</p>
+  </section>
+  <section id="promise" class="chapter chapter-art-right"
+    aria-labelledby="promise-heading">
+    <h2 id="promise-heading">Promise</h2>
+    <div class="chapter-body">
+      <p>
+        Anneal verifies programs alongside standard compilation, surfacing
+        unsatisfied proof obligations in clear, Rust-oriented diagnostics that
+        explain why a program fails to uphold a stated property.
+      </p>
+      <p>
+        Anneal outputs an audit log of the system's trusted computing base;
+        i.e., an enumeration of code and assumptions Anneal implicitly trusts
+        (including itself) to compile your code and prove it correct. Anneal's
+        promise is this: If the code cited by the audit log is correct, its
+        assumptions are valid, and Anneal emits no errors, then your code is
+        sound and satisfies any stated specifications.
+      </p>
+      <p>
+        This audit log enumerates the aspects of your program that you need to
+        closely review. All other aspects of your program are
+        <em>proven</em> to be correct.
+      </p>
+    </div>
+    <img class="chapter-art" src="{{ get_url(path='claire-de-call.svg') }}"
+      width="633" height="778" alt="">
+  </section>
+  <section id="guidebook" class="guidebook library"
+    aria-labelledby="guidebook-heading">
+    <h2 id="guidebook-heading">Guidebook</h2>
+    <p>
+      Anneal is alpha quality software in rapid development. While it is not
+      yet a trustworthy oracle for program correctness, it <em>is</em> a
+      useful oracle for program bugginess. Proceed with cautious excitement.
+    </p>
+    <h3 id="installation">Installation</h3>
+    <p>
+      Install a published prerelease from
+      <a href="https://crates.io/crates/cargo-anneal">crates.io</a> and fetch
+      its pinned toolchain:
+    </p>
+    <pre><code>cargo install --locked cargo-anneal@&lt;version&gt;
+cargo anneal setup</code></pre>
+    <p>
+      Alternatively, build from
+      <a href="https://github.com/google/zerocopy/tree/main/anneal">source</a>
+      with Nix (see the
+      <a href="https://github.com/google/zerocopy/blob/main/anneal/docs/alpha.md">alpha guide</a>).
+    </p>
+  </section>
+</body>
+</html>

@@ -1,0 +1,44 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+name: Install Zola
+description: Install a pinned, SHA-256-verified getzola/zola binary
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned Zola binary
+      shell: bash
+      env:
+        ZOLA_VERSION: v0.23.6
+        ZOLA_SHA256: 8f5132b3522412d04e395e0b25f6d68613ad272a873e54a2b3ebf664873024a4
+      run: |
+        set -euo pipefail
+
+        if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
+          echo "Unsupported platform for pinned Zola binary: $(uname -s)/$(uname -m)" >&2
+          exit 1
+        fi
+
+        url="https://github.com/getzola/zola/releases/download/${ZOLA_VERSION}/zola-${ZOLA_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+        tmp_dir="$(mktemp -d "${RUNNER_TEMP}/zola.download.XXXXXX")"
+        trap 'rm -rf -- "${tmp_dir}"' EXIT
+
+        archive="${tmp_dir}/zola.tar.gz"
+        curl --proto '=https' --tlsv1.2 -fsSL \
+          --retry 5 --retry-all-errors --retry-delay 2 \
+          -o "${archive}" "${url}"
+        printf '%s  %s\n' "${ZOLA_SHA256}" "${archive}" | sha256sum --check --strict
+
+        tar -xzf "${archive}" -C "${tmp_dir}" zola
+        if [ -w /usr/local/bin ]; then
+          install -m 0755 "${tmp_dir}/zola" /usr/local/bin/zola
+        else
+          sudo install -m 0755 "${tmp_dir}/zola" /usr/local/bin/zola
+        fi
+        /usr/local/bin/zola --version
