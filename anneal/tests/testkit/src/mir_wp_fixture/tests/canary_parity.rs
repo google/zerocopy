@@ -108,3 +108,149 @@ pub(super) fn verify_canary_list_parity(body: &str) {
         }
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    const LIST_HDR: &str = "for (claimName, proofName, reqConsts) in [\n";
+
+    fn make_valid_body(with_nested_parens: bool) -> String {
+        let mut out = String::from(LIST_HDR);
+        for (idx, c) in SYNTHETIC_CANARIES.iter().enumerate() {
+            let reqs = match c.body {
+                "PositiveCanaryClaim" => "[posClaim , , ]".to_string(),
+                "NegativeCanaryClaim" => "[ negClaim ]".to_string(),
+                "IntWidthBoundaryCanary" => "[widthClaim]".to_string(),
+                body => {
+                    let mut toks = Vec::new();
+                    for tok in body
+                        .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.')))
+                    {
+                        if !tok.is_empty() && tok != "And" {
+                            let fmt = if tok == "CrateTheorem" {
+                                format!("`Trusted.MirSemantics.{tok}")
+                            } else {
+                                format!("`{tok}")
+                            };
+                            if !toks.contains(&fmt) {
+                                toks.push(fmt);
+                            }
+                        }
+                    }
+                    format!("[{}]", toks.join(", "))
+                }
+            };
+            let pad = if with_nested_parens && idx == 0 { "(nested) " } else { "" };
+            out.push_str(&format!(
+                "  ({pad}`Trusted.MirSemantics.{}, `Anneal.MirWp.{}, {reqs}),\n",
+                c.claim, c.proof
+            ));
+        }
+        out.push_str("] do\n");
+        out
+    }
+
+    #[test]
+    fn valid_synthetic_body_expands_shorthands_and_nested_parens() {
+        verify_canary_list_parity(&make_valid_body(true));
+    }
+
+    #[test]
+    #[should_panic(expected = "canary loop in verifyMirWpCoreTheorems")]
+    fn rejects_missing_list_marker() {
+        verify_canary_list_parity("no loop here");
+    }
+
+    #[test]
+    #[should_panic(expected = "closing `] do` for canary loop")]
+    fn rejects_missing_list_end() {
+        verify_canary_list_parity(&format!("{LIST_HDR}()"));
+    }
+
+    #[test]
+    #[should_panic(expected = "balanced tuple in canary list")]
+    fn rejects_unbalanced_tuple_paren() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} ((`Trusted.MirSemantics.A`, `Anneal.MirWp.b`, []) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "expected (claim, proof, reqConsts) tuple")]
+    fn rejects_tuple_arity_under_two() {
+        verify_canary_list_parity(&format!("{LIST_HDR} (`Trusted.MirSemantics.A`, []) ] do"));
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected claim name")]
+    fn rejects_bad_claim_prefix() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} (`Wrong.Claim`, `Anneal.MirWp.b`, []) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected proof name")]
+    fn rejects_bad_proof_prefix() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} (`Trusted.MirSemantics.A`, `Wrong.Proof`, []) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "missing reqConsts")]
+    fn rejects_missing_req_open_bracket() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} (`Trusted.MirSemantics.A`, `Anneal.MirWp.b`) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "missing closing `]`")]
+    fn rejects_missing_req_close_bracket() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} (`Trusted.MirSemantics.A`, `Anneal.MirWp.b`, [posClaim) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected reqConst token")]
+    fn rejects_unbackticked_req_const() {
+        verify_canary_list_parity(&format!(
+            "{LIST_HDR} (`Trusted.MirSemantics.A`, `Anneal.MirWp.b`, [bareTok]) ] do"
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "SYNTHETIC_CANARIES count drifted")]
+    fn rejects_canary_count_mismatch() {
+        let valid = make_valid_body(false);
+        let mut lines: Vec<&str> = valid.lines().collect();
+        lines.remove(1);
+        verify_canary_list_parity(&lines.join("\n"));
+    }
+
+    #[test]
+    #[should_panic(expected = "canary claim mismatch")]
+    fn rejects_canary_claim_mismatch() {
+        let body =
+            make_valid_body(false).replacen("CanaryPositiveAddAnnealClaim", "WrongCanaryClaim", 1);
+        verify_canary_list_parity(&body);
+    }
+
+    #[test]
+    #[should_panic(expected = "canary proof mismatch")]
+    fn rejects_canary_proof_mismatch() {
+        let body =
+            make_valid_body(false).replacen("canary_positive_add_anneal", "wrong_canary_proof", 1);
+        verify_canary_list_parity(&body);
+    }
+
+    #[test]
+    #[should_panic(expected = "missing required constant token")]
+    fn rejects_substring_constant_false_positive() {
+        let body = make_valid_body(false).replacen("[posClaim , , ]", "[`PositiveCanary]", 1);
+        verify_canary_list_parity(&body);
+    }
+}
