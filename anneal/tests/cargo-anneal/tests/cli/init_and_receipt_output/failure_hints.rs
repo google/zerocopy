@@ -212,15 +212,30 @@ fn hints_cargo_mode_proof_roles_retention_and_human_cards() {
 #[cfg(unix)]
 #[test]
 fn hints_capture_variants_and_unsupported_rules() {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
     let (p, dr) = (tempfile::tempdir().unwrap(), Route::Direct);
     let d = p.path();
     for f in ["Spec.lean", "Proof.lean", "lib.rs", "lean"] {
         fs::write(d.join(f), "pub fn f() -> u64 { 0 }\n").unwrap();
     }
     fs::create_dir(d.join("sys")).unwrap();
-    fs::write(d.join("cap"), "#!/bin/sh\nset -eu\ndir=$(dirname \"$0\")\nout=''\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '--out-dir' ]; then shift; out=\"$1\"; fi\n  shift\ndone\nmkdir -p \"$out\"\nif [ -e \"$dir/cap.out\" ]; then cat \"$dir/cap.out\"; else cp \"$dir/cap.json\" \"$out/capture.json\"; fi\nexit $(cat \"$dir/cap.rc\")\n").unwrap();
-    fs::set_permissions(d.join("cap"), fs::Permissions::from_mode(0o755)).unwrap();
+    // Stage the executable capture script in a short-lived child process so
+    // this test binary never holds an `O_WRONLY` fd while sibling test threads
+    // `fork()` on Linux (which would otherwise race before `execve()` with
+    // `ETXTBSY`).
+    let cap_script = "#!/bin/sh\nset -eu\ndir=$(dirname \"$0\")\nout=''\n\
+        while [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = '--out-dir' ]; then shift; out=\"$1\"; fi\n  shift\ndone\n\
+        mkdir -p \"$out\"\nif [ -e \"$dir/cap.out\" ]; then cat \"$dir/cap.out\"; else cp \"$dir/cap.json\" \"$out/capture.json\"; fi\n\
+        exit $(cat \"$dir/cap.rc\")\n";
+    let stage = Command::new("/bin/sh")
+        .arg("-ceu")
+        .arg("printf '%s' \"$1\" > \"$2\" && chmod 0755 \"$2\"")
+        .arg("sh")
+        .arg(cap_script)
+        .arg(d.join("cap"))
+        .output()
+        .unwrap();
+    assert_result(&stage, 0, "", "");
     let r = "rustc lib.rs --crate-name c --spec-file Spec=Spec.lean --proof-file Proof=Proof.lean";
     let co = d.join("cap.out");
     let u = |k, b| fs::write(&co, format!(r#"{{"status":"unsupported","{k}":[{b}]}}"#)).unwrap();
