@@ -444,15 +444,16 @@ explicitly passed (producing a tainted Receipt v3).
 ## 4. `ClaimAudit` Modes and the Universal NDJSON Comparator
 
 On the pinned Lean `v4.35.0` toolchain, `trusted/audit/TrustedBoundary.lean`
-serves all runtime inspection modes (`"headers"`, `"spec-preflight"`,
-`"resolve-imports"`, and `"target-audit"`). On Lean `v4.35.0+` toolchains
-bundling `leanexport`, `nanoda_bin`, and `con-ron` and admitted with
-`--allow-unpinned-lean`, preflight and index modes (`"headers"`,
-`"spec-preflight"`, `"resolve-imports"`, `"sysroot-consts"`, and
-`"target-consts"`) run through `trusted/audit/SpecPreflight.lean`, and final
-verification runs through the pure-Rust Universal NDJSON Comparator
-(`5-init`/`5a`/`5b`/`5-pin`/`5c`, see
-[auditing and comparator](auditing-and-comparator.md)).
+serves the runtime inspection modes (`"headers"`, `"spec-preflight"`,
+`"resolve-imports"`, and `"target-audit"`), and the pure-Rust Universal NDJSON
+Comparator (`5-init`/`5a`/`5b`/`5-pin`/`5c`, with
+`trusted/audit/SpecPreflight.lean` serving `"sysroot-consts"` and
+`"target-consts"`; see [auditing and comparator](auditing-and-comparator.md))
+must also accept every target; pinned admission fails closed when the
+comparator binaries are absent or differ from `LOCKED_LEAN_RUNTIMES`. On
+`--allow-unpinned-lean` toolchains bundling `leanexport`, `nanoda_bin`, and
+`con-ron`, the preflight and index modes run through `SpecPreflight.lean` and
+final verification through the comparator alone.
 
 `trusted/audit/TrustedBoundary.lean` uses **21 toolchain imports**
 (`Lean.Elab.Import`, `Lean.Parser.Tactic`, `Lean.Replay`, `Lean.Util.PtrSet`,

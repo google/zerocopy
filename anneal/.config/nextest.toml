@@ -68,6 +68,15 @@ filter = 'test(/ndjson_quorum|correspondence|scale_|real_crates/)'
 threads-required = 2
 slow-timeout = { period = "45s", terminate-after = 4 }
 
+# Dual-engine pinned verification adds NDJSON export and `con-ron` checking to
+# every `cargo anneal verify` call; multi-case E2E tests in
+# `ndjson_comparator_e2e` and multi-verify `suite` tests can exceed the
+# default 120s timeout on contended CI runners.
+[[profile.default.overrides]]
+filter = 'binary(ndjson_comparator_e2e) | test(/enforces_ancestor_and_cargo_home_compiler_override_policy|rustc_mode_symlinks_replay_export_lean_lib_and_unpinned_taint/)'
+threads-required = 2
+slow-timeout = { period = "90s", terminate-after = 4 }
+
 [profile.ci]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 4 }

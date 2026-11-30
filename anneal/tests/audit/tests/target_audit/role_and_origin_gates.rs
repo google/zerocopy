@@ -591,12 +591,36 @@ fn rejects_compiled_edges_from_each_reviewed_role() {
         TargetRole::Specification,
         "prelude\nimport Model\nimport SpecHelper\ndef Spec.specs := SpecHelper.intent\n",
     );
+    // The pinned NDJSON comparator requires `Expected.claim`'s compiled body
+    // to be the canonical root application itself, so a pinned run rejects an
+    // `Expected` helper indirection outright. The modules compile before the
+    // comparator rejects it, so reuse them to also verify
+    // `TrustedBoundary.lean`'s `TargetRole.allows .expected => dep != .proof`
+    // compiled-edge guard.
     f.set("ExpectedHelper", TargetRole::Expected, "prelude\nimport Captured\nimport Spec\ndef ExpectedHelper.claim : Prop := Trusted.MirSemantics.UnitTheorem (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n");
     f.set(
         "Expected",
         TargetRole::Expected,
         "prelude\nimport ExpectedHelper\ndef Expected.claim : Prop := ExpectedHelper.claim\n",
     );
+    let mut expected_checker = f.checker();
+    let expected_err = expected_checker.run_target(&f.request).unwrap_err();
+    assert_eq!(expected_err.code, 1, "{expected_err}");
+    assert!(expected_err.message.contains("differs from canonical root application"), "{expected_err}");
+    let mut expected_edge_request = f.request.clone();
+    expected_edge_request
+        .modules
+        .iter_mut()
+        .find(|m| m.module == "ExpectedHelper")
+        .unwrap()
+        .role = TargetRole::Proof;
+    reject_inspected(
+        &mut expected_checker,
+        expected_edge_request,
+        "target authority violation Expected.claim references ExpectedHelper.claim",
+    );
+    f.request.modules.retain(|m| m.module != "ExpectedHelper");
+    f.set("Expected", TargetRole::Expected, "prelude\nimport Captured\nimport Spec\ndef Expected.claim : Prop := Trusted.MirSemantics.UnitTheorem (Trusted.MirSemantics.Crate.mk Captured.program Spec.specs)\n");
     let mut checker = f.accepted_checker();
     for (helper, role, edge) in [
         (
@@ -613,11 +637,6 @@ fn rejects_compiled_edges_from_each_reviewed_role() {
             "SpecHelper",
             TargetRole::Capture,
             "Spec.specs references SpecHelper.intent",
-        ),
-        (
-            "ExpectedHelper",
-            TargetRole::Proof,
-            "Expected.claim references ExpectedHelper.claim",
         ),
     ] {
         let mut request = f.request.clone();

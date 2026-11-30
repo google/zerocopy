@@ -16,7 +16,31 @@ pub(super) fn run_scalar_ndjson_comparator_rejects_adversarial_proofs() {
     else {
         return;
     };
-    let mut checker = new_v435_checker(&lean);
+    reject_adversarial_proofs(&mut new_v435_checker(&lean), false);
+}
+
+/// Pinned admission also runs every target through the comparator, so the
+/// `opaque` stub and `partial def` that in-process `.olean` replay accepts
+/// are rejected on the default pinned path too.
+pub(super) fn run_pinned_ndjson_comparator_rejects_adversarial_proofs() {
+    let Some(lean) = require_or_skip_v435_lean("pinned_ndjson_comparator_rejects_adversarial_proofs")
+    else {
+        return;
+    };
+    let Some(mut checker) = new_pinned_v435_checker(&lean) else {
+        return;
+    };
+    let tmp = TempDir::new().unwrap();
+    let req = build_scalar_target_request(tmp.path(), SCALAR_SPEC, SCALAR_PROOF, false);
+    let report = checker.run_target(&req).expect("pinned scalar NDJSON comparator must pass");
+    assert_eq!(report["auditMode"], json!("ndjson_comparator"));
+    // Pinned runs require `con-ron` and run `nanoda_bin` only under
+    // `--paranoid-quorum`.
+    assert_eq!(report["kernelsPassed"], json!(["con-ron"]));
+    reject_adversarial_proofs(&mut checker, true);
+}
+
+fn reject_adversarial_proofs(checker: &mut Checker, pinned: bool) {
 
     // 1. Wrong theorem statement (`theorem verify : True := True.intro`).
     {
@@ -103,10 +127,15 @@ pub(super) fn run_scalar_ndjson_comparator_rejects_adversarial_proofs() {
         assert!(req.modules.iter().any(|m| m.module == "Trusted" && m.role == TargetRole::Model));
         let err = checker.run_target(&req).unwrap_err();
         assert_eq!(err.code, 1, "Trusted.* in Proof must fail with policy code 1: {err}");
-        assert_eq!(err.phase, "ndjson-comparator", "{err}");
+        // Pinned checkers replay with `TrustedBoundary.lean` before the
+        // comparator runs, so replay reports the rejection first; unpinned
+        // comparator-only runs must reject in `ndjson-comparator`.
+        let comparator =
+            err.phase == "ndjson-comparator" && err.message.contains("outside model modules");
+        let replay =
+            pinned && err.phase == "target-audit" && err.message.contains("in Trusted namespace");
         assert!(
-            err.message.contains("Trusted.MirSemantics.evil")
-                && err.message.contains("outside model modules"),
+            err.message.contains("Trusted.MirSemantics.evil") && (comparator || replay),
             "{err}"
         );
     }

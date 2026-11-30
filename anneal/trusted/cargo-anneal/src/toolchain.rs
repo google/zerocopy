@@ -433,11 +433,13 @@ impl LibraryLock {
 /// Bundled Lean `v4.35.0+` NDJSON export and independent kernel binaries
 /// discovered under `<sysroot>/bin/`.
 ///
-/// Only unpinned admission (`--allow-unpinned-lean`) adopts these binaries;
-/// pinned admission sets `ndjson_tools: None` until `v4.35.0+` comparator
-/// digests are pinned. When adopted, `cargo-anneal` runs the Universal NDJSON
-/// Comparator instead of in-process `.olean` target auditing, executing
-/// `nanoda_bin` and `con-ron` over plain UTF-8 NDJSON.
+/// Pinned admission always adopts these binaries after authenticating them
+/// against [`LOCKED_LEAN_RUNTIMES`]; unpinned admission
+/// (`--allow-unpinned-lean`) adopts them when present and records their
+/// digests. When adopted, `cargo-anneal` runs the Universal NDJSON Comparator,
+/// executing `nanoda_bin` and `con-ron` over plain UTF-8 NDJSON: in addition
+/// to in-process `.olean` target auditing in pinned mode, and instead of it in
+/// unpinned mode.
 #[derive(Debug, Clone)]
 pub struct NdjsonComparatorTools {
     /// Canonical path to `<sysroot>/bin/leanexport`.
@@ -533,6 +535,95 @@ pub(crate) fn discover_ndjson_comparator_tools(
         lean4lean,
         lean4lean_sha256,
     }))
+}
+
+/// Discover the NDJSON comparator binaries under `<prefix>/bin/` of a pinned
+/// Lean distribution and authenticate each against the distribution's
+/// [`LOCKED_LEAN_RUNTIMES`] catalog.
+///
+/// Pinned admission requires `leanexport`, `nanoda_bin`, and `con-ron`, so
+/// every pinned verdict also passes the comparator. `con-leche` and
+/// `lean4lean` may be absent because only `--paranoid-quorum` runs them, but
+/// they must match their digests when present. A symlinked `<prefix>/bin` or
+/// binary is rejected, and digests are taken without following symlinks,
+/// matching the pinned sysroot's no-symlink policy.
+pub(crate) fn verify_pinned_ndjson_comparator_tools(
+    prefix: &Path,
+    lean_sha256: &str,
+) -> Result<NdjsonComparatorTools, Failure> {
+    let runtime = locked_lean_runtime(lean_sha256).ok_or_else(|| {
+        Failure::new(
+            2,
+            "toolchain",
+            format!("pinned Lean binary {lean_sha256} has no NDJSON comparator catalog"),
+        )
+    })?;
+    check_ndjson_comparator_tools_against_lock(prefix, &runtime.comparator)
+}
+
+fn check_ndjson_comparator_tools_against_lock(
+    prefix: &Path,
+    locked: &LockedComparatorTools,
+) -> Result<NdjsonComparatorTools, Failure> {
+    let bin_dir = prefix.join("bin");
+    if fs::symlink_metadata(&bin_dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(Failure::new(
+            2,
+            "toolchain",
+            format!("symlinked Lean sysroot bin directory forbidden: {}", bin_dir.display()),
+        ));
+    }
+    for name in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+        let path = bin_dir.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(Failure::new(
+                2,
+                "toolchain",
+                format!("symlinked NDJSON comparator binary forbidden: {}", path.display()),
+            ));
+        }
+    }
+    let tools = discover_ndjson_comparator_tools(prefix)?.ok_or_else(|| {
+        Failure::new(
+            2,
+            "toolchain",
+            format!(
+                "pinned Lean sysroot {} lacks the NDJSON comparator binaries \
+                 (leanexport, nanoda_bin, con-ron)",
+                bin_dir.display()
+            ),
+        )
+    })?;
+    // Re-hash each discovered binary without following symlinks.
+    let check = |name: &str, path: &Path, actual: &str, expected: &str| -> Result<(), Failure> {
+        let actual_nofollow = sha256_file(path, "toolchain")?;
+        if !actual_nofollow.eq_ignore_ascii_case(actual) {
+            return Err(Failure::new(
+                2,
+                "toolchain",
+                format!("{name} changed while NDJSON comparator binaries were admitted"),
+            ));
+        }
+        if actual.eq_ignore_ascii_case(expected) {
+            Ok(())
+        } else {
+            Err(Failure::new(
+                2,
+                "toolchain",
+                format!("{name} SHA-256 differs from lock: expected {expected}, got {actual}"),
+            ))
+        }
+    };
+    check("leanexport", &tools.leanexport, &tools.leanexport_sha256, locked.leanexport)?;
+    check("nanoda_bin", &tools.nanoda_bin, &tools.nanoda_bin_sha256, locked.nanoda_bin)?;
+    check("con-ron", &tools.con_ron, &tools.con_ron_sha256, locked.con_ron)?;
+    if let (Some(path), Some(sha)) = (&tools.con_leche, &tools.con_leche_sha256) {
+        check("con-leche", path, sha, locked.con_leche)?;
+    }
+    if let (Some(path), Some(sha)) = (&tools.lean4lean, &tools.lean4lean_sha256) {
+        check("lean4lean", path, sha, locked.lean4lean)?;
+    }
+    Ok(tools)
 }
 
 /// Holds the admitted Lean toolchain state, `foundation-lock.json`
@@ -2155,6 +2246,61 @@ pub const LOCKED_LEAN_ARM64_DARWIN_RUNTIME_LIBS: &[(&str, &str)] = &[
     ("libclang-cpp.dylib", "09902b5e867ef74d8fa67dcc28aa74093e9de959b981e6d9611d03c57af81b44"),
 ];
 
+/// SHA-256 digests of the NDJSON exporter and kernels bundled in
+/// `leanprover/lean4:v4.35.0` for `x86_64-unknown-linux-gnu`.
+const LOCKED_LEAN_X86_64_LINUX_COMPARATOR: LockedComparatorTools = LockedComparatorTools {
+    leanexport: "f6a6483d518a11b323c28b9bac176d2220df0e9fc3230833815db9586669c074",
+    nanoda_bin: "cbf13950fc4a48f635a0beceeb5ed32dd82568b870cfd081b6391c1f2cf02ba5",
+    con_ron: "60f4ca9fb9436c323789fa49aae33af6dcd1b9b54b43a66b461779ce79fd8eec",
+    con_leche: "23a32522ea2c79f4ec8b48916272b37a423bda171e57cd83cfcf142eec50e621",
+    lean4lean: "baaec030a70c78562ced2c75866ab0d2410e81ce680b835179ed16570ad5ef97",
+};
+
+/// SHA-256 digests of the NDJSON exporter and kernels bundled in
+/// `leanprover/lean4:v4.35.0` for `aarch64-unknown-linux-gnu`.
+const LOCKED_LEAN_AARCH64_LINUX_COMPARATOR: LockedComparatorTools = LockedComparatorTools {
+    leanexport: "51fbcd9a90f152d4a166984fe03416a007ba0e69ecd45352dbd1cc269225e5d2",
+    nanoda_bin: "c240b74c152a6b5f5a3abc51045d325effff746b6db40d2fe46b84a10bd63610",
+    con_ron: "dffb74c9f1ef654d69948beacd7865746a2144d560fe37fcfb84d4d374ad52c8",
+    con_leche: "1e65ffc8b0b3028741ed18750b6938d3a0eb11f67ae42aea4bcea85ecbb3bd8f",
+    lean4lean: "4ab53d0ecba43b6b30ac4e7b481addd3eba6b3d4363e2565a7c33d411d3c8285",
+};
+
+/// SHA-256 digests of the NDJSON exporter and kernels bundled in
+/// `leanprover/lean4:v4.35.0` for `x86_64-apple-darwin`.
+const LOCKED_LEAN_X86_64_DARWIN_COMPARATOR: LockedComparatorTools = LockedComparatorTools {
+    leanexport: "85dabe42e26bd1f368c0681fcb9d824bb2202cb755986b0bd61337cf26ba9bd8",
+    nanoda_bin: "ba29a4fc4a3ac0babd8c972901928e43fb90f959587ccc61381382f6d05c0f2c",
+    con_ron: "aab26a6d193da5711ad5bb8dacf66ad83383f585f55a1da111a9c8830941dae8",
+    con_leche: "a04a9864d071e0567e2a053ebf8c101101283d25eff3be3144d104bb4be56566",
+    lean4lean: "f2eabacb865f8790848bcdd5a9e3d5ef7557e5d640bc7b3dc00fac9fab36778e",
+};
+
+/// SHA-256 digests of the NDJSON exporter and kernels bundled in
+/// `leanprover/lean4:v4.35.0` for `arm64-apple-darwin`.
+const LOCKED_LEAN_ARM64_DARWIN_COMPARATOR: LockedComparatorTools = LockedComparatorTools {
+    leanexport: "01327b83d6a69dbc84fa04fd671c61068b2f074e51d1bf607bf6a6b9aed5339e",
+    nanoda_bin: "b5a75a50d07b06a25b3ddb9519144ebdeed8e0f3489222c88ba4049dfe8ce627",
+    con_ron: "ea4213f72b8c124c1fe1802ae85a16fe60f6cdd73c3ede7bd38d07fdbab924b8",
+    con_leche: "4dc91239adc01a07a8d974bad720d68a316ed21aef73847bb74a191696304e34",
+    lean4lean: "5d9522abac7f701e7b5324c96b0be5b0091d5d557b558d2a023d950688eccdea",
+};
+
+/// Pinned SHA-256 digests of the NDJSON comparator binaries that a Lean
+/// distribution bundles under `<prefix>/bin/`.
+#[derive(Debug, Clone, Copy)]
+pub struct LockedComparatorTools {
+    /// Digest of `bin/leanexport`.
+    pub leanexport: &'static str,
+    /// Digest of `bin/nanoda_bin`.
+    pub nanoda_bin: &'static str,
+    /// Digest of `bin/con-ron`.
+    pub con_ron: &'static str,
+    /// Digest of `bin/con-leche` (`--paranoid-quorum` only).
+    pub con_leche: &'static str,
+    /// Digest of `bin/lean4lean` (`--paranoid-quorum` only).
+    pub lean4lean: &'static str,
+}
 /// Runtime shared-library catalog for one pinned Lean distribution.
 #[derive(Debug, Clone, Copy)]
 pub struct LockedLeanRuntime {
@@ -2167,6 +2313,8 @@ pub struct LockedLeanRuntime {
     /// Maps every permitted runtime library path under `<prefix>/lib/` to its
     /// SHA-256 digest.
     pub libs: &'static [(&'static str, &'static str)],
+    /// Pins the NDJSON comparator binaries bundled with the distribution.
+    pub comparator: LockedComparatorTools,
 }
 
 /// Lists the runtime shared-library catalogs of every pinned Lean
@@ -2177,24 +2325,28 @@ pub const LOCKED_LEAN_RUNTIMES: [LockedLeanRuntime; 4] = [
         lean_sha256: LOCKED_LEAN_X86_64_LINUX_SHA256,
         required: REQUIRED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
         libs: LOCKED_LEAN_X86_64_LINUX_RUNTIME_LIBS,
+        comparator: LOCKED_LEAN_X86_64_LINUX_COMPARATOR,
     },
     LockedLeanRuntime {
         triple: "aarch64-unknown-linux-gnu",
         lean_sha256: LOCKED_LEAN_AARCH64_LINUX_SHA256,
         required: REQUIRED_LEAN_AARCH64_LINUX_RUNTIME_LIBS,
         libs: LOCKED_LEAN_AARCH64_LINUX_RUNTIME_LIBS,
+        comparator: LOCKED_LEAN_AARCH64_LINUX_COMPARATOR,
     },
     LockedLeanRuntime {
         triple: "x86_64-apple-darwin",
         lean_sha256: LOCKED_LEAN_X86_64_DARWIN_SHA256,
         required: REQUIRED_LEAN_X86_64_DARWIN_RUNTIME_LIBS,
         libs: LOCKED_LEAN_X86_64_DARWIN_RUNTIME_LIBS,
+        comparator: LOCKED_LEAN_X86_64_DARWIN_COMPARATOR,
     },
     LockedLeanRuntime {
         triple: "arm64-apple-darwin",
         lean_sha256: LOCKED_LEAN_ARM64_DARWIN_SHA256,
         required: REQUIRED_LEAN_ARM64_DARWIN_RUNTIME_LIBS,
         libs: LOCKED_LEAN_ARM64_DARWIN_RUNTIME_LIBS,
+        comparator: LOCKED_LEAN_ARM64_DARWIN_COMPARATOR,
     },
 ];
 
@@ -3492,5 +3644,90 @@ mod unpinned_sysroot_tests {
         let err = walk_and_check_runtime_lib_dir(&lib_dir, &lib_dir, &bad_allowed, &mut bad_seen)
             .unwrap_err();
         assert!(err.message.contains("lib/lean/libb.so"), "{}", err.message);
+    }
+
+    /// Write executable stand-ins for the five comparator binaries under
+    /// `<prefix>/bin/` and return a lock naming their digests.
+    fn fake_comparator_prefix(prefix: &Path) -> LockedComparatorTools {
+        fs::create_dir_all(prefix.join("bin")).unwrap();
+        let mut digests = Vec::new();
+        for name in ["leanexport", "nanoda_bin", "con-ron", "con-leche", "lean4lean"] {
+            let contents = format!("#!/bin/sh\n# {name}\n");
+            fs::write(prefix.join("bin").join(name), &contents).unwrap();
+            digests.push(String::leak(sha256_bytes(contents.as_bytes())) as &'static str);
+        }
+        LockedComparatorTools {
+            leanexport: digests[0],
+            nanoda_bin: digests[1],
+            con_ron: digests[2],
+            con_leche: digests[3],
+            lean4lean: digests[4],
+        }
+    }
+
+    #[test]
+    fn pinned_comparator_tools_match_lock_or_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let locked = fake_comparator_prefix(&prefix);
+        let tools = check_ndjson_comparator_tools_against_lock(&prefix, &locked).unwrap();
+        assert_eq!(tools.nanoda_bin_sha256, locked.nanoda_bin);
+        assert_eq!(tools.lean4lean_sha256.as_deref(), Some(locked.lean4lean));
+
+        // A changed required kernel is rejected by name.
+        let bad = LockedComparatorTools { con_ron: locked.nanoda_bin, ..locked };
+        let err = check_ndjson_comparator_tools_against_lock(&prefix, &bad).unwrap_err();
+        assert_eq!(err.code, 2, "{err}");
+        assert!(err.message.contains("con-ron SHA-256 differs from lock"), "{err}");
+
+        // Optional quorum kernels may be absent, but must match when present.
+        let bad_quorum = LockedComparatorTools { con_leche: locked.leanexport, ..locked };
+        let err = check_ndjson_comparator_tools_against_lock(&prefix, &bad_quorum).unwrap_err();
+        assert!(err.message.contains("con-leche SHA-256 differs from lock"), "{err}");
+        fs::remove_file(prefix.join("bin/con-leche")).unwrap();
+        let tools = check_ndjson_comparator_tools_against_lock(&prefix, &bad_quorum).unwrap();
+        assert!(tools.con_leche.is_none());
+
+        // Pinned admission never falls back when a required binary is absent.
+        fs::remove_file(prefix.join("bin/leanexport")).unwrap();
+        fs::remove_file(prefix.join("bin/nanoda_bin")).unwrap();
+        fs::remove_file(prefix.join("bin/con-ron")).unwrap();
+        let err = check_ndjson_comparator_tools_against_lock(&prefix, &locked).unwrap_err();
+        assert!(err.message.contains("lacks the NDJSON comparator binaries"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_comparator_tools_reject_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = dir.path().join("prefix");
+        let locked = fake_comparator_prefix(&prefix);
+        let real = dir.path().join("nanoda_bin.real");
+        fs::rename(prefix.join("bin/nanoda_bin"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, prefix.join("bin/nanoda_bin")).unwrap();
+        let err = check_ndjson_comparator_tools_against_lock(&prefix, &locked).unwrap_err();
+        assert!(err.message.contains("symlinked NDJSON comparator binary forbidden"), "{err}");
+
+        // A symlinked `bin` directory is rejected even when its binaries match.
+        let other = dir.path().join("other");
+        let other_locked = fake_comparator_prefix(&other);
+        let linked = dir.path().join("linked");
+        fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(other.join("bin"), linked.join("bin")).unwrap();
+        let err = check_ndjson_comparator_tools_against_lock(&linked, &other_locked).unwrap_err();
+        assert!(err.message.contains("symlinked Lean sysroot bin directory forbidden"), "{err}");
+    }
+
+    #[test]
+    fn every_pinned_runtime_has_a_distinct_comparator_lock() {
+        for rt in &LOCKED_LEAN_RUNTIMES {
+            let c = rt.comparator;
+            let digests = [c.leanexport, c.nanoda_bin, c.con_ron, c.con_leche, c.lean4lean];
+            for digest in digests {
+                assert!(is_sha256_hex(digest), "{}: {digest}", rt.triple);
+            }
+            let unique: BTreeSet<_> = digests.iter().collect();
+            assert_eq!(unique.len(), digests.len(), "{} reuses a comparator digest", rt.triple);
+        }
     }
 }

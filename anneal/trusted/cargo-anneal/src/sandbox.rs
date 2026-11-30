@@ -80,6 +80,23 @@ pub const MAX_CONFIGURABLE_INSPECTOR_RESULT_BYTES: u64 = 1024 * 1024 * 1024;
 /// Per-child default `RLIMIT_FSIZE` cap (256 MiB).
 pub const RLIMIT_FSIZE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Resource limits applied to a sandboxed child just before `exec`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChildRlimits {
+    /// `RLIMIT_FSIZE` in bytes.
+    pub(crate) fsize_bytes: u64,
+    /// `RLIMIT_STACK` in bytes, or `None` to inherit the parent's limit.
+    pub(crate) stack_bytes: Option<u64>,
+}
+
+impl ChildRlimits {
+    /// Caps output files at `fsize_bytes` and inherits the stack limit.
+    pub(crate) const fn fsize(fsize_bytes: u64) -> Self {
+        Self { fsize_bytes, stack_bytes: None }
+    }
+}
+
 /// Validate a caller-supplied Door 1 inspector output size cap in bytes.
 ///
 /// Rejects `0` and values exceeding
@@ -1105,7 +1122,12 @@ impl SandboxRuntime {
 
     /// Execute a single invocation under this runtime's confinement policy.
     pub fn execute(&self, policy: &SandboxPolicy) -> Result<Output, Failure> {
-        self.execute_with_options(policy, None, RLIMIT_FSIZE_BYTES, SeccompProfile::Elaborator)
+        self.execute_with_options(
+            policy,
+            None,
+            ChildRlimits::fsize(RLIMIT_FSIZE_BYTES),
+            SeccompProfile::Elaborator,
+        )
     }
 
     /// Execute a single invocation under this runtime's confinement policy with
@@ -1115,7 +1137,7 @@ impl SandboxRuntime {
         policy: &SandboxPolicy,
         profile: SeccompProfile,
     ) -> Result<Output, Failure> {
-        self.execute_with_options(policy, None, RLIMIT_FSIZE_BYTES, profile)
+        self.execute_with_options(policy, None, ChildRlimits::fsize(RLIMIT_FSIZE_BYTES), profile)
     }
 
     /// Execute a single invocation under this runtime's confinement policy with
@@ -1125,7 +1147,30 @@ impl SandboxRuntime {
         policy: &SandboxPolicy,
         rlimit_fsize_bytes: u64,
     ) -> Result<Output, Failure> {
-        self.execute_with_options(policy, None, rlimit_fsize_bytes, SeccompProfile::Elaborator)
+        self.execute_with_options(
+            policy,
+            None,
+            ChildRlimits::fsize(rlimit_fsize_bytes),
+            SeccompProfile::Elaborator,
+        )
+    }
+
+    /// Execute a single invocation with an explicit [`SeccompProfile`] and the
+    /// child's main-thread stack limited to `stack_bytes` (`RLIMIT_STACK`,
+    /// clamped to the inherited hard limit) instead of the inherited soft
+    /// limit.
+    pub(crate) fn execute_with_profile_and_stack_rlimit(
+        &self,
+        policy: &SandboxPolicy,
+        profile: SeccompProfile,
+        stack_bytes: u64,
+    ) -> Result<Output, Failure> {
+        self.execute_with_options(
+            policy,
+            None,
+            ChildRlimits { fsize_bytes: RLIMIT_FSIZE_BYTES, stack_bytes: Some(stack_bytes) },
+            profile,
+        )
     }
 
     /// Execute a single invocation under this runtime's confinement policy,
@@ -1162,7 +1207,7 @@ impl SandboxRuntime {
         self.execute_with_options(
             policy,
             Some((stdout_path.to_path_buf(), max_stdout_bytes)),
-            RLIMIT_FSIZE_BYTES,
+            ChildRlimits::fsize(RLIMIT_FSIZE_BYTES),
             profile,
         )
     }
@@ -1171,23 +1216,19 @@ impl SandboxRuntime {
         &self,
         policy: &SandboxPolicy,
         stdout_file: Option<(PathBuf, u64)>,
-        rlimit_fsize_bytes: u64,
+        rlimits: ChildRlimits,
         seccomp_profile: SeccompProfile,
     ) -> Result<Output, Failure> {
         match self.backend {
-            ActiveSandbox::None => run_unsandboxed(policy, stdout_file, rlimit_fsize_bytes),
+            ActiveSandbox::None => run_unsandboxed(policy, stdout_file, rlimits),
             #[cfg(target_os = "linux")]
             ActiveSandbox::LinuxBwrap => {
-                linux::run_bwrap(self, policy, stdout_file, rlimit_fsize_bytes, seccomp_profile)
+                linux::run_bwrap(self, policy, stdout_file, rlimits, seccomp_profile)
             }
             #[cfg(target_os = "linux")]
-            ActiveSandbox::LinuxLandlockSeccomp => linux::run_landlock_seccomp(
-                self,
-                policy,
-                stdout_file,
-                rlimit_fsize_bytes,
-                seccomp_profile,
-            ),
+            ActiveSandbox::LinuxLandlockSeccomp => {
+                linux::run_landlock_seccomp(self, policy, stdout_file, rlimits, seccomp_profile)
+            }
             #[cfg(not(target_os = "linux"))]
             ActiveSandbox::LinuxBwrap | ActiveSandbox::LinuxLandlockSeccomp => {
                 let _ = seccomp_profile;
@@ -1810,7 +1851,11 @@ pub(crate) fn configure_direct_lean_child(cmd: &mut Command, rlimit_fsize_bytes:
         // `getrlimit`/`setrlimit`) before `exec`.
         unsafe {
             cmd.pre_exec(move || {
-                linux::apply_process_hygiene(parent_pid, false, rlimit_fsize_bytes)
+                linux::apply_process_hygiene(
+                    parent_pid,
+                    false,
+                    ChildRlimits::fsize(rlimit_fsize_bytes),
+                )
             });
         }
     }
@@ -2259,7 +2304,7 @@ fn drain_bounded_into(
 fn run_unsandboxed(
     policy: &SandboxPolicy,
     stdout_file: Option<(PathBuf, u64)>,
-    rlimit_fsize_bytes: u64,
+    rlimits: ChildRlimits,
 ) -> Result<Output, Failure> {
     reject_forbidden_loader_env(&policy.extra_env)?;
     let cwd = policy.child_cwd.as_ref().map_or(policy.rw_tmp.host.as_path(), |m| m.host.as_path());
@@ -2282,13 +2327,13 @@ fn run_unsandboxed(
         // `getrlimit`/`setrlimit`) before `exec`.
         unsafe {
             cmd.pre_exec(move || {
-                linux::apply_process_hygiene(parent_pid, false, rlimit_fsize_bytes)
+                linux::apply_process_hygiene(parent_pid, false, rlimits)
             });
         }
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        let _ = rlimit_fsize_bytes;
+        let _ = rlimits;
         use std::os::unix::process::CommandExt;
         // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the child
         // process group for deterministic timeout reaping.
@@ -2301,7 +2346,7 @@ fn run_unsandboxed(
     }
     #[cfg(not(unix))]
     {
-        let _ = rlimit_fsize_bytes;
+        let _ = rlimits;
     }
     spawn_and_wait_with_timeout(cmd, policy.timeout, "unsandboxed-lean", stdout_file)
 }
@@ -2320,9 +2365,9 @@ mod linux {
     use sha2::{Digest, Sha256};
 
     use super::{
-        MountSpec, OPTIONAL_SYS_PATHS, PathMapper, RLIMIT_NOFILE_LIMIT, SandboxPolicy,
-        SandboxRuntime, SeccompProfile, make_tree_writable, reject_forbidden_loader_env,
-        resolve_pt_interp_lib_dirs, resolve_pt_interp_paths, set_mode,
+        ChildRlimits, MountSpec, OPTIONAL_SYS_PATHS, PathMapper, RLIMIT_NOFILE_LIMIT,
+        SandboxPolicy, SandboxRuntime, SeccompProfile, make_tree_writable,
+        reject_forbidden_loader_env, resolve_pt_interp_lib_dirs, resolve_pt_interp_paths, set_mode,
         spawn_and_wait_with_timeout,
     };
     use crate::toolchain::Failure;
@@ -3104,7 +3149,7 @@ mod linux {
     pub(super) unsafe fn apply_process_hygiene(
         parent_pid: libc::pid_t,
         use_setsid: bool,
-        rlimit_fsize_bytes: u64,
+        rlimits: ChildRlimits,
     ) -> io::Result<()> {
         if use_setsid {
             if unsafe { libc::setsid() } < 0 {
@@ -3143,7 +3188,10 @@ mod linux {
             }};
         }
         set_clamped_rlimit!(libc::RLIMIT_CORE, 0);
-        set_clamped_rlimit!(libc::RLIMIT_FSIZE, rlimit_fsize_bytes);
+        set_clamped_rlimit!(libc::RLIMIT_FSIZE, rlimits.fsize_bytes);
+        if let Some(stack_bytes) = rlimits.stack_bytes {
+            set_clamped_rlimit!(libc::RLIMIT_STACK, stack_bytes);
+        }
         set_clamped_rlimit!(libc::RLIMIT_NOFILE, RLIMIT_NOFILE_LIMIT);
         Ok(())
     }
@@ -3297,7 +3345,7 @@ mod linux {
         runtime: &SandboxRuntime,
         policy: &SandboxPolicy,
         stdout_file: Option<(PathBuf, u64)>,
-        rlimit_fsize_bytes: u64,
+        rlimits: ChildRlimits,
         seccomp_profile: SeccompProfile,
     ) -> Result<Output, Failure> {
         reject_forbidden_loader_env(&policy.extra_env)?;
@@ -3420,7 +3468,7 @@ mod linux {
         // BPF program while every other descriptor `>= 3` closes on `exec`.
         unsafe {
             cmd.pre_exec(move || {
-                apply_process_hygiene(parent_pid, true, rlimit_fsize_bytes)?;
+                apply_process_hygiene(parent_pid, true, rlimits)?;
                 if let Some(fd) = preserve_seccomp_fd
                     && libc::fcntl(fd, libc::F_SETFD, 0) < 0
                 {
@@ -3440,7 +3488,7 @@ mod linux {
         runtime: &SandboxRuntime,
         policy: &SandboxPolicy,
         stdout_file: Option<(PathBuf, u64)>,
-        rlimit_fsize_bytes: u64,
+        rlimits: ChildRlimits,
         seccomp_profile: SeccompProfile,
     ) -> Result<Output, Failure> {
         reject_forbidden_loader_env(&policy.extra_env)?;
@@ -3471,7 +3519,7 @@ mod linux {
         // syscalls and two in-place `u32` writes with zero heap allocation.
         unsafe {
             cmd.pre_exec(move || {
-                apply_process_hygiene(parent_pid, true, rlimit_fsize_bytes)?;
+                apply_process_hygiene(parent_pid, true, rlimits)?;
                 // Lean's `-M` memory limit reads `/proc/self/statm` alongside
                 // `getrusage`. Grant read-only Landlock access strictly to this
                 // child's own `/proc/<child_pid>/statm` inode (`O_PATH` inside
@@ -3536,7 +3584,7 @@ mod linux {
         _runtime: &SandboxRuntime,
         _policy: &SandboxPolicy,
         _stdout_file: Option<(PathBuf, u64)>,
-        _rlimit_fsize_bytes: u64,
+        _rlimits: ChildRlimits,
         _seccomp_profile: SeccompProfile,
     ) -> Result<Output, Failure> {
         Err(Failure::operational(

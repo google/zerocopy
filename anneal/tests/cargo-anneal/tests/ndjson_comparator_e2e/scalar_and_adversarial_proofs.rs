@@ -36,3 +36,11 @@ fn ndjson_kernels_reject_ill_typed_proof_export() {
 fn scalar_ndjson_comparator_rejects_adversarial_proofs() {
     adversarial_proofs::run_scalar_ndjson_comparator_rejects_adversarial_proofs();
 }
+
+/// Pinned admission also runs every target through the comparator, so the
+/// `opaque` stub and `partial def` that in-process `.olean` replay accepts
+/// are rejected on the default pinned path too.
+#[test]
+fn pinned_ndjson_comparator_rejects_adversarial_proofs() {
+    adversarial_proofs::run_pinned_ndjson_comparator_rejects_adversarial_proofs();
+}

@@ -609,11 +609,13 @@ opted in with `--allow-unpinned-lean`), enforces pre-elaboration declarative
 reached `"candidate_features"` from `modelClosure` in Receipt v3, promotes
 single-file `.olean` outputs through Door 1 with pre-audit `ArtifactLedger`
 hashing, and checks the bound obligation with two-phase standalone
-`"target-audit"` kernel replay or, on `--allow-unpinned-lean` runs whose
-sysroot bundles the comparator binaries, with the NDJSON comparator and its
-external kernels
-([auditing-and-comparator.md](trust/auditing-and-comparator.md)). On Linux,
-target Lean preflight, compilation, and audit run inside `ExecSeal`
+`"target-audit"` kernel replay and, as a second required engine, the NDJSON
+comparator and its external kernels
+([auditing-and-comparator.md](trust/auditing-and-comparator.md)), whose binaries
+pinned admission authenticates against `LOCKED_LEAN_RUNTIMES`
+(`--allow-unpinned-lean` runs use the comparator alone when the sysroot
+bundles it and replay alone otherwise).
+On Linux, target Lean preflight, compilation, and audit run inside `ExecSeal`
 (`linux_bwrap` or `linux_landlock_seccomp`, failing closed unless
 `--allow-unsandboxed-elaboration` is explicitly passed with Receipt v3 taint),
 while Repository Pass 2 requires `linux_bwrap` and CI release validation

@@ -1352,6 +1352,15 @@ fn parse_success_receipt(
              (expected `{expected_v1_root}`, `{expected_v2_root}`, or `{expected_env_root}`)"
         ));
     }
+    // Pinned dual-engine NDJSON comparator runs execute `TrustedBoundary.lean`
+    // replay first and carry its `specWarnings` array and
+    // `checkedAlternateProofs` integer; unpinned comparator-only runs omit
+    // replay and must enforce `nanoda_bin` alongside `con-ron` (and cannot
+    // certify `MirEnvelope`). Check non-null JSON types so explicit `null`
+    // values cannot masquerade as replay evidence.
+    let has_replay_evidence = !has_unpinned_taint
+        && audit_obj.get("specWarnings").is_some_and(Value::is_array)
+        && audit_obj.get("checkedAlternateProofs").is_some_and(Value::is_u64);
     if is_envelope_root {
         if !matches!(audit_mir_profile_version, Some(1 | 2)) {
             violations.push(format!(
@@ -1365,10 +1374,10 @@ fn parse_success_receipt(
                  `spec_closure_sha256`"
             ));
         }
-        if ndjson_comparator {
+        if ndjson_comparator && !has_replay_evidence {
             violations.push(format!(
                 "envelope `audit.canonicalRoot` `{canonical_root}` is unsupported under \
-                 `auditMode == \"ndjson_comparator\"`"
+                 comparator-only `auditMode == \"ndjson_comparator\"`"
             ));
         }
         match &candidate_features {
@@ -1561,6 +1570,7 @@ fn parse_success_receipt(
             skipped: &kernels_skipped,
             paranoid_quorum,
             sorry_used: uses_sorry_ax,
+            require_nanoda: !has_replay_evidence,
         };
         parse_ndjson_comparator_audit(&mut audit, &kernels, unknown, violations)?;
     }
@@ -2469,16 +2479,18 @@ struct NdjsonKernelFacts<'a> {
     skipped: &'a [String],
     paranoid_quorum: Option<bool>,
     sorry_used: bool,
+    require_nanoda: bool,
 }
 
 /// Validate the fields only the NDJSON comparator route records (its export
 /// and declaration counts, the SHA-256 digests of its exports and of the
 /// comparator and kernel binaries, and its phase timings) and the invariants
 /// `validate_ndjson_verdict` enforces when emitting them: all pinned
-/// primitives checked; `nanoda_bin` passed, and `con-ron` too unless the
-/// proof uses `sorryAx`; under `paranoidQuorum`, `lean4lean` (and, without
-/// `sorryAx`, `con-leche`) passed with their digests, and neither otherwise;
-/// and no kernel both passed and skipped.
+/// primitives checked; `con-ron` passed unless the proof uses `sorryAx`, and
+/// `nanoda_bin` passed if it does; under `paranoidQuorum`, `nanoda_bin` and
+/// `lean4lean` (and, without `sorryAx`, `con-leche`) passed, the latter two
+/// with their digests, and neither of those two otherwise; and no kernel both
+/// passed and skipped.
 fn parse_ndjson_comparator_audit(
     audit: &mut ObjectCursor<'_>,
     kernels: &NdjsonKernelFacts<'_>,
@@ -2538,7 +2550,13 @@ fn parse_ndjson_comparator_audit(
             violations.push(format!("kernel `{k}` is recorded more than once"));
         }
     }
-    if !passed("nanoda_bin") {
+    // `con-ron` is required; `nanoda_bin` is required when `sorryAx` is used
+    // (`con-ron` declines it), under `paranoidQuorum`, and on comparator-only
+    // or unpinned receipts (`require_nanoda == true`, where Lean replay did
+    // not run).
+    if (kernels.sorry_used || kernels.paranoid_quorum == Some(true) || kernels.require_nanoda)
+        && !passed("nanoda_bin")
+    {
         violations.push("NDJSON comparator receipt lacks a passing `nanoda_bin`".into());
     }
     if !kernels.sorry_used && !passed("con-ron") {
@@ -4169,6 +4187,50 @@ pub(crate) mod tests {
         let env = parse(&quorum_sorry);
         assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
 
+        // A pinned dual-engine receipt carries replay evidence (`specWarnings`
+        // and `checkedAlternateProofs`) alongside comparator fields and may
+        // record `con-ron` alone when neither `sorryAx` nor `paranoidQuorum`
+        // is active.
+        let mut pinned_dual = good.clone();
+        pinned_dual["spec_warnings"] = json!([]);
+        pinned_dual["audit"]["specWarnings"] = json!([]);
+        pinned_dual["audit"]["checkedAlternateProofs"] = json!(0);
+        pinned_dual["audit"]["kernelsPassed"] = json!(["con-ron"]);
+        let env = parse(&pinned_dual);
+        assert!(env.invariant_violations.is_empty(), "{:?}", env.invariant_violations);
+        assert!(env.unrecognized_fields.is_empty(), "{:?}", env.unrecognized_fields);
+
+        // An unpinned comparator receipt with only `con-ron` fails closed even
+        // if replay fields are fabricated, because unpinned runs do not replay.
+        let mut unpinned_con_ron_only = pinned_dual.clone();
+        unpinned_con_ron_only["status"] = json!("tainted_crate_verified");
+        unpinned_con_ron_only["taint_reasons"] = json!(["unpinned_lean"]);
+        unpinned_con_ron_only["toolchain_identity"]["sha256_locked"] = json!([]);
+        unpinned_con_ron_only["correspondence_provenance"] =
+            json!({ "applicable": false, "reason": "unpinned Lean" });
+        unpinned_con_ron_only["unpinned_lean"] = json!({
+            "expected_toolchain": "leanprover/lean4:v4.35.0",
+            "observed_version": "Lean (version 4.35.0)",
+            "lean_binary_sha256": "a".repeat(64),
+            "foundation_modules": ["Init.Core"],
+            "sysroot_modules_sha256": "b".repeat(64),
+            "admitted_sysroot_module_count": 1
+        });
+        unpinned_con_ron_only["audit"]["unpinnedLean"] = json!({
+            "expectedToolchain": "leanprover/lean4:v4.35.0",
+            "observedVersion": "Lean (version 4.35.0)",
+            "leanBinarySha256": "a".repeat(64),
+            "foundationModules": ["Init.Core"],
+            "sysrootModulesSha256": "b".repeat(64),
+            "admittedSysrootModuleCount": 1
+        });
+        let env = parse(&unpinned_con_ron_only);
+        assert!(
+            env.invariant_violations.iter().any(|v| v.contains("lacks a passing `nanoda_bin`")),
+            "{:?}",
+            env.invariant_violations
+        );
+
         // Receipts `validate_ndjson_verdict` never emits are violations.
         let edit = |f: &dyn Fn(&mut Value)| {
             let mut r = good.clone();
@@ -4182,7 +4244,27 @@ pub(crate) mod tests {
                 edit(&|a| a["expectedConeDeclarations"] = json!(0)),
             ),
             ("lacks a passing `con-ron`", edit(&|a| a["kernelsPassed"] = json!(["nanoda_bin"]))),
-            ("lacks a passing `nanoda_bin`", edit(&|a| a["kernelsPassed"] = json!(["con-ron"]))),
+            (
+                "lacks a passing `nanoda_bin`",
+                edit(&|a| a["kernelsPassed"] = json!(["con-ron"])),
+            ),
+            (
+                "lacks a passing `nanoda_bin`",
+                edit(&|a| {
+                    a["kernelsPassed"] = json!(["con-ron"]);
+                    a["specWarnings"] = Value::Null;
+                    a["checkedAlternateProofs"] = Value::Null;
+                }),
+            ),
+            (
+                "lacks a passing `nanoda_bin`",
+                edit(&|a| {
+                    a["paranoidQuorum"] = json!(true);
+                    a["kernelsPassed"] = json!(["con-ron", "con-leche", "lean4lean"]);
+                    a["conLecheSha256"] = json!("0".repeat(64));
+                    a["lean4leanSha256"] = json!("0".repeat(64));
+                }),
+            ),
             (
                 "recorded more than once",
                 edit(&|a| a["kernelsSkipped"] = json!([{"kernel": "con-ron", "reason": "r"}])),
@@ -4924,6 +5006,52 @@ pub(crate) mod tests {
             sample_envelope_v2_json()["audit"]["specificationEnvelope"].clone();
         let e4 = parse_and_validate_receipt(&serde_json::to_vec(&ndjson_env).unwrap()).unwrap();
         assert!(e4.invariant_violations.iter().any(|v| v.contains("ndjson_comparator")));
+
+        // Pinned dual-engine envelope receipts carry replay's `specWarnings`
+        // alongside comparator fields and pass validation cleanly.
+        let mut pinned_dual_env = ndjson_env.clone();
+        pinned_dual_env["spec_warnings"] = json!([]);
+        pinned_dual_env["audit"]["specWarnings"] = json!([]);
+        pinned_dual_env["audit"]["checkedAlternateProofs"] = json!(0);
+        pinned_dual_env["assumptions"] = sample_envelope_v2_json()["assumptions"].clone();
+        pinned_dual_env["correspondence_provenance"] =
+            sample_envelope_v2_json()["correspondence_provenance"].clone();
+        let ok_dual =
+            parse_and_validate_receipt(&serde_json::to_vec(&pinned_dual_env).unwrap()).unwrap();
+        assert!(ok_dual.invariant_violations.is_empty(), "{:?}", ok_dual.invariant_violations);
+
+        // Explicit `null` for `checkedAlternateProofs` must not satisfy
+        // envelope replay evidence.
+        let mut null_alt_env = pinned_dual_env.clone();
+        null_alt_env["audit"]["checkedAlternateProofs"] = Value::Null;
+        let e_null =
+            parse_and_validate_receipt(&serde_json::to_vec(&null_alt_env).unwrap()).unwrap();
+        assert!(e_null.invariant_violations.iter().any(|v| v.contains("ndjson_comparator")));
+
+        // Unpinned comparator-only envelope receipts remain rejected even if
+        // `specWarnings` is fabricated.
+        let mut unpinned_env = pinned_dual_env.clone();
+        unpinned_env["status"] = json!("tainted_crate_verified");
+        unpinned_env["taint_reasons"] = json!(["unpinned_lean"]);
+        unpinned_env["toolchain_identity"]["sha256_locked"] = json!([]);
+        unpinned_env["unpinned_lean"] = json!({
+            "expected_toolchain": "leanprover/lean4:v4.35.0",
+            "observed_version": "Lean (version 4.35.0)",
+            "lean_binary_sha256": "a".repeat(64),
+            "foundation_modules": ["Init.Core"],
+            "sysroot_modules_sha256": "b".repeat(64),
+            "admitted_sysroot_module_count": 1
+        });
+        unpinned_env["audit"]["unpinnedLean"] = json!({
+            "expectedToolchain": "leanprover/lean4:v4.35.0",
+            "observedVersion": "Lean (version 4.35.0)",
+            "leanBinarySha256": "a".repeat(64),
+            "foundationModules": ["Init.Core"],
+            "sysrootModulesSha256": "b".repeat(64),
+            "admittedSysrootModuleCount": 1
+        });
+        let e5 = parse_and_validate_receipt(&serde_json::to_vec(&unpinned_env).unwrap()).unwrap();
+        assert!(e5.invariant_violations.iter().any(|v| v.contains("ndjson_comparator")));
 
         let mut env_v1 = sample_success_json();
         env_v1["candidate_features"] = json!(["mir_semantics", "refinement"]);

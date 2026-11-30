@@ -5112,10 +5112,15 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         let res = checker.run_target_with_progress(&audit_request, map_progress);
         let sandbox_label = checker.active_sandbox().map(ActiveSandbox::as_str);
         let audit = res.map_err(|e| {
-            if is_envelope_request && e.phase == "ndjson-comparator" {
-                return error("unsupported", "audit", e.message).with_sandbox(sandbox_label);
-            }
-            handle_failed_target_audit(&checker, work, args.export_lean_lib, sandbox_label, e)
+            classify_target_audit_error(
+                &checker,
+                work,
+                args.export_lean_lib,
+                sandbox_label,
+                is_envelope_request,
+                args.allow_unpinned_lean,
+                e,
+            )
         })?;
         TargetAuditDispatch::Full(audit)
     };
@@ -5252,6 +5257,7 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             "sha256_locked": [
                 "Lean executable in foundation-lock.json",
                 "Lean runtime shared libraries in LOCKED_LEAN_RUNTIMES",
+                "NDJSON comparator and kernel binaries (leanexport, nanoda_bin, con-ron, and quorum kernels when present) in LOCKED_LEAN_RUNTIMES",
                 "foundation-lock.json modules",
                 "Lean sysroot Init/Std/Lean .olean/.ir artifacts in LOCKED_SYSROOT_FOUNDATION_MANIFEST_SHA256",
                 "imported library-lock.json modules",
@@ -5276,7 +5282,9 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
             ],
         })
     };
-    let lean_assumption = if has_ndjson_comparator {
+    // Pinned runs require both kernel replay and the comparator, so the
+    // replay's baseline assumption still covers them.
+    let lean_assumption = if has_ndjson_comparator && args.allow_unpinned_lean {
         // Name the kernels that actually accepted the export: `con-ron` is
         // skipped for `sorryAx` proofs, and `--paranoid-quorum` adds two.
         let kernels: Vec<&str> = audit
@@ -5410,10 +5418,14 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
     }
     deferred.push("complete review-surface reporting");
     deferred.push("source-to-deployed-binary correspondence");
-    // The NDJSON comparator route does not run `TrustedBoundary.lean`'s
-    // anti-vacuity specification lint, so the receipt omits `spec_warnings`
-    // and defers the lint instead of reporting an empty (clean-looking) list.
-    let ndjson_route = audit.get("auditMode").and_then(Value::as_str) == Some("ndjson_comparator");
+    // The NDJSON comparator alone does not run `TrustedBoundary.lean`'s
+    // anti-vacuity specification lint or envelope extraction, so such a
+    // receipt omits `spec_warnings` and defers the lint instead of reporting
+    // an empty (clean-looking) list. Pinned runs also replay the target with
+    // `TrustedBoundary.lean`, whose `specWarnings` and envelope metadata the
+    // audit then carries.
+    let ndjson_route = audit.get("auditMode").and_then(Value::as_str) == Some("ndjson_comparator")
+        && audit.get("specWarnings").is_none();
     let audit_canonical_root = audit.get("canonicalRoot").and_then(Value::as_str).unwrap_or("");
     let is_envelope_root = canonical_root_is_envelope(audit_canonical_root) || is_envelope_request;
     if is_envelope_root && ndjson_route {
@@ -5952,6 +5964,25 @@ fn verification_stage() -> std::io::Result<tempfile::TempDir> {
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
     builder.tempdir_in(parent)
+}
+
+fn classify_target_audit_error(
+    checker: &Checker,
+    work: &Path,
+    export_lean_lib: bool,
+    sandbox_label: Option<&'static str>,
+    is_envelope_request: bool,
+    allow_unpinned_lean: bool,
+    err: crate::Failure,
+) -> Error {
+    if is_envelope_request
+        && allow_unpinned_lean
+        && err.code == 1
+        && err.phase == "ndjson-comparator-unsupported"
+    {
+        return error("unsupported", "audit", err.message).with_sandbox(sandbox_label);
+    }
+    handle_failed_target_audit(checker, work, export_lean_lib, sandbox_label, err)
 }
 
 fn handle_failed_target_audit(
@@ -11393,5 +11424,77 @@ mod tests {
                 "protected golden `{name}` must remain unmodified"
             );
         }
+    }
+
+    #[test]
+    fn pinned_envelope_comparator_failures_classify_as_proof_or_tool_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let checker = Checker::new(&repo, None).unwrap();
+
+        // Pinned `MirEnvelope` comparator policy rejection (`code == 1`, phase
+        // `"ndjson-comparator"`) must report `proof_failed` (exit 1) and
+        // preserve `reason`, never `unsupported`.
+        let policy_err = classify_target_audit_error(
+            &checker,
+            tmp.path(),
+            false,
+            Some("linux_bwrap"),
+            true,
+            false,
+            crate::Failure::policy("ndjson-comparator", "opaque stub rejected")
+                .with_reason("ndjson_opaque_stub"),
+        );
+        assert_eq!(policy_err.status, "proof_failed");
+        assert_eq!(failure_exit_code(policy_err.status), 1);
+        assert_eq!(policy_err.reason.as_deref(), Some("ndjson_opaque_stub"));
+
+        // Pinned `MirEnvelope` comparator operational/TOCTOU failure
+        // (`code == 2`) must report `tool_failed` (exit 2), never
+        // `unsupported` (exit 1).
+        let op_err = classify_target_audit_error(
+            &checker,
+            tmp.path(),
+            false,
+            Some("linux_bwrap"),
+            true,
+            false,
+            crate::Failure::operational("ndjson-comparator", "proof_full.ndjson changed"),
+        );
+        assert_eq!(op_err.status, "tool_failed");
+        assert_eq!(failure_exit_code(op_err.status), 2);
+        assert_eq!(op_err.reason, None);
+
+        // Only the explicit unpinned comparator-only envelope refusal
+        // (`code == 1`, phase `"ndjson-comparator-unsupported"`) maps to
+        // `unsupported`.
+        let unsup = classify_target_audit_error(
+            &checker,
+            tmp.path(),
+            false,
+            Some("linux_bwrap"),
+            true,
+            true,
+            crate::Failure::policy(
+                "ndjson-comparator-unsupported",
+                "envelope canonical roots are not yet supported on the NDJSON comparator route",
+            ),
+        );
+        assert_eq!(unsup.status, "unsupported");
+        assert_eq!(failure_exit_code(unsup.status), 1);
+
+        // Even with `allow_unpinned_lean`, an operational (`code == 2`) failure
+        // never downgrades to `unsupported`.
+        let unpinned_op = classify_target_audit_error(
+            &checker,
+            tmp.path(),
+            false,
+            Some("linux_bwrap"),
+            true,
+            true,
+            crate::Failure::operational("ndjson-comparator-unsupported", "io failure"),
+        );
+        assert_eq!(unpinned_op.status, "tool_failed");
+        assert_eq!(failure_exit_code(unpinned_op.status), 2);
     }
 }

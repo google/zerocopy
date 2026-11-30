@@ -23,7 +23,10 @@ use anneal_testkit::{
 };
 use sha2::{Digest, Sha256};
 
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Per-invocation timeout for end-to-end `cargo-anneal` runs. Pinned runs
+/// decide each target with both `TrustedBoundary.lean` replay and the NDJSON
+/// comparator, which together take about 1.5 times as long as replay alone.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub const SCALAR_SPEC: &str =
     include_str!("../../../../../trusted/cargo-anneal/assets/scalar/Spec.lean");

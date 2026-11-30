@@ -759,13 +759,17 @@ semantic seams:
    files visible, `5b` bounded `proof_full.ndjson` export, and `5c`
    `#[forbid(unsafe_code)]` `CanonicalArena` DAG verification) across
    independent `ExecSeal`-sandboxed kernels:
-   - **Default 2-Kernel Gate:** `nanoda_bin` (`"unpermitted_axiom_hard_error":
-     true`, `nat_extension: true`, `string_extension: true`) + `con-ron
-     --verified` (recording `con-ron` in `kernelsSkipped` strictly when
-     `--allow-sorry-in-proof` is active and `sorryAx` is present).
+   - **Default Kernel Gate:** `con-ron --verified` on every run, plus
+     `nanoda_bin` on unpinned runs (configured with
+     `"unpermitted_axiom_hard_error": true`, `nat_extension: true`, and
+     `string_extension: true`). When
+     `--allow-sorry-in-proof` is active and `sorryAx` is present, `con-ron` is
+     recorded in `kernelsSkipped` and `nanoda_bin` is required instead. Pinned
+     runs otherwise skip `nanoda_bin`, whose fixed worker-thread stacks real
+     proof exports overflow.
    - **Paranoid 4-Kernel Quorum (`--paranoid-quorum`):** Adds `con-leche` and
-     `lean4lean --import` over `proof_full.ndjson` inside `ExecSeal` (`< 3.0 s`
-     total on `scalar`).
+     `lean4lean --import` (and, on pinned runs, `nanoda_bin`) over
+     `proof_full.ndjson` inside `ExecSeal` (`< 3.0 s` total on `scalar`).
    - **Refinement of `trust/auditing-and-comparator.md` (`lake comparator`
      Exclusion & `leanchecker --from-export` Quarantine):** Empirical Lean
      `v4.35.0` verification refines the earlier paranoid-CI sketch in
