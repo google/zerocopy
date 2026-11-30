@@ -120,3 +120,151 @@ pub(super) fn check_capture_and_tool_failure_hints(project_path: &Path) {
         assert!(hint.contains("`take_ref`") && hint.contains("references"), "{cap_receipt}");
     }
 }
+
+fn init_ok(p: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::fs;
+    if !p.join("sys").exists() {
+        for d in ["ok/src", "ok/proof", "sys"] {
+            fs::create_dir_all(p.join(d)).unwrap();
+        }
+        for (rel, data) in [
+            (
+                "ok/Cargo.toml",
+                "[package]\nname = \"ok\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            ("ok/src/lib.rs", "pub fn f() -> u64 { 0 }\n"),
+            ("ok/proof/Spec.lean", "prelude\n"),
+            ("ok/proof/Proof.lean", "prelude\n"),
+            ("fake-lean", "#!/bin/sh\nexit 0\n"),
+        ] {
+            fs::write(p.join(rel), data).unwrap();
+        }
+    }
+    (p.join("sys"), p.join("fake-lean"))
+}
+
+fn run_ver(p: &Path, cap: &Path, args: &[&str], env_t: Option<&Path>) -> std::process::Output {
+    let (sys, ln) = init_ok(p);
+    let mut cmd = command(Route::Direct, p);
+    cmd.arg("verify").args(args);
+    for (k, v) in [("--capture", cap), ("--sysroot", &sys), ("--lean", &ln)] {
+        cmd.arg(k).arg(v);
+    }
+    if let Some(t) = env_t {
+        cmd.env("TMPDIR", t);
+    }
+    cmd.output().unwrap()
+}
+
+#[cfg(unix)]
+fn run_sh(p: &Path, name: &str, body: &str, extra: &[&str]) -> std::process::Output {
+    let cap = p.join(name);
+    let script = format!("#!/bin/sh\n{body}\n");
+    let stage = Command::new("/bin/sh")
+        .arg("-ceu")
+        .arg("rm -f \"$2\" && printf '%s' \"$1\" > \"$2\" && chmod 0755 \"$2\"")
+        .arg("sh")
+        .arg(&script)
+        .arg(&cap)
+        .output()
+        .unwrap();
+    assert_result(&stage, 0, "", "");
+    let mut args = vec!["--manifest-path", "ok/Cargo.toml", "--proof-dir", "ok/proof"];
+    args.extend_from_slice(extra);
+    run_ver(p, &cap, &args, None)
+}
+
+#[test]
+fn cargo_and_retention_hints_cover_workspace_features_tmpdir_and_existing_artifacts() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    for d in ["ws", "bt", "ex"] {
+        fs::create_dir_all(p.join(d)).unwrap();
+    }
+    fs::write(p.join("ws/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    let bt = p.join("bt");
+    fs::write(bt.join("rust-toolchain"), "nightly\n").unwrap();
+    let ex = p.join("ex");
+    let (exs, fj, pd, ok, c) =
+        (ex.to_str().unwrap(), "--format=json", "--proof-dir", "ok/Cargo.toml", Path::new("c"));
+    for (mp, extra, et, rc, k) in [
+        ("ws/Cargo.toml", &[fj][..], None, 1, "concrete workspace member"),
+        (ok, &[fj, "--features", "nope"], None, 1, "[features]"),
+        (ok, &[fj], Some(bt.as_path()), 1, "rust-toolchain"),
+        (ok, &[fj, "--artifacts", exs], None, 2, "--overwrite-artifacts"),
+    ] {
+        let mut a = vec!["--manifest-path", mp, pd, "ok/proof"];
+        a.extend_from_slice(extra);
+        let out = run_ver(p, c, &a, et);
+        assert_result(&out, rc, "", "");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(v["hint"].as_str().unwrap().contains(k), "{v}");
+    }
+    let ha = ["--manifest-path", ok, pd, "ok/proof", "--format=human", "--artifacts", exs];
+    let rh = run_ver(p, c, &ha, None);
+    assert_result(&rh, 2, "VERIFICATION FAILED (tool_failed in phase `retention`, exit 2)", "");
+    assert_result(&rh, 2, "  Hint       :", "");
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_hints_cover_schema_compiler_fail_multi_unsupported_and_diagnostics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let (fj, fh) = ("--format=json", "--format=human");
+    let chk = |n, b: &str, ex: &[&str], rc, s| assert_result(&run_sh(p, n, b, ex), rc, s, "");
+    let sch = "while [ $# -gt 0 ]; do [ \"$1\" = --out-dir ] && d=$2; shift; done; mkdir -p \"$d\"; printf '{\"schema_version\":4}\\n' > \"$d/capture.json\"";
+    chk("c_sch.sh", sch, &[fj], 2, "capture receipt's schema or compiler commit");
+    let cf = "printf '%s\\n' '{\"status\":\"compiler_failed\"}'; exit 1";
+    chk("c_cf.sh", cf, &[fj], 2, "`rustc` failed to compile");
+    chk("c_cf.sh", cf, &[fh], 2, "Rust compiler rejected crate during capture");
+
+    let u: String = (2..=6).map(|i| format!(r#",{{"path":"f{i}","reason":"r{i}"}}"#)).collect();
+    let f1 = r#"{"path":"f1","reason":"body mixes reference and raw-pointer locals"}"#;
+    let mb = format!(
+        "printf '%s\\n' '{{\"status\":\"unsupported\",\"unsupported\":[{f1}{u}]}}'; exit 1"
+    );
+    let mj = run_sh(p, "c_6.sh", &mb, &[fj]);
+    assert_result(&mj, 1, "pointer aliasing rules", "");
+    assert_result(&mj, 1, "(+4 more)", "");
+    chk("c_6.sh", &mb, &[fh], 1, "... (+1 more; pass --verbose to show all)");
+    let mv = run_sh(p, "c_6.sh", &mb, &[fh, "--verbose"]);
+    assert_result(&mv, 1, "`f6`: r6", "");
+    assert!(!String::from_utf8_lossy(&mv.stdout).contains("pass --verbose"));
+
+    let dr = r#""unsupported":[{"path":"d","reason":"in drop glue: T"}]"#;
+    let fb = r#""unsupported":[{"path":"u","reason":"weird"}]"#;
+    for (n, f, k) in [
+        ("c_dr.sh", dr, "drop glue of `Vec`"),
+        ("c_fb.sh", fb, "Narrow verification scope"),
+        ("c_dc.sh", r#""diagnostics":["unsupported core call x"]"#, "sysroot `core`"),
+        ("c_dp.sh", r#""diagnostics":["plain msg"]"#, "Capture rejected compilation: plain msg"),
+    ] {
+        let s = format!("printf '%s\\n' '{{\"status\":\"unsupported\",{f}}}'; exit 1");
+        assert_result(&run_sh(p, n, &s, &[fj]), 1, k, "");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn human_failure_card_sanitizes_control_chars_and_respects_quiet_and_proof_role() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path();
+    let uns = "--allow-unsandboxed-elaboration";
+    let eb = "printf '%s\\n' '{\"status\":\"unsupported\",\"diagnostics\":[\"evil\\u001b[31m\\u0085\\u202e\\r\\nline\"]}'; exit 1";
+    let eh = run_sh(p, "c_ev.sh", eb, &["--format=human", uns]);
+    assert_result(&eh, 1, "[TAINTED RUN: unsandboxed_elaboration]", "WARNING:");
+    let es = String::from_utf8_lossy(&eh.stdout);
+    assert!(!['\x1b', '\u{0085}', '\u{202e}', '\r'].into_iter().any(|c| es.contains(c)), "{es}");
+    assert_result(&eh, 1, "! TAINT    : unsandboxed_elaboration", "WARNING:");
+    assert_result(&eh, 1, "\\u{001B}[31m\\u{0085}\\u{202E}\\r\\n", "WARNING:");
+    let eq = run_sh(p, "c_ev.sh", eb, &["--format=human", "--quiet", uns]);
+    let qs = String::from_utf8_lossy(&eq.stdout);
+    assert_result(&eq, 1, "! TAINT    : unsandboxed_elaboration", "WARNING:");
+    assert!(!qs.contains("Diagnostic :") && !qs.contains("Hint       :"), "{qs}");
+    let (sf, pf) =
+        ("--spec-file=Extra=ok/proof/Spec.lean", "--proof-file=Proof=ok/proof/Proof.lean");
+    let ra = ["--format=json", "rustc", "ok/src/lib.rs", "--crate-name=ok", sf, pf];
+    assert_result(&run_ver(p, "c".as_ref(), &ra, None), 1, "(`Spec.lean`)", "");
+}
