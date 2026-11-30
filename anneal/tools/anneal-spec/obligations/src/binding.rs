@@ -251,6 +251,7 @@ impl SpecSource {
                     claim: Some(claim.clone()),
                     format: Format::V2Module,
                     crate_slug: Some(slug.to_owned()),
+                    ..Options::default()
                 };
                 lower_with(sources, &opts)
                     .or_else(|_| lower_with(&sources[self.file_idx..=self.file_idx], &opts))
