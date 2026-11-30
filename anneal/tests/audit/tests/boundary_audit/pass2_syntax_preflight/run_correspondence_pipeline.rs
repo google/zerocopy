@@ -11,6 +11,9 @@
 
 use super::*;
 
+#[path = "run_correspondence_pipeline/cases.rs"]
+mod cases;
+
 /// End-to-end negative test of the production Pass 2 pipeline in
 /// [`Checker::run_correspondence_with_closure`] (invoked by [`Checker::run`]):
 /// verifies that the production `"correspondence-preflight"` call site rejects
@@ -106,107 +109,7 @@ fn rejects_pass2_syntax_and_scoped_extensions_in_run_correspondence_pipeline() {
     let corr_trusted_path = fix.root.join("trusted/correspondence/Trusted/Correspondence.lean");
     let corr_proof_path = fix.root.join("correspondence/Anneal/MirCorrespondenceProof.lean");
 
-    let e2e_cases: &[(&str, &str, &str)] = &[
-        (
-            // Valid compilable `Miri.ImportLean.ErrM` (`Lean.CoreM Nat`) term
-            // using `'!'`-free `throwError`: passes foundation preflight as an
-            // identifier/app, so dropping `"correspondence-preflight"` would
-            // compile both Pass 2 modules.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             namespace Anneal.MirCorrespondenceProof\n\
-             def f : Miri.ImportLean.ErrM := throwError \"x\"\n\
-             end Anneal.MirCorrespondenceProof\n",
-            "correspondence-preflight",
-            "unsupported syntax kind Lean.termThrowError__",
-        ),
-        (
-            // `m! "x"` parses as an ordinary application of `'!'`-identifier
-            // `m!` under foundation `"preflight"`, where `hasBangComponent`
-            // rejects it before Pass 2 compilation begins; direct
-            // `"correspondence-preflight"` `Lean.termM!_` rejection is covered
-            // in `syntax_extensions.rs`.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             namespace Anneal.MirCorrespondenceProof\n\
-             def f : Miri.ImportLean.Msg := m! \"x\"\n\
-             end Anneal.MirCorrespondenceProof\n",
-            "preflight",
-            "disallowed reference m!",
-        ),
-        (
-            // Valid compilable use of synthetic vendor scoped macro: passes
-            // foundation preflight and would compile cleanly if
-            // `"correspondence-preflight"` did not block scoped namespaces.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             open Miri.ScopedSyntax\n\
-             namespace Anneal.MirCorrespondenceProof\n\
-             def f : Nat := sneaky_macro\n\
-             end Anneal.MirCorrespondenceProof\n",
-            "correspondence-preflight",
-            "cannot open namespace Miri.ScopedSyntax with scoped syntax or extensions",
-        ),
-        (
-            // Decoy-namespace shadowing attack (1-step): `Anneal.DecoyNs`
-            // declares unscoped `Anneal.Miri.ScopedSyntax` in Pass 1 `theory/`
-            // (not imported here). Under `namespace Anneal`, `lean` resolves
-            // `open Miri.ScopedSyntax` to the real scoped namespace and would
-            // expand `sneaky_macro`. Preflight must reject all candidates.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             namespace Anneal\n\
-             open Miri.ScopedSyntax\n\
-             def f : Nat := sneaky_macro\n\
-             end Anneal\n",
-            "correspondence-preflight",
-            "cannot open namespace Miri.ScopedSyntax with scoped syntax or extensions",
-        ),
-        (
-            // Decoy-namespace shadowing attack (2-step chain): `Anneal.DecoyNs`
-            // declares unscoped `Anneal.Miri` (not imported here). Opening
-            // `Miri` then `ScopedSyntax` inside `namespace Anneal` must still
-            // track real `Miri` and reject `Miri.ScopedSyntax`.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             namespace Anneal\n\
-             open Miri\n\
-             open ScopedSyntax\n\
-             def f : Nat := sneaky_macro\n\
-             end Anneal\n",
-            "correspondence-preflight",
-            "cannot open namespace Miri.ScopedSyntax with scoped syntax or extensions",
-        ),
-        (
-            // Opening sysroot `Lean.PostprocessTraces` under `namespace Anneal`
-            // (with decoy `Anneal.Lean.PostprocessTraces` in Pass 1 `theory/`)
-            // is rejected during foundation `"preflight"` by the root `Lean.*`
-            // namespace ban before Pass 2 compilation begins; direct
-            // `"correspondence-preflight"` scoped-namespace precedence is
-            // covered by `rejects_scoped_syntax_and_extensions_in_preflight`.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             namespace Anneal\n\
-             open Lean.PostprocessTraces\n\
-             def f : Nat := 0\n\
-             end Anneal\n",
-            "preflight",
-            "cannot open forbidden namespace Lean.PostprocessTraces",
-        ),
-        (
-            // Pass 2 sends foundation `"preflight"` without
-            // `allow_local_semireducible`, so the Pass 1 `theory/` exception is
-            // rejected there, before `"correspondence-preflight"` runs.
-            "prelude\nimport Init.Core\nimport Miri.ImportLean\n\
-             import Trusted.Correspondence\n\
-             attribute [local semireducible] _root_.Nat.bitwise in\n\
-             def f : Nat := 0\n",
-            "preflight",
-            "only `open` and `variable` commands are permitted on the LHS of `in`",
-        ),
-    ];
-
-    for (proof_src, expected_phase, expected_msg) in e2e_cases {
+    for &(proof_src, expected_phase, expected_msg) in cases::E2E_CASES {
         // Run Pass 1 cleanly before placing Pass 2 directories in the checkout.
         let _ = fs::remove_dir_all(fix.root.join("trusted/correspondence"));
         let _ = fs::remove_dir_all(fix.root.join("correspondence"));
@@ -237,7 +140,7 @@ fn rejects_pass2_syntax_and_scoped_extensions_in_run_correspondence_pipeline() {
             )
             .unwrap_err();
         assert_eq!(err.code, 1, "expected policy exit 1: {err}");
-        assert_eq!(err.phase, *expected_phase, "unexpected phase for error: {err}");
+        assert_eq!(err.phase, expected_phase, "unexpected phase for error: {err}");
         assert!(err.message.contains(expected_msg), "expected `{expected_msg}`, got: {err}");
         assert!(
             !checker.stage().join("lib/Trusted/Correspondence.olean").exists(),
