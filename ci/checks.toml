@@ -1129,6 +1129,7 @@ inputs = [
   { kind = "glob", include = ["anneal/**"], exclude = [
     "anneal/target/**",
     "anneal/docs/**",
+    "anneal/site/**",
     "anneal/skills/**",
     "anneal/.agents/**",
     "anneal/.gemini/**",
@@ -1183,6 +1184,7 @@ inputs = [
   { kind = "glob", include = ["anneal/**"], exclude = [
     "anneal/target/**",
     "anneal/docs/**",
+    "anneal/site/**",
     "anneal/skills/**",
     "anneal/.agents/**",
     "anneal/.gemini/**",
@@ -1207,6 +1209,7 @@ inputs = [
   { kind = "glob", include = ["anneal/**"], exclude = [
     "anneal/target/**",
     "anneal/docs/**",
+    "anneal/site/**",
     "anneal/skills/**",
     "anneal/.agents/**",
     "anneal/.gemini/**",
@@ -1236,6 +1239,7 @@ inputs = [
     "anneal/vendor/**",
     "anneal/target/**",
     "anneal/docs/**",
+    "anneal/site/**",
     "anneal/skills/**",
     "anneal/.agents/**",
     "anneal/.gemini/**",

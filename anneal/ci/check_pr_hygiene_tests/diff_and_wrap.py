@@ -57,6 +57,10 @@ class DiffCases:
         self.write("anneal/src/b.rs", HEADER_RS)
         self.write("anneal/theory/C.lean", HEADER_LEAN)
         self.write("anneal/docs/d.md", HEADER_MD)
+        self.write(
+            "anneal/site/content/_index.md",
+            "+++\n" + HEADER_PY + 'title = "Anneal"\n+++\n',
+        )
         self.write("anneal/skills/x/SKILL.md", "---\nname: x\n---\n")
         self.write("anneal/data.json", "{}\n")
         self.commit()
@@ -78,11 +82,18 @@ class DiffCases:
         self.write("anneal/src/d.rs", "#![no_std]\n" + HEADER_RS)
         one_line = " ".join(body.replace(" -->", "").split())
         self.write("anneal/docs/e.md", "<!-- --> " + one_line + "\n")
+        self.write("anneal/site/content/unclosed.md", "+++\n" + HEADER_PY)
+        self.write(
+            "anneal/site/content/late.md",
+            '+++\ntitle = "Anneal"\n' + HEADER_PY + "+++\n",
+        )
         self.commit()
         paths = {f["path"] for f in self.findings() if f["check"] == "header"}
         self.assertEqual(paths, {"anneal/docs/a.md", "anneal/docs/b.md",
                                  "anneal/docs/c.md", "anneal/src/d.rs",
-                                 "anneal/docs/e.md"})
+                                 "anneal/docs/e.md",
+                                 "anneal/site/content/unclosed.md",
+                                 "anneal/site/content/late.md"})
 
     def test_header_year_bound_ignores_commit_dates(self):
         self.write("anneal/ci/future.py", HEADER_PY.replace("2026", "2090"))

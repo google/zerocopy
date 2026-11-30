@@ -53,6 +53,11 @@ RUN mkdir -p /tmp/dl && \
       "https://github.com/mikefarah/yq/releases/download/v4.44.1/yq_linux_amd64" && \
     echo "6dc2d0cd4e0caca5aeffd0d784a48263591080e4a0895abe69f3a76eb50d1ba3  /usr/local/bin/yq" | sha256sum -c - && \
     chmod 0755 /usr/local/bin/yq && \
+    curl -fsSL --retry 3 -o /tmp/dl/zola.tar.gz \
+      "https://github.com/getzola/zola/releases/download/v0.23.6/zola-v0.23.6-x86_64-unknown-linux-gnu.tar.gz" && \
+    echo "8f5132b3522412d04e395e0b25f6d68613ad272a873e54a2b3ebf664873024a4  /tmp/dl/zola.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/dl/zola.tar.gz -C /usr/local/bin zola && \
+    chmod 0755 /usr/local/bin/zola && \
     rm -rf /tmp/dl
 
 COPY anneal/flake.nix /tmp/anneal-seed/anneal/flake.nix

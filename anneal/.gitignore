@@ -8,6 +8,7 @@
 
 target/
 /result*
+/site/public/
 **/.lake/
 **/*.olean
 **/*.olean.server

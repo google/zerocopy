@@ -43,6 +43,16 @@ DOWNLOAD_TOOL_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
 # Dockerfiles are outside this lint).
 PINNED_DOWNLOAD_STEPS = {
     (
+        ".github/actions/install-zola/action.yml",
+        "root.runs.steps",
+        "name:Install pinned Zola binary",
+    ): (
+        "2c968ba4553c88bbfea48fa381ddba1cebda47cbc9cd96334723ffcc9227f75d",
+        "Binary download: curl -o ${archive} verified by "
+        "sha256sum --check --strict against ${ZOLA_SHA256} before extracting "
+        "and installing zola.",
+    ),
+    (
         ".github/workflows/release.yml",
         "root.jobs.anneal-build-archive.steps",
         "name:Check whether GitHub Release already exists",
