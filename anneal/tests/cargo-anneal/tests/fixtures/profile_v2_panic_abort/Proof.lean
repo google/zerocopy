@@ -13,6 +13,8 @@ import Trusted.MirAst
 import Trusted.MirSemantics
 import Anneal.MirWp
 import Anneal.MirWp.V2Memory
+import Anneal.MirWp.V2ReturnMem
+import Anneal.MirWp.V2StepShield
 import Captured
 import Spec
 import Expected
@@ -20,131 +22,6 @@ import Expected
 namespace Proof
 
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
-
-/-! ## Profile v2 Return Memory -/
-
-private theorem rm2_natNotElem_false_of_mem {x : Nat} {xs : List Nat}
-    (h : x ∈ xs) : natNotElem x xs = false := by
-  induction h with
-  | head _ =>
-    unfold natNotElem
-    rw [Nat.beq_refl]
-    rfl
-  | tail _ _ ih =>
-    unfold natNotElem
-    rw [ih, Bool.and_false]
-
-private theorem rm2_mem_allocIdsOf {a : Allocation} {l : List Allocation}
-    (h : a ∈ l) : a.allocId ∈ allocIdsOf l := by
-  induction h with
-  | head _ => unfold allocIdsOf; exact .head _
-  | tail _ _ ih => unfold allocIdsOf; exact .tail _ ih
-
-private theorem rm2_calleeLive_nil_of_sub {ids f : List AllocId} :
-    ∀ {l : List Allocation}, (∀ a, a ∈ l → a.allocId ∈ ids) →
-      calleeLiveAllocations ids f l = []
-  | [], _ => rfl
-  | a :: _, h => by
-    unfold calleeLiveAllocations
-    rw [rm2_natNotElem_false_of_mem (h a (.head _)), Bool.and_false,
-      Bool.false_and]
-    exact rm2_calleeLive_nil_of_sub (fun b hb => h b (.tail _ hb))
-
-/-- If the call created no allocation outside the caller's ids, the Profile v2
-return memory is exactly the updated caller memory. -/
-private theorem rm2_extractReturnMemoryV2_eq {cm : CallerMemory}
-    {mem : MemoryState} (locals : List LocalSlot)
-    (h : ∀ a, a ∈ mem.allocations → a.allocId ∈ allocIdsOf cm.allocations) :
-    extractReturnMemoryV2 cm mem locals = extractCallerMemory cm mem := by
-  unfold extractReturnMemoryV2
-  rw [rm2_calleeLive_nil_of_sub h, List.append_nil]
-
-private theorem rm2_extractReturnMemoryV2_entry (cm : CallerMemory)
-    (locals : List LocalSlot) :
-    extractReturnMemoryV2 cm (entryMemoryWithCaller cm) locals =
-      extractCallerMemory cm (entryMemoryWithCaller cm) :=
-  rm2_extractReturnMemoryV2_eq locals (fun _ ha => rm2_mem_allocIdsOf ha)
-
-private theorem rm2_mem_replaceAllocation_ids {a' : Allocation}
-    {ids : List AllocId} :
-    ∀ {l : List Allocation}, (∀ a, a ∈ l → a.allocId ∈ ids) →
-      ∀ a, a ∈ replaceAllocation a' l → a.allocId ∈ ids
-  | [], _, _, h => by cases h
-  | b :: _, hl, a, ha => by
-    unfold replaceAllocation at ha
-    cases hB : Nat.beq b.allocId a'.allocId with
-    | true =>
-      rw [hB, ite_eq_left rfl] at ha
-      cases ha with
-      | head _ =>
-        rw [← Nat.eq_of_beq_eq_true hB]
-        exact hl b (.head _)
-      | tail _ hr => exact hl a (.tail _ hr)
-    | false =>
-      rw [hB, ite_eq_right (fun h => Bool.noConfusion h)] at ha
-      cases ha with
-      | head _ => exact hl b (.head _)
-      | tail _ hr =>
-        exact rm2_mem_replaceAllocation_ids (fun c hc => hl c (.tail _ hc)) a hr
-
-private theorem rm2_writeBytes_ids {ids : List AllocId} {m m' : MemoryState}
-    {place : MemPlace} {al : Nat} {bs : List AllocByte}
-    (h : writeBytes m place al bs = .ok m')
-    (hm : ∀ b, b ∈ m.allocations → b.allocId ∈ ids) :
-    ∀ b, b ∈ m'.allocations → b.allocId ∈ ids := by
-  unfold writeBytes at h
-  split at h
-  · cases h
-  · split at h
-    · split at h
-      · cases h
-      · cases h; exact hm
-    · split at h
-      · cases h
-      · split at h
-        · cases h
-        · cases h; exact rm2_mem_replaceAllocation_ids hm
-
-private theorem rm2_storeIndirectV2_ids {ids : List AllocId}
-    {m m' : MemoryState} {ty : MirTy} {place : MemPlace} {v : Val}
-    (h : storeIndirectV2 m ty place v = .ok m')
-    (hm : ∀ b, b ∈ m.allocations → b.allocId ∈ ids) :
-    ∀ b, b ∈ m'.allocations → b.allocId ∈ ids := by
-  unfold storeIndirectV2 at h
-  split at h
-  · cases h
-  · split at h
-    · cases h
-    · exact rm2_writeBytes_ids h hm
-
-private theorem execOutcomeStateV2_step {p : Program} {onDone : TerminalOut → Prop}
-    {onFault : FaultKind → Prop} {fuel : Nat} {s s' : State}
-    (hStep : evalStepV2 p s = .step s')
-    (hNext : execOutcomeStateV2 p onDone onFault fuel s') :
-    execOutcomeStateV2 p onDone onFault (fuel + 1) s := by
-  change (match evalStepV2 p s with
-    | .step st' => execOutcomeStateV2 p onDone onFault fuel st'
-    | .done out => onDone out
-    | .fault k => onFault k)
-  rw [hStep]
-  exact hNext
-
-private theorem execOutcomeStateV2_done {p : Program} {onDone : TerminalOut → Prop}
-    {onFault : FaultKind → Prop} {fuel : Nat} {s : State} {out : TerminalOut}
-    (hStep : evalStepV2 p s = .done out)
-    (hDone : onDone out) :
-    execOutcomeStateV2 p onDone onFault (fuel + 1) s := by
-  change (match evalStepV2 p s with
-    | .step st' => execOutcomeStateV2 p onDone onFault fuel st'
-    | .done out => onDone out
-    | .fault k => onFault k)
-  rw [hStep]
-  exact hDone
-
-private theorem toNat_bvOfNat_128 {n : Nat} (h : n < Nat.pow 2 128) :
-    (BitVec.ofNat 128 n).toNat = n :=
-  Nat.mod_eq_of_lt h
-
 private theorem scalarVal_wf_isize {sv : ScalarVal} (hWf : ScalarVal.wf sv = true)
     (hW : sv.width = .isize) :
     truncateBits .isize sv.bits = sv.bits := by
@@ -454,15 +331,8 @@ private theorem evalStepV2_mk {B : Body} (p : Program) (frame : FrameState)
     (bb : BasicBlock)
     (hBb : Trusted.MirSemantics.getElem? B.basicBlocks frame.blockIdx = some bb)
     (hStmt : Trusted.MirSemantics.getElem? bb.statements frame.stmtIdx = some stmt) :
-    evalStepV2 p ⟨[frame], cm, mem⟩ = evalStatementV2 B frame mem cm stmt := by
-  unfold evalStepV2
-  dsimp only
-  rw [hBody]
-  dsimp only
-  rw [hBb]
-  dsimp only
-  rw [hStmt]
-  try rfl
+    evalStepV2 p (stateV2 frame cm mem) = evalStatementV2 B frame mem cm stmt :=
+  evalStepV2_stmt_single rfl hBody hBb hStmt
 
 private theorem evalStepV2_term {B : Body} (p : Program) (frame : FrameState)
     (mem : MemoryState) (cm : CallerMemory) (bb : BasicBlock)
@@ -473,18 +343,13 @@ private theorem evalStepV2_term {B : Body} (p : Program) (frame : FrameState)
     (hNC : (match bb.terminator with
       | .call _ _ _ _ _ | .callNe _ _ _ _ _ => false
       | _ => true) = true) :
-    evalStepV2 p ⟨[frame], cm, mem⟩ =
+    evalStepV2 p (stateV2 frame cm mem) =
       evalTerminatorV2 B bb frame mem cm p.panicStrategy
         p.hasLocalPanicHandler p.overflowChecks := by
   unfold evalStepV2
   dsimp only
-  rw [hBody]
-  dsimp only
-  rw [hBb]
-  dsimp only
-  rw [hEnd, ite_bool_true hLen]
-  cases hT : bb.terminator <;> rw [hT] at hNC <;>
-    first | rfl | (simp at hNC)
+  rw [hBody]; dsimp only; rw [hBb]; dsimp only; rw [hEnd, ite_bool_true hLen]
+  cases hT : bb.terminator <;> rw [hT] at hNC <;> first | rfl | (simp at hNC)
 
 private theorem evalConstLit_isize (n : Nat) (h : n < Nat.pow 2 64) :
     evalConstLit (.int .isize false) (.scalar (BitVec.ofNat 128 n)) =
@@ -941,7 +806,7 @@ private theorem evalStepV2_return_isize_body0 (cm : CallerMemory)
         (.int .isize false)
         (.scalar ⟨.isize, false, BitVec.ofNat 128 ret⟩))) = false := by
     rw [h1, h2, h3]; rfl
-  rw [ite_bool_false h0, ite_bool_false hGuard, rm2_extractReturnMemoryV2_entry,
+  rw [ite_bool_false h0, ite_bool_false hGuard, extractReturnMemoryV2_entry,
     extractCallerMemory_entry cm hValidCm]
 
 private theorem checkValV2_isize_fields {s : ScalarVal}
@@ -2293,8 +2158,8 @@ private theorem body1_satisfies (q : Query)
             (valueAccessSpans mem' (.int .isize false) retVal)) = false := by
         rw [h1, h2, h3]; rfl
       rw [ite_bool_false h0, ite_bool_false hGuard]
-      rw [rm2_extractReturnMemoryV2_eq _
-        (rm2_storeIndirectV2_ids hStore (fun _ hb => rm2_mem_allocIdsOf hb))]
+      rw [extractReturnMemoryV2_of_sub _
+        (storeIndirectV2_allocIds hStore (fun _ hb => mem_allocIdsOf hb))]
       rfl
     have hToDone := ReachesV2_step (ReachesV2_step (ReachesV2_step (ReachesV2_step (.refl _)
       hTerm0) hB1_01) hB1_12) hB1_23
