@@ -176,3 +176,95 @@ impl RustcRunner {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::{
+        outcome::SpineCompareMode,
+        spec::{CaseCategory, ExpectedCaseClass, LeanProgramSpec, ReturnShape},
+        trace_observer::{EnvSchedule, ObservableEvent},
+    };
+
+    fn dummy_case() -> TraceTestCase {
+        TraceTestCase {
+            id: "e".into(),
+            category: CaseCategory::ScalarBitwise,
+            pure_rust_source: "pub fn entry() {}".into(),
+            traced_rust_source: None,
+            entry_fn: "entry".into(),
+            rust_arg_exprs: vec![],
+            lean_args: vec![],
+            ret_shape: ReturnShape::Unit,
+            lean_program_spec: LeanProgramSpec::CapturedRust {
+                crate_name: "k".into(),
+                select_fn: "entry".into(),
+            },
+            metamorphic_inlined_twin: None,
+            env_schedule: EnvSchedule::default(),
+            fuel: 32,
+            spine_mode: SpineCompareMode::FullBranchesAndCalls,
+            expected_class: ExpectedCaseClass::Agree,
+            expected_ub: None,
+            expected_conservative: None,
+            disclosed_gap: None,
+        }
+    }
+
+    fn tline(ret: &str, slots: &str, cfl: bool, evs: &[ObservableEvent]) -> String {
+        let viol = if cfl { "[]" } else { "[\"clobbered\"]" };
+        let ev = serde_json::to_string(evs).unwrap();
+        format!(
+            "ANNEAL_ITREE_TRACE_JSON:{{\"outcome_kind\":\"returned\",\"ret\":{ret},\
+             \"boundary_slots\":{slots},\"caller_locals_preserved\":{cfl},\
+             \"untouched_alloc_bytes_preserved\":true,\"padding_mask_respected\":true,\
+             \"violations\":{viol},\"events\":{ev}}}"
+        )
+    }
+
+    fn write_mock_rustc(bin: &Path, o0: &str, o2: &str, fail_opt: Option<&str>) {
+        let fail = fail_opt.map_or_else(String::new, |f| {
+            format!("[ \"$opt\" = \"{f}\" ] && {{ printf 'boom\\n' >&2; exit 2; }}")
+        });
+        let sh = format!(
+            "#!/bin/sh\nopt=''\nout=''\nprev=''\nfor a in \"$@\"; do\n  \
+             case \"$prev:$a\" in -o:*) out=\"$a\" ;; -C:opt-level=0) opt=0 ;; -C:opt-level=2) opt=2 ;; esac\n  \
+             prev=\"$a\"\ndone\n{fail}\nline='{o0}'\n[ \"$opt\" = 2 ] && line='{o2}'\n\
+             printf '#!/bin/sh\\ncat <<'\\''EOF'\\''\\n%s\\nEOF\\n' \"$line\" > \"$out\"\nchmod +x \"$out\"\n"
+        );
+        fs::write(bin, sh).unwrap();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn run_dual_checks_parity_outcomes_spines_caller_law_and_compile_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("mock-rustc");
+        let runner =
+            RustcRunner { rustc_bin: bin.clone(), sysroot: None, host_target: "x64".into() };
+        let case = dummy_case();
+        let u = tline("{\"kind\":\"unit\"}", "[[16]]", true, &[]);
+        let b = tline("{\"kind\":\"bool\",\"value\":true}", "[[16,1]]", true, &[]);
+        let ev = ObservableEvent::BranchTag { block: 0, discr: "1".into(), target: 1 };
+        let sp = tline("{\"kind\":\"unit\"}", "[[16]]", true, &[ev]);
+        let cfl = tline("{\"kind\":\"unit\"}", "[[16]]", false, &[]);
+        write_mock_rustc(&bin, &u, &u, None);
+        let ok = runner.run_dual(&case);
+        assert!(ok.parity_ok && !ok.skipped_for_ub && ok.mismatch_detail.is_none(), "{ok:?}");
+        for (o0, o2, needle) in [
+            (&u, &b, "O0 vs O2 outcome mismatch"),
+            (&sp, &u, "spine"),
+            (&u, &cfl, "caller frame law failed"),
+        ] {
+            write_mock_rustc(&bin, o0, o2, None);
+            let r = runner.run_dual(&case);
+            assert!(!r.parity_ok && r.mismatch_detail.unwrap().contains(needle));
+        }
+        write_mock_rustc(&bin, &u, &u, Some("0"));
+        let c = runner.run_dual(&case);
+        assert!(!c.parity_ok && c.o0.tool_error.unwrap().contains("rustc -O0 compile failed"));
+        assert!(c.mismatch_detail.unwrap().contains("tool error:"));
+    }
+}
