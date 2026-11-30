@@ -111,3 +111,154 @@ pub(super) fn checks_passive_taint_and_scope(tmp: &tempfile::TempDir) -> (Value,
 
     (sorry_tainted, sorry_path)
 }
+
+fn wr(d: &Path, n: &str, v: &Value) -> String {
+    let p = d.join(format!("{n}.json"));
+    fs::write(&p, serde_json::to_vec(v).unwrap()).unwrap();
+    p.into_os_string().into_string().unwrap()
+}
+
+fn mk(base: &Value, f: impl FnOnce(&mut Value)) -> Value {
+    let mut v = base.clone();
+    f(&mut v);
+    v
+}
+
+fn ri(args: &[&str]) -> (Option<i32>, String) {
+    let out = run_inspect(args, None);
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn dj(d: &Path, b: &Value, h: &Value, ex: &[&str], code: i32, tiers: &[(&str, &str)]) {
+    let (bp, hp) = (wr(d, "b", b), wr(d, "h", h));
+    let mut args = vec!["--diff", &bp, &hp, "--format", "json"];
+    args.extend_from_slice(ex);
+    let out = run_inspect(&args, None);
+    let j: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(code), "{j}");
+    assert!(j["base_invariant_violations"].is_null() && j["head_invariant_violations"].is_null());
+    for &(f, t) in tiers {
+        let got = j["changes"].as_array().unwrap().iter().find(|c| c["field"] == f);
+        assert_eq!(got.and_then(|c| c["tier"].as_str()), Some(t), "{f}: {j}");
+    }
+}
+
+#[test]
+fn three_tier_diff_scope_containment_stage_and_axioms() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, (clean, ..), nr) =
+        (tmp.path(), sample_receipt_bundle(&tmp.path().join("art")), &["--no-regressions"][..]);
+    let ck = |b: &Value, h: &Value, c, f, t| dj(d, b, h, nr, c, &[(f, t)]);
+    let u1 = mk(&clean, |v| {
+        (v["status"], v["audit"]["canonicalRoot"]) =
+            (json!("selected_unit_verified"), json!("Trusted.MirSemantics.UnitTheorem"));
+        v["scope"] = json!({"kind": "selected_unit", "roots": ["demo::zero"]});
+    });
+    let u2 = mk(&u1, |v| v["scope"]["roots"] = json!(["demo::zero", "demo::one"]));
+    ck(&clean, &u1, 1, "scope.kind", "tier_a");
+    ck(&u1, &clean, 0, "scope.kind", "tier_b");
+    ck(&u2, &u1, 1, "scope.roots", "tier_a");
+    ck(&u1, &u2, 0, "scope.roots", "tier_b");
+    let ll = mk(&clean, |v| v["elaboration_sandbox"] = json!("linux_landlock_seccomp"));
+    ck(&clean, &ll, 0, "elaboration_sandbox", "tier_b");
+    let (mut s2, mut s1) = (clean.clone(), clean.clone());
+    (s2["assurance_stage"], s2["horizon"]) =
+        (json!("stage2_hardened"), json!({"kind":"bounded","k":16}));
+    (s1["assurance_stage"], s1["horizon"]) =
+        (json!("stage1_audited"), json!({"kind":"bounded","k":8}));
+    dj(d, &s2, &s1, nr, 1, &[("assurance_stage", "tier_a"), ("horizon", "tier_a")]);
+    dj(d, &s1, &s2, nr, 0, &[("assurance_stage", "tier_b"), ("horizon", "tier_b")]);
+    let fb = json!({"schema_version":3,"status":"proof_failed","taint_reasons":[],"phase":"audit","detail":"f","assurance_stage":"stage1_audited","horizon":{"kind":"unbounded"}});
+    let mut fh = fb.clone();
+    (fh["assurance_stage"], fh["horizon"]) =
+        (json!("stage0_alpha"), json!({"kind":"bounded","k":4}));
+    dj(d, &fb, &fh, nr, 1, &[("assurance_stage", "tier_a"), ("horizon", "tier_a")]);
+    ck(&clean, &fb, 1, "status", "tier_a");
+    ck(&fb, &clean, 0, "status", "tier_b");
+    let axp = mk(&clean, |v| v["audit"]["axioms"] = json!(["propext"]));
+    let apq = mk(&axp, |v| v["permitted_axioms"] = json!(["Quot.sound", "propext"]));
+    let apo = mk(&axp, |v| v["permitted_axioms"] = json!(["propext"]));
+    ck(&axp, &apo, 0, "permitted_axioms", "tier_b");
+    ck(&apq, &apo, 0, "permitted_axioms", "tier_b");
+    ck(&apo, &apq, 1, "permitted_axioms", "tier_a");
+    ck(&apo, &axp, 1, "permitted_axioms", "tier_a");
+    ck(&clean, &axp, 0, "audit.axioms", "tier_b");
+    ck(&axp, &clean, 1, "audit.axioms", "tier_a");
+}
+
+#[test]
+fn three_tier_diff_toolchain_shims_relation_and_spec_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, (clean, ..), nr) =
+        (tmp.path(), sample_receipt_bundle(&tmp.path().join("art")), &["--no-regressions"][..]);
+    let ck = |b: &Value, h: &Value, c, f, t| dj(d, b, h, nr, c, &[(f, t)]);
+    let mut tcm = clean.clone();
+    tcm["toolchain_identity"]["sha256_locked"] = json!(["Trusted.MirAst", "Init.Core"]);
+    tcm["toolchain_identity"]["sha256_recorded"] = json!(["Init.Extra"]);
+    ck(&tcm, &clean, 1, "toolchain_identity.sha256_locked", "tier_a");
+    ck(&tcm, &clean, 1, "toolchain_identity.sha256_recorded", "tier_b");
+    let tcu = mk(&clean, |v| v["toolchain_identity"]["unhashed"] = json!(["sysroot"]));
+    ck(&clean, &tcu, 1, "toolchain_identity.unhashed", "tier_a");
+    ck(&tcu, &clean, 0, "toolchain_identity.unhashed", "tier_b");
+    let s1 = json!({"id":"1","kind":"assumed_seam","commit":"c","status":"proved","guards":["g1"]});
+    let s2 = json!({"id":"2","kind":"assumed_seam","commit":"c","status":"proved"});
+    let (mut sa, mut sb) = (clean.clone(), clean.clone());
+    (sa["tcb_shims"], sb["tcb_shims"]) = (json!([s1, s2]), json!([s1]));
+    ck(&sa, &sb, 0, "tcb_shims", "tier_b");
+    sb["tcb_shims"][0]["guards"] = json!(["g2"]);
+    ck(&sa, &sb, 1, "tcb_shims", "tier_a");
+    let mut rb = clean.clone();
+    rb["model_system_relation"] = json!({"kind":"simulation","qualifier":"lock_step",
+        "direction":"bidirectional","anchored_at":"mir_op",
+        "licensed_claim_shapes":["forall_safety"],"unmodeled_downstream":["llvm"]});
+    let mut rh = rb.clone();
+    let r = &mut rh["model_system_relation"];
+    (r["kind"], r["qualifier"]) = (json!("homomorphism"), json!("stutter"));
+    r["unmodeled_downstream"] = json!(["llvm", "lld"]);
+    ck(&rb, &rh, 1, "model_system_relation", "tier_a");
+    let hex = "d".repeat(64);
+    let sha = sha256_hex(&serde_json::to_vec_pretty(&[("Spec", &hex)]).unwrap());
+    let mut sp = clean.clone();
+    (sp["audit"]["sources"][2]["sourceSha256"], sp["sources"][0]["sha256"]) =
+        (json!(hex), json!(hex));
+    (sp["specification_manifest_sha256"], sp["audit"]["bindings"]["specificationManifestSha256"]) =
+        (json!(sha), json!(sha));
+    sp["audit"]["specificationClosure"] = json!([{"name": "Spec.one", "module": "Spec"}]);
+    sp["selected"].as_array_mut().unwrap().push(json!({"def_id":2,"path":"d","body_index":1}));
+    (sp["audit"]["replayedDeclarations"], sp["artifacts"]) = (json!(6), json!("ret"));
+    let (sm, sc) = ("specification_manifest_sha256", "audit.specificationClosure");
+    dj(d, &clean, &sp, nr, 0, &[(sm, "tier_b"), (sc, "tier_b"), ("sources", "tier_b")]);
+    dj(d, &clean, &sp, nr, 0, &[("selected.count", "tier_c"), ("artifacts", "tier_c")]);
+    ck(&clean, &sp, 0, "audit.replayedDeclarations", "tier_c");
+    dj(d, &clean, &sp, &["--require-unchanged-specs"], 1, &[(sm, "tier_a"), (sc, "tier_a")]);
+}
+
+#[test]
+fn three_tier_diff_formats_ledger_and_policy_gates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, (clean, ..)) = (tmp.path(), sample_receipt_bundle(&tmp.path().join("art")));
+    let (cp, lp) = (wr(d, "c", &clean), wr(d, "l", &json!(0)));
+    fs::write(&lp, ri(&["--diff", &cp, &cp, "--format", "ledger"]).1).unwrap();
+    assert_eq!(ri(&["--diff", &cp, &cp, "--compare-ledger", &lp]).0, Some(0));
+    let mut h = clean.clone();
+    (h["status"], h["taint_reasons"], h["elaboration_sandbox"]) =
+        (json!("tainted_crate_verified"), json!(["unsandboxed_elaboration"]), json!("none"));
+    h["deferred"] = json!(["hostile Lean elaborator effects"]);
+    (h["timing_ms"]["total"], h["future_ext"]) = (json!(99), json!(1));
+    let hp = wr(d, "h", &h);
+    assert_eq!(ri(&["--diff", &cp, &hp, "--compare-ledger", &lp, "--passive"]).0, Some(1));
+    let fmts = [("human", "[Tier A"), ("markdown", "Tier A (R"), ("ledger", "tier_c_metadata:")];
+    for (f, a) in fmts {
+        let (c, s) = ri(&["--diff", &cp, &hp, "--passive", "--full-digests", "--format", f]);
+        assert!(c == Some(0) && s.contains(a), "{f}: {s}");
+    }
+    let ip = wr(d, "i", &mk(&clean, |v| v["request_sha256"] = json!("bad")));
+    let errs = [("human", "INVALID"), ("markdown", "### Invariant"), ("ledger", "violations=")];
+    for (f, n) in errs {
+        let (c, s) = ri(&["--diff", &cp, &ip, "--passive", "--format", f]);
+        assert_eq!((c, s.contains(n)), (Some(1), true));
+    }
+    assert!(ri(&[&hp, "--require-containment"]).1.contains("unsandboxed elaboration"));
+    assert_eq!(ri(&[&cp, "--require-kernel-replay", "2"]).0, Some(1));
+    assert_eq!(ri(&[&cp, "--allowed-axioms", "propext"]).0, Some(1));
+}
