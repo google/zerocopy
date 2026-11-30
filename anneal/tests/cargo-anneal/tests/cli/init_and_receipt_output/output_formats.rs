@@ -148,3 +148,125 @@ fn broken_pipe_exits_cleanly_and_preserves_nonzero_verify_exit_codes() {
     assert!(verify_exit2.status.success());
     assert_eq!(fs::read_to_string(project.path().join("rc2.txt")).unwrap(), "2");
 }
+
+const U: &str = "--allow-unsandboxed-elaboration";
+
+fn run_out(d: &Path, rt: Route, args: &str, env: &[(&str, &str)]) -> Output {
+    let mut c = command(rt, d);
+    c.env_remove("NO_COLOR").env_remove("TERM");
+    for &(k, v) in env {
+        c.env(k, v);
+    }
+    c.arg("verify").args(args.split(' ')).args(["--request", "bad.json"]);
+    if !cfg!(feature = "setup") {
+        c.args(["--capture", "c", "--sysroot", "s", "--lean", "l"]);
+    }
+    c.output().unwrap()
+}
+
+fn bad_req() -> tempfile::TempDir {
+    let p = tempfile::tempdir().unwrap();
+    std::fs::write(p.path().join("bad.json"), b"not JSON\n").unwrap();
+    p
+}
+
+fn jv(b: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(b).unwrap()
+}
+
+#[test]
+fn output_color_precedence_and_env_matrix() {
+    let p = bad_req();
+    let d = p.path();
+    let all = [("CARGO_TERM_COLOR", "always"), ("CLICOLOR_FORCE", "1"), ("FORCE_COLOR", "1")];
+    for (fl, ev) in [
+        ("--color never", &all[..]),
+        ("--color auto", &[("CARGO_TERM_COLOR", "NEVER"), ("CLICOLOR_FORCE", "1")]),
+        ("--color auto", &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")]),
+        ("--color auto", &[("TERM", "dumb"), ("FORCE_COLOR", "1")]),
+        ("--color auto", &[("CLICOLOR_FORCE", "0"), ("FORCE_COLOR", "0")]),
+    ] {
+        let o = run_out(d, Route::Direct, &format!("{U} {fl}"), ev);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(!o.stdout.contains(&0x1b) && !o.stderr.contains(&0x1b));
+    }
+    for ev in [
+        &[("CARGO_TERM_COLOR", "ALWAYS"), ("NO_COLOR", "1"), ("TERM", "dumb")][..],
+        &[("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")],
+        &[("FORCE_COLOR", "1")],
+    ] {
+        let o = run_out(d, Route::Direct, U, ev);
+        let (so, se) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.code() == Some(1) && so.contains("\x1b[1;31m[FAIL]\x1b[0m"));
+        assert!(se.contains("\x1b[1;33mWARNING:") && se.contains("TAINTED\x1b[0m"));
+    }
+    let j = run_out(d, Route::Direct, "--format json --receipt-out rec.json", &all);
+    let (v, f) = (jv(&j.stdout), jv(&std::fs::read(d.join("rec.json")).unwrap()));
+    assert_eq!((j.status.code(), j.stdout.contains(&0x1b), &f), (Some(1), false, &v));
+    assert!(v["schema_version"] == 3 && v["status"] == "unsupported");
+}
+
+#[test]
+fn output_formats_cli_rejects_invalid_and_quiet_parity_via_cargo() {
+    let p = bad_req();
+    let d = p.path();
+    for rt in [Route::Direct, Route::Cargo] {
+        for (a, pat) in [
+            ("verify --format bogus", "invalid value 'bogus' for '--format <FORMAT>'"),
+            ("--color bogus verify", "invalid value 'bogus' for '--color <WHEN>'"),
+            ("-q --verbose verify", "cannot be used with"),
+        ] {
+            let o = command(rt, d).args(a.split(' ')).output().unwrap();
+            assert!(o.status.code() == Some(2) && o.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&o.stderr).contains(pat));
+        }
+        let rec_human = format!("rec-human-{rt:?}.json");
+        let qh = run_out(d, rt, &format!("-q --format human {U} --receipt-out {rec_human}"), &[]);
+        let hs = String::from_utf8_lossy(&qh.stdout);
+        assert_eq!(qh.status.code(), Some(1));
+        assert!(hs.contains("[TAINTED RUN: unsandboxed_elaboration]") && !hs.contains("  Detail"));
+        assert!(hs.contains("! TAINT    : unsandboxed_elaboration") && !hs.contains("  Receipt"));
+        let hr = jv(&std::fs::read(d.join(&rec_human)).unwrap());
+        assert_eq!(
+            (hr["schema_version"].as_u64(), hr["status"].as_str(), hr["phase"].as_str()),
+            (Some(3), Some("unsupported"), Some("request"))
+        );
+        assert_eq!(hr["taint_reasons"], serde_json::json!(["unsandboxed_elaboration"]));
+        let rec_json = format!("rec-json-{rt:?}.json");
+        let qj =
+            run_out(d, rt, &format!("--quiet --format json {U} --receipt-out {rec_json}"), &[]);
+        let v = jv(&qj.stdout);
+        assert_eq!((qj.status.code(), v["status"].as_str()), (Some(1), Some("unsupported")));
+        assert!(v["phase"] == "request" && jv(&std::fs::read(d.join(&rec_json)).unwrap()) == v);
+        assert_eq!(v["taint_reasons"], serde_json::json!(["unsandboxed_elaboration"]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_broken_pipe_json_and_stdout_write_failure() {
+    use std::fs;
+    let p = bad_req();
+    let d = p.path();
+    let ex = if cfg!(feature = "setup") { "" } else { "--capture c --sysroot s --lean l" };
+    let sh = format!(
+        "(\"$1\" anneal verify --format json --request bad.json --receipt-out pj.json {ex} 2>err; printf '%d' \"$?\" > rc) | true"
+    );
+    let c = Command::new("/bin/sh")
+        .current_dir(d)
+        .args(["-c", &sh, "sh", env!("CARGO_BIN_EXE_cargo-anneal-test-bin")])
+        .output()
+        .unwrap();
+    assert!(c.status.success() && fs::read_to_string(d.join("rc")).unwrap() == "1");
+    assert!(fs::read(d.join("err")).unwrap().is_empty());
+    assert_eq!(jv(&fs::read(d.join("pj.json")).unwrap())["status"], "unsupported");
+    if Path::new("/dev/full").exists() {
+        let mut f = command(Route::Direct, d);
+        f.env_remove("TERM").env_remove("NO_COLOR").env("CLICOLOR_FORCE", "1");
+        f.args(["verify", "--format", "json", "--request", "bad.json"]).args(ex.split_whitespace());
+        let fo = f.stdout(fs::File::create("/dev/full").unwrap()).output().unwrap();
+        let es = String::from_utf8_lossy(&fo.stderr);
+        assert_eq!(fo.status.code(), Some(2));
+        assert!(es.contains("\x1b[1;31merror:\x1b[0m stdout write failed:"));
+    }
+}
