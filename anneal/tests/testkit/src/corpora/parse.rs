@@ -34,9 +34,7 @@ pub fn parse_fixture_file(
                     )
                 })?
                 .trim();
-            if name.is_empty()
-                || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 return Err(format!(
                     "{}:{}: invalid case name {name:?}",
                     file_path.display(),
@@ -127,13 +125,8 @@ pub fn parse_fixture_file(
 
         if matches!(
             expectation,
-            PrimaryExpectation::Fail {
-                stage: FailureStage::Capture,
-                ..
-            } | PrimaryExpectation::KnownBug {
-                stage: FailureStage::Capture,
-                ..
-            }
+            PrimaryExpectation::Fail { stage: FailureStage::Capture, .. }
+                | PrimaryExpectation::KnownBug { stage: FailureStage::Capture, .. }
         ) && (!mir_contains.is_empty() || !mir_not_contains.is_empty())
         {
             return Err(format!(
@@ -196,20 +189,15 @@ pub(super) fn parse_primary_directive(
         }
         let stage = parse_stage_args(&parts[1..], loc)?;
         let substring = parse_quoted_non_empty(after, loc)?;
-        return Ok(PrimaryExpectation::KnownBug {
-            issue,
-            stage,
-            substring,
-        });
+        return Ok(PrimaryExpectation::KnownBug { issue, stage, substring });
     }
     Err(format!("{loc}: unknown directive `//@ {directive}`"))
 }
 
 fn parse_quoted_non_empty(raw: &str, ctx: &str) -> TestResult<String> {
     let trimmed = raw.trim();
-    let val: String = serde_json::from_str(trimmed).map_err(|_| {
-        format!("{ctx}: expected non-empty string literal, got {trimmed:?}")
-    })?;
+    let val: String = serde_json::from_str(trimmed)
+        .map_err(|_| format!("{ctx}: expected non-empty string literal, got {trimmed:?}"))?;
     if val.is_empty() {
         return Err(format!("{ctx}: expected non-empty string literal"));
     }
@@ -226,18 +214,66 @@ fn parse_stage_args(args: &[&str], ctx: &str) -> TestResult<FailureStage> {
         ["spec", ..] => Err(format!("{ctx}: `spec` stage does not take a scope")),
         ["audit"] => Ok(FailureStage::Audit),
         ["audit", ..] => Err(format!("{ctx}: `audit` stage does not take a scope")),
-        ["proof"] => Err(format!(
-            "{ctx}: `proof` stage requires a scope (`proof, <fn_or_crate>`)"
-        )),
+        ["proof"] => Err(format!("{ctx}: `proof` stage requires a scope (`proof, <fn_or_crate>`)")),
         ["proof", scope] => {
             let scope = scope.trim();
             if scope.is_empty() || !scope.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 return Err(format!("{ctx}: invalid proof scope {scope:?}"));
             }
-            Ok(FailureStage::Proof {
-                scope: scope.to_owned(),
-            })
+            Ok(FailureStage::Proof { scope: scope.to_owned() })
         }
         _ => Err(format!("{ctx}: unrecognized stage specification {args:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_fixture_primary_quoted_and_stage_edges() {
+        let pf = |src| parse_fixture_file("s", Path::new("p.rs"), src);
+        let ps = |args: &[&str]| parse_stage_args(args, "l");
+        let d = pf("//@ pass\nfn f() {}").unwrap();
+        assert_eq!((d.len(), &*d[0].name, &*d[0].source), (1, "default", "fn f() {}\n"));
+        let mc = pf("// === case: a ===\n//@ fail(spec): \"e\"\n//@ mir-not-contains: \"n\"\n// === case: b ===\n//@ pass\n//@ kills-guard: g-1.a_2").unwrap();
+        assert_eq!((mc.len(), &*mc[0].name, &*mc[1].name), (2, "a", "b"));
+        assert_eq!(mc[0].mir_not_contains, ["n"]);
+        assert_eq!(mc[1].kills_guard.as_deref(), Some("g-1.a_2"));
+        for (ok, inp, n) in [
+            (true, "// === case: a\n//@ pass", "malformed"),
+            (true, "// === case: ===\n//@ pass", "invalid case"),
+            (true, "// === case: a-b ===\n//@ pass", "invalid case"),
+            (true, "// === case: d ===\n//@ pass\n// === case: d ===\n//@ pass", "duplicate case"),
+            (true, "//@ pass\n// === case: a ===\n//@ pass", "before the first"),
+            (true, "//@ kills-guard: a\n//@ kills-guard: b\n//@ pass", "duplicate `kills-guard`"),
+            (true, "//@ kills-guard: bad id\n//@ pass", "invalid guard"),
+            (true, "//@ pass\n//@ pass", "multiple primary"),
+            (true, "fn f() {}", "missing primary"),
+            (true, "//@ fail(capture): \"x\"\n//@ mir-contains: \"y\"", "`capture`"),
+            (true, "//@ known_bug(#1, capture): \"x\"\n//@ mir-not-contains: \"y\"", "`capture`"),
+            (false, "x", "unknown"),
+            (false, "fail(spec) \"x\"", "malformed `fail"),
+            (false, "known_bug(#1, spec) \"x\"", "malformed `known_bug"),
+            (false, "known_bug(#1): \"x\"", "requires"),
+            (false, "known_bug(1, spec): \"x\"", "invalid issue"),
+            (false, "known_bug(#0, spec): \"x\"", "invalid issue"),
+        ] {
+            let err = if ok { pf(inp) } else { parse_primary_directive(inp, "l").map(|_| vec![]) }
+                .unwrap_err();
+            assert!(err.contains(n), "{inp} -> {err}");
+        }
+        assert_eq!(parse_quoted_non_empty(" \"ok\" ", "l").unwrap(), "ok");
+        assert!(parse_quoted_non_empty("\"\"", "l").unwrap_err().contains("non-empty"));
+        assert!(parse_quoted_non_empty("bad", "l").unwrap_err().contains("got \"bad\""));
+        for s in ["capture", "preflight", "spec", "audit"] {
+            assert!(ps(&[s]).is_ok());
+            assert!(ps(&[s, "x"]).unwrap_err().contains("does not take"));
+        }
+        assert_eq!(ps(&["proof", "p_1"]).unwrap(), FailureStage::Proof { scope: "p_1".into() });
+        assert!(ps(&["proof"]).unwrap_err().contains("requires"));
+        assert!(ps(&["proof", ""]).unwrap_err().contains("invalid"));
+        assert!(ps(&["proof", "a-b"]).unwrap_err().contains("invalid"));
+        assert!(ps(&["other"]).unwrap_err().contains("unrecognized"));
     }
 }
