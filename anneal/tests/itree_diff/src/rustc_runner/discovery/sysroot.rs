@@ -203,3 +203,73 @@ pub(super) fn infer_sysroot_from_rustc(rustc_bin: &Path) -> Option<PathBuf> {
     let sr = bin_dir.parent()?;
     if sr.join("lib").is_dir() { Some(sr.to_path_buf()) } else { None }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infer_sysroot_and_missing_query_validation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let sr = tmp.path().join("sr");
+        let not_bin = sr.join("other/rustc");
+        fs::create_dir_all(not_bin.parent().unwrap()).expect("mkdir");
+        assert_eq!(infer_sysroot_from_rustc(&not_bin), None);
+
+        let in_bin = sr.join("bin/rustc");
+        fs::create_dir_all(in_bin.parent().unwrap()).expect("mkdir");
+        assert_eq!(infer_sysroot_from_rustc(&in_bin), None);
+        fs::create_dir_all(sr.join("lib")).expect("mkdir lib");
+        assert_eq!(infer_sysroot_from_rustc(&in_bin), Some(sr.clone()));
+        assert_eq!(infer_sysroot_from_rustc(&not_bin), None);
+
+        assert!(query_rustc_sysroot_with_timeout(&in_bin, 5).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_query_equivalence_and_backing_sysroot_resolution() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let write_sh = |p: &Path, body: &str| {
+            fs::write(p, body).expect("write");
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        };
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (b, w, out) = (tmp.path().join("b"), tmp.path().join("w"), tmp.path().join("out"));
+        for d in [b.join("bin"), b.join("lib"), w.join("bin"), w.join("lib"), out.clone()] {
+            fs::create_dir_all(&d).expect("mkdir");
+        }
+        fs::write(b.join("lib/libstd.rlib"), b"").expect("rlib");
+        let (b_rustc, w_rustc, fail_sh, blank_sh) = (
+            b.join("bin/rustc"),
+            w.join("bin/rustc"),
+            tmp.path().join("fail.sh"),
+            tmp.path().join("blank.sh"),
+        );
+        let canon_b = fs::canonicalize(&b).expect("canon_b");
+        write_sh(&b_rustc, &format!("#!/bin/sh\necho '{}'\n", b.display()));
+        write_sh(&w_rustc, &format!("#!/bin/sh\necho '{}'\n", b.display()));
+        write_sh(&fail_sh, "#!/bin/sh\nexit 1\n");
+        write_sh(&blank_sh, "#!/bin/sh\necho '   '\n");
+
+        assert!(query_rustc_sysroot_with_timeout(&fail_sh, 5).is_err());
+        assert!(query_rustc_sysroot_with_timeout(&blank_sh, 5).is_err());
+        assert_eq!(query_rustc_sysroot_with_timeout(&b_rustc, 5).unwrap(), canon_b);
+        assert_eq!(resolve_verified_backing_sysroot_with_suffix(&b, "").unwrap(), None);
+        assert!(sysroots_equivalent_with_suffix(&b, &b, "").unwrap());
+        assert!(compiler_matches_pinned_sysroot_with_suffix(&b_rustc, &b, "").unwrap());
+
+        symlink(b.join("lib/libstd.rlib"), w.join("lib/libstd.rlib")).expect("symlink lib");
+        assert_eq!(resolve_verified_backing_sysroot_with_suffix(&w, "").unwrap(), Some(canon_b));
+        assert!(sysroots_equivalent_with_suffix(&w, &b, "").unwrap());
+        assert!(sysroots_equivalent_with_suffix(&b, &w, "").unwrap());
+        assert!(compiler_matches_pinned_sysroot_with_suffix(&b_rustc, &w, "").unwrap());
+        assert!(!compiler_matches_pinned_sysroot_with_suffix(&fail_sh, &w, "").unwrap());
+
+        symlink(&out, w.join("lib/escape")).expect("symlink escape");
+        assert_eq!(resolve_verified_backing_sysroot_with_suffix(&w, "").unwrap(), None);
+        assert!(!sysroots_equivalent_with_suffix(&w, &b, "").unwrap());
+        assert!(!sysroots_equivalent_with_suffix(&b, &w, "").unwrap());
+    }
+}
