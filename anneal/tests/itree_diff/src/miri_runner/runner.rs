@@ -92,3 +92,62 @@ pub fn validate_explicit_miri_sysroot(path: &Path) -> Result<PathBuf, String> {
     }
     Ok(canon)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miri_probe_error_methods_and_display_cover_both_variants() {
+        let unavail = MiriProbeError::Unavailable("missing miri".into());
+        assert_eq!(unavail.reason(), "missing miri");
+        assert!(!unavail.is_invalid_config());
+        assert_eq!(unavail.to_string(), "missing miri");
+        assert_eq!(unavail.into_reason(), "missing miri");
+
+        let invalid = MiriProbeError::InvalidConfig("bad sysroot".into());
+        assert_eq!(invalid.reason(), "bad sysroot");
+        assert!(invalid.is_invalid_config());
+        assert_eq!(invalid.to_string(), "bad sysroot");
+        assert_eq!(invalid.into_reason(), "bad sysroot");
+    }
+
+    #[test]
+    fn validate_explicit_miri_sysroot_checks_existence_type_symlinks_and_rustlib() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let missing_err = validate_explicit_miri_sysroot(&dir.path().join("missing")).unwrap_err();
+        assert!(missing_err.contains("inspect ANNEAL_ITREE_MIRI_SYSROOT"), "{missing_err}");
+
+        let reg_file = dir.path().join("reg_file");
+        fs::write(&reg_file, b"x").unwrap();
+        let file_err = validate_explicit_miri_sysroot(&reg_file).unwrap_err();
+        assert!(file_err.contains("is not a directory"), "{file_err}");
+
+        let empty_dir = dir.path().join("empty_sysroot");
+        fs::create_dir(&empty_dir).unwrap();
+        let empty_err = validate_explicit_miri_sysroot(&empty_dir).unwrap_err();
+        assert!(empty_err.contains("missing `lib/rustlib`"), "{empty_err}");
+
+        let file_rustlib = dir.path().join("file_rustlib");
+        fs::create_dir_all(file_rustlib.join("lib")).unwrap();
+        fs::write(file_rustlib.join("lib/rustlib"), b"x").unwrap();
+        let rustlib_file_err = validate_explicit_miri_sysroot(&file_rustlib).unwrap_err();
+        assert!(rustlib_file_err.contains("missing `lib/rustlib`"), "{rustlib_file_err}");
+
+        let valid = dir.path().join("valid_sysroot");
+        fs::create_dir_all(valid.join("lib/rustlib")).unwrap();
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link_sysroot");
+            std::os::unix::fs::symlink(&valid, &link).unwrap();
+            let link_err = validate_explicit_miri_sysroot(&link).unwrap_err();
+            assert!(link_err.contains("must not be a symlink"), "{link_err}");
+        }
+
+        let got =
+            validate_explicit_miri_sysroot(&dir.path().join("empty_sysroot/../valid_sysroot"))
+                .unwrap();
+        assert_eq!(got, fs::canonicalize(&valid).unwrap());
+    }
+}
