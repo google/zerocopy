@@ -166,3 +166,89 @@ pub(super) fn validate_distinct_cli_paths(
     }
     validate_distinct_output_paths_with_dirs(&output_paths, &managed_dirs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(ex: &[&str]) -> CliArgs {
+        let it = std::iter::once("itree-diff").chain(ex.iter().copied());
+        CliArgs::parse_from(it)
+    }
+    fn check_paths(extra: &[&str]) -> Result<(), String> {
+        let args = parse(extra);
+        validate_distinct_cli_paths(&args, args.corpus_dir.as_deref())
+    }
+    fn mk_ctx() -> TelemetryContext {
+        TelemetryContext {
+            repo: "google/zerocopy".into(),
+            branch: "unstable".into(),
+            branch_scope: "unstable_only".into(),
+            exposed_on_main: false,
+            commit_sha: "0".repeat(40),
+            commit_unix_ts: 0,
+            environment_profile: "test".into(),
+            source_url: String::new(),
+            profile_v2: false,
+            build_freshness_override: None,
+            build_exit_code_override: None,
+            head_provenance_verified: false,
+            discovered_head_sha: None,
+        }
+    }
+
+    #[test]
+    fn lean_mode_and_curated_corpus_selection() {
+        let strict = LeanTraceMode::from(CliLeanMode::Strict);
+        let comp = LeanTraceMode::from(CliLeanMode::Compositional);
+        assert_eq!(strict, LeanTraceMode::StrictVerbatim);
+        assert_eq!(comp, LeanTraceMode::CompositionalITree);
+
+        let cur = |ex: &[&str]| should_run_curated_corpus(&parse(ex));
+        assert!(cur(&[]));
+        assert!(!cur(&["--fuzz", "1"]));
+        assert!(!cur(&["--corpus-dir", "/tmp/c"]));
+        assert!(cur(&["--corpus", "--fuzz", "1"]));
+        assert!(cur(&["--corpus", "--corpus-dir", "/tmp/c"]));
+    }
+
+    #[test]
+    fn branch_overrides_and_cli_path_distinctness() {
+        assert_eq!(normalize_branch_override("  main  "), Ok("main".into()));
+        assert!(normalize_branch_override("").is_err());
+        assert!(normalize_branch_override("  \t ").is_err());
+        let ws = normalize_branch_override("a b").unwrap_err();
+        assert_eq!(ws, "branch must be non-empty without internal whitespace");
+
+        let mut ctx = mk_ctx();
+        apply_branch_override(&mut ctx, "main".into());
+        assert_eq!((&*ctx.branch, ctx.exposed_on_main), ("main", true));
+        assert_eq!(ctx.branch_scope, "main");
+        apply_branch_override(&mut ctx, "feat".into());
+        assert_eq!((&*ctx.branch, ctx.exposed_on_main), ("feat", false));
+        assert_eq!(ctx.branch_scope, "unstable_only");
+
+        let ok = [
+            "--json-report=/tmp/a/r",
+            "--semantics-detail-out=/tmp/a/d",
+            "--known-bugs-out=/tmp/a/k",
+            "--corpus-dir=/tmp/a/c",
+            "--witness-dir=/tmp/a/w",
+            "--cache-dir=/tmp/a/x",
+        ];
+        assert!(check_paths(&ok).is_ok());
+
+        let dup = ["--json-report=/tmp/r", "--known-bugs-out=/tmp/r"];
+        assert!(check_paths(&dup).is_err());
+
+        for (flag, dir, inside) in [
+            ("--corpus-dir", "/tmp/d", "/tmp/d/r.json"),
+            ("--witness-dir", "/tmp/w", "/tmp/w/d.jsonl"),
+            ("--cache-dir", "/tmp/k", "/tmp/k/k.json"),
+        ] {
+            let (jr, det) = ("--json-report", "--semantics-detail-out");
+            assert!(check_paths(&[flag, dir, jr, inside]).is_err());
+            assert!(check_paths(&[flag, dir, det, dir]).is_err());
+        }
+    }
+}
