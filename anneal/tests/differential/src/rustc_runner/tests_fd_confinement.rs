@@ -150,3 +150,123 @@ pub(super) fn freeze_staging_dir_bounded_fds_under_tight_rlimit_nofile() {
     assert_eq!(fs::metadata(&sample).unwrap().permissions().mode() & 0o777, 0o555);
     assert_eq!(fs::read(sample.join("f.txt")).unwrap(), b"ok");
 }
+
+#[test]
+fn lean_compiler_entry_filter_and_etxtbsy_classify_variants() {
+    let sub = [OsString::from("Sub")];
+    let c = |s, n, d| is_lean_compiler_or_static_entry(s, OsStr::new(n), d);
+    assert!(c(&[], "libfoo.a", false) && c(&sub, "libbar.a", false) && !c(&[], "Init", true));
+    assert!(["dir.a", "Std", "Lean", "Lake", "LeanIR"].iter().all(|n| c(&[], n, true)));
+    let kf =
+        ["Init.ilean", "Std.olean", "Lean.c", "Lake.olean", "LeanIR.c", "LeanChecker", "Leanc"];
+    assert!(kf.iter().all(|n| c(&[], n, false)));
+    let nf = ["Std", "Lake", "LeanIR", "StdX.olean", "libleanshared.so"];
+    assert!(nf.iter().all(|n| !c(&[], n, false)));
+    assert!(["Lake", "Std.olean", "Core.ilean", "Leanc"].iter().all(|n| !c(&sub, n, *n == "Lake")));
+    let et = is_transient_etxtbsy;
+    let lf = |m: &str| et(&Termination::LaunchFailed(m.into()));
+    assert!(lf("Text file busy") && lf("spawn: os error 26") && !lf("Permission denied"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        assert!(!et(&Termination::Exited(ExitStatus::from_raw(26 << 8))));
+    }
+}
+
+#[test]
+fn path_normalization_canonical_match_and_child_path_filter() {
+    let pn = Path::new;
+    let np = |s| normalize_no_parent_dirs(pn(s), "t");
+    let ps = |p: &Path| path_slashes_utf8(p, "t");
+    assert_eq!((np("./a/./b"), np("/a/./b/.")), (Ok("a/b".into()), Ok("/a/b".into())));
+    assert!(np("a/../b").unwrap_err().contains("..") && np("/a/..").unwrap_err().contains(".."));
+    assert_eq!(ps(pn("a/b/c.rs")), Ok("a/b/c.rs".into()));
+    assert!(["./a", "a/../b", "/abs/a"].iter().all(|s| ps(pn(s)).is_err()));
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let j = |s: &str| base.join(s);
+    for d in ["w/rel", "o", "p", "l", "t", "s/b", "s/l"] {
+        fs::create_dir_all(j(d)).unwrap();
+    }
+    let (w, o, p, l, t, s, sb, sl) =
+        (j("w"), j("o"), j("p"), j("l"), j("t"), j("s"), j("s/b"), j("s/l"));
+    let (lc, n, m) = (l.join("cc"), j("n"), j("m"));
+    let crel = fs::canonicalize(j("w/rel")).unwrap();
+    let cm = canonical_dir_matches_any;
+    assert!(cm(&crel, &[&o, pn("rel")], &w) && !cm(&crel, &[&o], &w));
+    let sp = |out: OsString| env::split_paths(&out).collect::<Vec<_>>();
+    let bcp = build_child_path_with_bins;
+    let p1 = bcp(&[&p, &o, &p], Some(&lc), &n, &[&m, &t, &p], Some(sl.as_os_str()), &w).unwrap();
+    assert_eq!(sp(p1), vec![p.clone(), o.clone(), l, t.clone()]);
+    let amb = env::join_paths([pn("rel"), &sb.join("../l"), &s.join("x"), &o, &sl]).unwrap();
+    let p2 = bcp(&[&sb], None, &s, &[&t], Some(&amb), &w).unwrap();
+    assert_eq!(sp(p2), vec![sb, sl, t.clone()]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStringExt as _, fs::symlink};
+        let bad = PathBuf::from(OsString::from_vec(b"a/\xff".to_vec()));
+        assert!(ps(&bad).unwrap_err().contains("non-UTF-8"));
+        let sym = j("sym");
+        symlink(&t, &sym).unwrap();
+        assert!(!cm(&fs::canonicalize(&t).unwrap(), &[&sym], &w));
+        assert!(bcp(&[&p], None, &s, &[&sym], None, &w).unwrap_err().contains("symlink"));
+    }
+}
+
+#[test]
+fn opened_file_sha256_copy_and_dir_tree_link_validation() {
+    use std::io::{Seek as _, SeekFrom};
+    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let (cp, vdt) = (copy_opened_file_to_new_dst, validate_dir_tree_no_links);
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let j = |s: &str| base.join(s);
+    for d in ["cl/sub", "hl", "symd", "fifod"] {
+        fs::create_dir_all(j(d)).unwrap();
+    }
+    fs::write(j("e"), b"").unwrap();
+    assert_eq!(sha256_opened_file_hex(&mut File::open(j("e")).unwrap(), "e").unwrap(), sha(b""));
+    let payload = vec![b'x'; 70_000];
+    fs::write(j("big"), [b"SKIP", payload.as_slice()].concat()).unwrap();
+    let mut sf = File::open(j("big")).unwrap();
+    sf.seek(SeekFrom::Start(4)).unwrap();
+    assert_eq!(sha256_opened_file_hex(&mut sf, "big").unwrap(), sha(&payload));
+    for (n, se, fe) in [("ro", false, false), ("ex", false, true), ("ex2", true, false)] {
+        sf.seek(SeekFrom::Start(4)).unwrap();
+        cp(&mut sf, se, &j(n), fe, n).unwrap();
+    }
+    assert_eq!(fs::read(j("ro")).unwrap(), payload);
+    assert!(cp(&mut sf, false, &j("e"), false, "dup").is_err());
+    let clean = j("cl");
+    for (r, b) in [("top.txt", &b"top"[..]), ("skip.txt", b"skip"), ("sub/leaf.rs", b"leaf")] {
+        fs::write(clean.join(r), b).unwrap();
+    }
+    vdt(&clean, "cl").unwrap();
+    assert_eq!(hardlink_count(&fs::metadata(clean.join("top.txt")).unwrap()), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{self as ufs, PermissionsExt as _};
+        let as_fd = std::os::fd::AsFd::as_fd;
+        let mode = |n: &str| fs::metadata(j(n)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("ro"), mode("ex"), mode("ex2")), (0o444, 0o555, 0o555));
+        let fd = open_dir_handle_no_symlinks(&clean, None, "hash").unwrap();
+        let crs = collect_rel_file_sha256s_from_fd;
+        let got = crs(as_fd(&fd), Some(Path::new("skip.txt")), "h").unwrap();
+        let kv = |r: &str, d: &[u8]| (r.to_owned(), sha(d));
+        assert_eq!(got, BTreeMap::from([kv("sub/leaf.rs", b"leaf"), kv("top.txt", b"top")]));
+        let ha = j("hl/a");
+        fs::write(&ha, b"1").unwrap();
+        fs::hard_link(&ha, j("hl/b")).unwrap();
+        assert_eq!(hardlink_count(&fs::metadata(&ha).unwrap()), 2);
+        assert!(vdt(&j("hl"), "hl").unwrap_err().contains("hardlink"));
+        ufs::symlink("missing", j("symd/l")).unwrap();
+        let fifo_c = CString::new(j("fifod/p").to_str().unwrap()).unwrap();
+        // SAFETY: `fifo_c` is a valid NUL-terminated path inside `fifod`.
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        for (d, pat) in [("symd", "symlink"), ("fifod", "non-regular")] {
+            let dfd = open_dir_handle_no_symlinks(&j(d), None, "d").unwrap();
+            assert!(crs(as_fd(&dfd), None, "d").unwrap_err().contains(pat));
+            assert!(vdt(&j(d), "d").unwrap_err().contains(pat));
+        }
+    }
+}
