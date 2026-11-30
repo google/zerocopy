@@ -107,3 +107,73 @@ pub(super) fn update_len_prefixed(hasher: &mut Sha256, field: &[u8]) {
     hasher.update((field.len() as u64).to_le_bytes());
     hasher.update(field);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_sha(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
+    #[test]
+    fn stream_sha256_pair_tree_and_len_prefix_invariants() {
+        let td = tempfile::tempdir().unwrap();
+        let a = td.path().join("a.txt");
+        let b = td.path().join("b.txt");
+        let b2 = td.path().join("b2.txt");
+        let c = td.path().join("c.txt");
+        let d = td.path().join("d.txt");
+        let missing = td.path().join("missing.txt");
+        fs::write(&a, b"alpha").unwrap();
+        fs::write(&b, b"bravo").unwrap();
+        fs::write(&b2, b"delta").unwrap();
+        fs::write(&c, b"").unwrap();
+        fs::write(&d, vec![0x5a; STREAM_HASH_BUF_BYTES + 17]).unwrap();
+
+        assert_eq!(sha256_file(&a).unwrap(), sha256_hex(&raw_sha(b"alpha")));
+        assert!(sha256_file(&missing).is_err());
+
+        let ab = sha256_file_pair(&a, &b).unwrap();
+        let ba = sha256_file_pair(&b, &a).unwrap();
+        let ab2 = sha256_file_pair(&a, &b2).unwrap();
+        assert_ne!(ab, ba);
+        assert_ne!(ab, ab2);
+        assert!(sha256_file_pair(&missing, &b).is_err());
+        assert!(sha256_file_pair(&a, &missing).is_err());
+
+        assert_eq!(stream_hash_sorted_entries(&[]).unwrap(), Vec::new());
+        let one = stream_hash_sorted_entries(&[("a.txt".into(), a.clone())]).unwrap();
+        assert_eq!(one, vec![("a.txt".into(), 5, raw_sha(b"alpha"))]);
+
+        let entries = vec![
+            ("a.txt".into(), a.clone()),
+            ("b.txt".into(), b.clone()),
+            ("c.txt".into(), c.clone()),
+            ("d.txt".into(), d),
+        ];
+        let multi = stream_hash_sorted_entries(&entries).unwrap();
+        assert_eq!(
+            multi,
+            vec![
+                ("a.txt".into(), 5, raw_sha(b"alpha")),
+                ("b.txt".into(), 5, raw_sha(b"bravo")),
+                ("c.txt".into(), 0, raw_sha(b"")),
+                (
+                    "d.txt".into(),
+                    (STREAM_HASH_BUF_BYTES + 17) as u64,
+                    raw_sha(&vec![0x5a; STREAM_HASH_BUF_BYTES + 17])
+                ),
+            ]
+        );
+        assert!(stream_hash_sorted_entries(&[("a".into(), a), ("m".into(), missing)]).is_err());
+
+        let hash_pair = |x: &[u8], y: &[u8]| {
+            let mut h = Sha256::new();
+            update_len_prefixed(&mut h, x);
+            update_len_prefixed(&mut h, y);
+            h.finalize()
+        };
+        assert_ne!(hash_pair(b"ab", b"c"), hash_pair(b"a", b"bc"));
+    }
+}
