@@ -119,3 +119,49 @@ fn preserves_non_utf8_repository_and_lean_path_arguments() {
         "{output:?}"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        os::unix::process::ExitStatusExt,
+        panic::{AssertUnwindSafe, catch_unwind},
+        process::ExitStatus,
+    };
+
+    use super::*;
+
+    fn mk_output(code: i32, stderr_bytes: &[u8]) -> Output {
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr_bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn auditor_sets_binary_args_and_clears_inherited_env() {
+        let root = Path::new("/tmp/anneal-root");
+        let cmd = auditor(root);
+        assert_eq!(cmd.get_program(), env!("CARGO_BIN_EXE_anneal-audit-test-bin"));
+        assert!(cmd.get_envs().next().is_none());
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            vec![
+                OsString::from("--anneal-root"),
+                OsString::from(root),
+                OsString::from("--lean"),
+                OsString::from(root.join("missing-lean")),
+            ]
+        );
+    }
+
+    #[test]
+    fn stderr_decodes_valid_utf8_regardless_of_status_and_panics_on_invalid_utf8() {
+        assert_eq!(stderr(&mk_output(0, b"")), "");
+        assert_eq!(stderr(&mk_output(0, b"ok diagnostic\n")), "ok diagnostic\n");
+        assert_eq!(stderr(&mk_output(1, b"failure diagnostic\n")), "failure diagnostic\n");
+
+        let invalid = mk_output(1, b"bad:\xff");
+        assert!(catch_unwind(AssertUnwindSafe(|| stderr(&invalid))).is_err());
+    }
+}
