@@ -166,3 +166,102 @@ pub(super) fn run_supervised_cmd(
 ) -> Result<ProcessOutcome, String> {
     run_supervised_with_prefix("anneal-itree-lean-sup-", inv, Some(work_dir), timeout_secs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_and_build_lean_invocation_cover_lean_path_dylib_and_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lean_bin = tmp.path().join("bin/lean");
+        let lib_lean = tmp.path().join("lib/lean");
+        fs::create_dir_all(lean_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(&lib_lean).unwrap();
+
+        let dylib_key = OsStr::new(DYLIB_PATH_ENV_VAR);
+        let base_args: Vec<OsString> = LEAN_COMPILE_FLAGS.iter().map(OsString::from).collect();
+        let extra = [OsString::from("--run"), OsString::from("Main.lean")];
+        let inv = build_lean_invocation_with_env(
+            &lean_bin,
+            "/p/a:/p/b",
+            &extra,
+            Some(tmp.path()),
+            |_| None,
+        );
+        assert_eq!(inv.executable, lean_bin);
+        assert_eq!(inv.arguments, [base_args.as_slice(), &extra].concat());
+        assert_eq!(inv.environment.get(OsStr::new("LEAN_PATH")).unwrap(), "/p/a:/p/b");
+        assert_eq!(inv.environment.get(dylib_key).unwrap(), lib_lean.as_os_str());
+        assert_eq!(inv.environment.get(OsStr::new("TMPDIR")).unwrap(), tmp.path().as_os_str());
+
+        let over = build_lean_invocation_with_env(&lean_bin, "", &[], None, |k| {
+            (k == DYLIB_PATH_ENV_VAR).then(|| OsString::from("/override/lib"))
+        });
+        assert!(!over.environment.contains_key(OsStr::new("LEAN_PATH")));
+        assert_eq!(over.environment.get(dylib_key).unwrap(), "/override/lib");
+        assert_eq!(over.arguments, base_args);
+    }
+
+    #[test]
+    fn build_capture_and_cargo_invocations_encode_args_and_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cap_bin, src) = (tmp.path().join("anneal-rustc-capture"), tmp.path().join("lib.rs"));
+        let (out, sysroot) = (tmp.path().join("out"), tmp.path().join("sysroot"));
+        let selects = vec!["foo".to_string(), "bar".to_string()];
+        let cap = build_capture_invocation_with_env(
+            &cap_bin,
+            &src,
+            "my_crate",
+            "x86_64-unknown-linux-gnu",
+            &out,
+            &sysroot,
+            OsStr::new("/lib/a:/lib/b"),
+            OsStr::new("/bin"),
+            &selects,
+            Some(tmp.path()),
+            |_| None,
+        );
+        assert_eq!(cap.executable, cap_bin);
+        let args: Vec<&str> = cap.arguments.iter().map(|s| s.to_str().unwrap()).collect();
+        assert_eq!(args[0], "capture");
+        assert!(args.windows(2).any(|w| w == ["--crate-name", "my_crate"]));
+        assert!(args.windows(2).any(|w| w == ["--target", "x86_64-unknown-linux-gnu"]));
+        assert!(args.ends_with(&["--select", "foo", "--select", "bar"]));
+        assert_eq!(cap.environment.get(OsStr::new(DYLIB_PATH_ENV_VAR)).unwrap(), "/lib/a:/lib/b");
+        assert_eq!(cap.environment.get(OsStr::new("PATH")).unwrap(), "/bin");
+
+        let (cargo_bin, manifest) = (tmp.path().join("cargo"), tmp.path().join("Cargo.toml"));
+        let (target_dir, rustc) = (tmp.path().join("target"), tmp.path().join("rustc"));
+        let c_inv = build_capture_cargo_invocation_with_env(
+            &cargo_bin,
+            &manifest,
+            &target_dir,
+            &rustc,
+            &sysroot,
+            OsStr::new("/lib"),
+            OsStr::new("/bin"),
+            None,
+            |_| None,
+        );
+        assert_eq!(c_inv.executable, cargo_bin);
+        let c_args: Vec<&str> = c_inv.arguments.iter().map(|s| s.to_str().unwrap()).collect();
+        assert!(c_args.starts_with(&["build", "--offline", "--locked"]));
+        assert!(c_args.windows(2).any(|w| w == ["-p", "anneal-rustc-capture"]));
+        assert_eq!(c_inv.environment.get(OsStr::new("RUSTC")).unwrap(), rustc.as_os_str());
+        assert!(!c_inv.environment.contains_key(OsStr::new("RUSTUP_HOME")));
+    }
+
+    #[test]
+    fn parse_lean_header_imports_handles_modifiers_all_and_comments() {
+        let src = "\
+-- import Ignored.Line
+  import Init.Core -- inline comment
+public import all Foo.Bar
+private meta import Baz_1'
+import Bad;Ident Good.Mod
+def x := import Ignored.NonModifier
+";
+        assert_eq!(parse_lean_header_imports(src), ["Init.Core", "Foo.Bar", "Baz_1'", "Good.Mod"]);
+    }
+}
