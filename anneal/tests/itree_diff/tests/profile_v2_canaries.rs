@@ -197,3 +197,65 @@ theorem ub_ro : ¬ WellFormedV2 (entryProgForBody Captured.program {bw}) {{ args
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_case_maps_every_miri_entry_and_ub_flag_cleanly() {
+        let mappings = [
+            ("miri_ptr_read", "v2_ptr_add", IntKind::U8, false),
+            ("miri_slice_sub", "v2_sub", IntKind::Usize, true),
+            ("miri_slice_len", "v2_len", IntKind::Usize, false),
+            ("miri_write_read", "v2_rw", IntKind::U8, true),
+            ("miri_padded_mix", "v2_pair", IntKind::U32, false),
+        ];
+        for (entry, want_fn, kind, ub) in mappings {
+            let case = v2_case("case_id", entry, &["1u8", "2u8"], kind, ub);
+            assert_eq!(case.id, "case_id");
+            assert_eq!(case.entry_fn, entry);
+            assert_eq!(case.rust_arg_exprs, ["1u8", "2u8"]);
+            assert!(case.lean_args.is_empty());
+            let LeanProgramSpec::CapturedRust { crate_name, select_fn } = &case.lean_program_spec
+            else {
+                panic!("unexpected lean_program_spec");
+            };
+            assert_eq!(crate_name, "v2_canaries");
+            assert_eq!(select_fn, want_fn);
+            assert_eq!(case.ret_shape, ReturnShape::Scalar { kind });
+            let (want_cat, want_exp) = if ub {
+                (CaseCategory::NegativeUbAndOverApprox, ExpectedCaseClass::UndefinedBehavior)
+            } else {
+                (CaseCategory::ScalarBitwise, ExpectedCaseClass::Agree)
+            };
+            assert_eq!(case.category, want_cat);
+            assert_eq!(case.expected_class, want_exp);
+            assert_eq!(case.fuel, 64);
+            assert_eq!(case.spine_mode, SpineCompareMode::OutcomeOnly);
+            assert!(case.metamorphic_inlined_twin.is_none());
+            assert!(case.expected_ub.is_none());
+            assert!(case.expected_conservative.is_none());
+            assert!(case.disclosed_gap.is_none());
+        }
+    }
+
+    #[test]
+    fn canary_sources_expose_v2_len_v2_pair_and_miri_wrappers() {
+        assert_eq!(FNS, ["v2_ptr_add", "v2_sub", "v2_len", "v2_rw", "v2_pair"]);
+        let case = v2_case("mix", "miri_padded_mix", &["0x12u32", "0x34u8"], IntKind::U32, false);
+        assert_eq!(case.pure_rust_source, PURE_V2_SRC);
+        assert_eq!(
+            case.traced_rust_source.as_deref(),
+            Some(format!("{PURE_V2_SRC}\n{MIRI_WRAPPER_SRC}").as_str())
+        );
+        assert!(PURE_V2_SRC.starts_with("#![no_std]\n"));
+        assert!(PURE_V2_SRC.contains("pub fn v2_len(bytes: &[u8]) -> usize"));
+        assert!(PURE_V2_SRC.contains("pub fn v2_pair(pair: (u32, u8)) -> u32"));
+        let miri = MIRI_WRAPPER_SRC;
+        assert!(miri.contains("pub fn miri_slice_len() -> usize { v2_len(&[10u8, 42u8, 22u8]) }"));
+        assert!(
+            miri.contains("pub fn miri_padded_mix(hi: u32, lo: u8) -> u32 { v2_pair((hi, lo)) }")
+        );
+    }
+}
