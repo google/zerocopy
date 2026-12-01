@@ -152,3 +152,111 @@ fn reproduce_script_relocates_and_forwards_timeout() {
     assert!(String::from_utf8_lossy(&replay.stderr).contains("process timed out after 0.2 seconds"));
     assert!(logs.join("reproduce.py").metadata().unwrap().permissions().mode() & 0o777 != 0);
 }
+
+#[test]
+fn path_validation_and_symlink_guards_cover_edge_cases() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(files::path_utf8(Path::new("ok/path"), "slot").unwrap(), "ok/path");
+    let bad = std::ffi::OsStr::from_bytes(b"bad-\xff");
+    let utf8_err = files::path_utf8(Path::new(bad), "slot").unwrap_err();
+    assert!(utf8_err.contains("slot") && utf8_err.contains("UTF-8"), "{utf8_err}");
+
+    validate_single_component("case_01", "slot").unwrap();
+    for bad_name in ["", ".", "..", "a/b", "/abs", "foo/"] {
+        assert!(validate_single_component(bad_name, "slot").is_err(), "{bad_name:?}");
+    }
+
+    let real_dir = dir.path().join("real");
+    fs::create_dir(&real_dir).unwrap();
+    let existing = real_dir.join("present.txt");
+    fs::write(&existing, b"ok").unwrap();
+    reject_symlink_components(&existing).unwrap();
+    reject_symlink_components(&real_dir.join("missing/nested/file.txt")).unwrap();
+
+    let dir_link = dir.path().join("link_dir");
+    symlink(&real_dir, &dir_link).unwrap();
+    let mid_err = reject_symlink_components(&dir_link.join("file.txt")).unwrap_err();
+    assert!(mid_err.contains("symlink"), "{mid_err}");
+
+    let dangling = dir.path().join("dangling");
+    symlink(dir.path().join("does_not_exist"), &dangling).unwrap();
+    let end_err = reject_symlink_components(&dangling).unwrap_err();
+    assert!(end_err.contains("symlink"), "{end_err}");
+}
+
+#[test]
+fn atomic_regular_and_json_writes_preserve_mode_break_hardlinks_and_reject_bad_paths() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("dest.bin");
+    let twin = dir.path().join("twin.bin");
+    fs::write(&dest, b"before").unwrap();
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o750)).unwrap();
+    fs::hard_link(&dest, &twin).unwrap();
+
+    write_regular_file(&dest, b"after").unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"after");
+    assert_eq!(fs::read(&twin).unwrap(), b"before");
+    assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o750);
+
+    let target = dir.path().join("target.json");
+    fs::write(&target, b"keep").unwrap();
+    let link = dir.path().join("link.json");
+    symlink(&target, &link).unwrap();
+    assert!(write_json(&link, &json!({"x": 1})).unwrap_err().contains("symlink"));
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+    let root_err = write_json(Path::new("/"), &json!({})).unwrap_err();
+    assert!(root_err.contains("no parent directory"), "{root_err}");
+
+    let out_json = dir.path().join("out.json");
+    write_json(&out_json, &json!({"k": [1, 2]})).unwrap();
+    let raw = fs::read_to_string(&out_json).unwrap();
+    assert!(raw.contains('\n'), "expected pretty JSON: {raw:?}");
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), json!({"k": [1, 2]}));
+}
+
+#[test]
+fn invocation_termination_and_process_outcome_describe_and_expect_code() {
+    use std::{ffi::OsString, os::unix::process::ExitStatusExt, process::ExitStatus};
+
+    let inv = Invocation::with_os_args("/bin/echo", ["one"]).arg("two").env("KEY", "VAL");
+    assert_eq!(inv.executable, Path::new("/bin/echo"));
+    assert_eq!(inv.arguments, vec![OsString::from("one"), OsString::from("two")]);
+    assert_eq!(inv.environment.get(std::ffi::OsStr::new("KEY")), Some(&OsString::from("VAL")));
+
+    let fail = Termination::LaunchFailed("enoent".into());
+    assert!(fail.describe().contains("enoent"));
+    assert_eq!(fail.metadata(), json!({"kind": "launch_failed", "error": "enoent"}));
+
+    let exited = Termination::Exited(ExitStatus::from_raw(7 << 8));
+    assert!(exited.describe().contains("exited"));
+    assert_eq!(exited.metadata()["kind"], json!("exited"));
+    assert_eq!(exited.metadata()["code"], json!(7));
+
+    let timed = Termination::TimedOut(ExitStatus::from_raw(9));
+    assert!(timed.describe().contains("timed out"));
+    assert_eq!(timed.metadata()["kind"], json!("timed_out"));
+
+    let mk = |term| ProcessOutcome {
+        invocation: inv.clone(),
+        working_directory: "/work/dir".into(),
+        log_dir: "/log/dir".into(),
+        termination: term,
+        stdout: b"out-bytes".to_vec(),
+        stderr: b"err-bytes".to_vec(),
+    };
+    mk(Termination::Exited(ExitStatus::from_raw(7 << 8))).expect_code(7).unwrap();
+    for bad in [
+        mk(Termination::Exited(ExitStatus::from_raw(7 << 8))).expect_code(0).unwrap_err(),
+        mk(Termination::TimedOut(ExitStatus::from_raw(9))).expect_code(0).unwrap_err(),
+        mk(Termination::LaunchFailed("boom".into())).expect_code(0).unwrap_err(),
+    ] {
+        for needle in ["/bin/echo", "two", "/work/dir", "out-bytes", "err-bytes"] {
+            assert!(bad.contains(needle), "missing {needle:?} in {bad}");
+        }
+    }
+}
