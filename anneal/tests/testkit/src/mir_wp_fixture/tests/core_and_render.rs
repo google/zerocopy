@@ -112,3 +112,146 @@ pub(super) fn verify_core_claims_aliases_and_render(repo_root: &Path, body: &str
     assert!(mod_spec.render_mir_semantics().contains("CrateTheoremV2"));
     assert!(mod_spec.render_mir_wp().contains("@[expose] def execProgV2"));
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::ToolchainEnv;
+
+    fn repo_root() -> std::path::PathBuf {
+        ToolchainEnv::repo_root_from_manifest(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("resolve anneal repo root")
+    }
+
+    fn format_core_claims(claims: &[(&str, &str, &str)]) -> String {
+        let mut out = String::new();
+        for (claim, param, proof) in claims {
+            out.push_str(&format!(
+                "requireClaimProof `Trusted.MirSemantics.{claim} \
+                 `Anneal.MirWp.{param} `Anneal.MirWp.{proof} \
+                 [`Trusted.MirSemantics.{claim}]\n",
+            ));
+        }
+        out.push_str("let posClaim\n");
+        out
+    }
+
+    fn format_aliases(aliases: &[(&str, &str)]) -> String {
+        let mut out = String::from("for (aliasName, targetName) in [\n");
+        for (alias, target) in aliases {
+            out.push_str(&format!("  (`Trusted.{alias}, `Trusted.MirSemantics.{target}),\n"));
+        }
+        out.push_str("] do\n");
+        out
+    }
+
+    fn valid_synthetic_body() -> String {
+        format!("{}{}", format_core_claims(CORE_WP_CLAIMS), format_aliases(PUBLIC_MIR_ALIASES),)
+    }
+
+    #[test]
+    fn verify_core_claims_aliases_and_render_accepts_synthetic_body() {
+        verify_core_claims_aliases_and_render(&repo_root(), &valid_synthetic_body());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "core claim WpSoundnessClaim missing required constant token \"MissingConstToken\""
+    )]
+    fn rejects_missing_required_constant_token() {
+        let body = valid_synthetic_body().replacen(
+            "`Trusted.MirSemantics.WpSoundnessClaim]",
+            "`Trusted.MirSemantics.MissingConstToken]",
+            1,
+        );
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "CORE_WP_CLAIMS count drifted from TrustedBoundary.lean")]
+    fn rejects_core_claim_count_mismatch() {
+        let body = format!(
+            "{}{}",
+            format_core_claims(&CORE_WP_CLAIMS[..CORE_WP_CLAIMS.len() - 1]),
+            format_aliases(PUBLIC_MIR_ALIASES),
+        );
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "left: (\"WrongSoundnessClaim\", \"wpProg\", \"wellFormed_and_spec_of_wp\")"
+    )]
+    fn rejects_core_claim_name_mismatch() {
+        let body = valid_synthetic_body().replacen(
+            "requireClaimProof `Trusted.MirSemantics.WpSoundnessClaim ",
+            "requireClaimProof `Trusted.MirSemantics.WrongSoundnessClaim ",
+            1,
+        );
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "left: (\"WpSoundnessClaim\", \"wrongProg\", \"wellFormed_and_spec_of_wp\")"
+    )]
+    fn rejects_core_param_mismatch() {
+        let mut claims = CORE_WP_CLAIMS.to_vec();
+        claims[0].1 = "wrongProg";
+        let body = format!("{}{}", format_core_claims(&claims), format_aliases(PUBLIC_MIR_ALIASES));
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "left: (\"WpSoundnessClaim\", \"wpProg\", \"wrong_proof_decl\")")]
+    fn rejects_core_proof_decl_mismatch() {
+        let mut claims = CORE_WP_CLAIMS.to_vec();
+        claims[0].2 = "wrong_proof_decl";
+        let body = format!("{}{}", format_core_claims(&claims), format_aliases(PUBLIC_MIR_ALIASES));
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected core param: Other.wpProg")]
+    fn rejects_missing_wp_param_namespace_prefix() {
+        let body = valid_synthetic_body().replacen("`Anneal.MirWp.wpProg ", "`Other.wpProg ", 1);
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "PUBLIC_MIR_ALIASES drifted from TrustedBoundary.lean\n  left: [(\"Crate\", \"WrongTarget\")"
+    )]
+    fn rejects_public_mir_alias_entry_mismatch() {
+        let mut aliases = PUBLIC_MIR_ALIASES.to_vec();
+        aliases[0].1 = "WrongTarget";
+        let body = format!("{}{}", format_core_claims(CORE_WP_CLAIMS), format_aliases(&aliases));
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "PUBLIC_MIR_ALIASES drifted from TrustedBoundary.lean")]
+    fn rejects_public_mir_alias_count_mismatch() {
+        let body = format!(
+            "{}{}",
+            format_core_claims(CORE_WP_CLAIMS),
+            format_aliases(&PUBLIC_MIR_ALIASES[..PUBLIC_MIR_ALIASES.len() - 1]),
+        );
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "alias loop in verifyMirWpCoreTheorems")]
+    fn rejects_missing_alias_loop_marker() {
+        let body = valid_synthetic_body()
+            .replace("for (aliasName, targetName) in [", "for (aliasName, targetName) in {");
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+
+    #[test]
+    #[should_panic(expected = "closing `] do` for alias loop")]
+    fn rejects_missing_alias_loop_closing_bracket() {
+        let body = valid_synthetic_body().replace("] do", "} do");
+        verify_core_claims_aliases_and_render(&repo_root(), &body);
+    }
+}
