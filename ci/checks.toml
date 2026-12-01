@@ -31,7 +31,6 @@ non_tcb_subtrees = ["evals", "skills", "zerocopy/vendor"]
 extra_executable_paths = [
   ".github/release_notes.py",
   ".github/scripts/**",
-  "anneal/ci/**",
   "ci/*.py",
   "ci/*.sh",
   "ci/scripts/**",
@@ -140,54 +139,9 @@ context = []
 pins = ["rust-toolchains", "kani-pin"]
 runner = "ubuntu-24.04"
 
-[images.anneal-tc]
-dockerfile = "ci/docker/anneal-tc.Dockerfile"
-context = [
-  { kind = "glob", include = [
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/Cargo.toml",
-    "anneal/Cargo.lock",
-    "anneal/trusted/audit/Cargo.toml",
-    "anneal/trusted/cargo-anneal/Cargo.toml",
-    "anneal/trusted/rustc-capture/Cargo.toml",
-    "anneal/tests/testkit/Cargo.toml",
-    "anneal/tests/audit/Cargo.toml",
-    "anneal/tests/cargo-anneal/Cargo.toml",
-    "anneal/tests/differential/Cargo.toml",
-    "anneal/tests/rustc-capture/Cargo.toml",
-    "anneal/tests/itree_diff/Cargo.toml",
-    "anneal/trusted/lean/lean-toolchain",
-    "anneal/trusted/lean/foundation-lock.json",
-    "anneal/ci/verify_starnix_e2e.py",
-    "anneal/tests/cargo-anneal/tests/fixtures/starnix/source.json",
-  ] },
-]
-runner = "ubuntu-24.04"
-
-[images.anneal-arm64]
-dockerfile = "ci/docker/anneal-arm64.Dockerfile"
-platform = "linux/arm64"
-context = []
-pins = ["rust-toolchains"]
-runner = "ubuntu-24.04-arm"
-
 # ---------------------------------------------------------------------------
 # Content-Addressed Cache Slots
 # ---------------------------------------------------------------------------
-
-[caches.miri-v1]
-mount = "/ci-cache/miri"
-tier = "public_cas"
-inputs = [
-  { kind = "glob", include = [
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/trusted/lean/lean-toolchain",
-    "anneal/trusted/lean/foundation-lock.json",
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-  ] },
-]
 
 [caches.zc-miri-sysroot-v1]
 mount = "/ci-cache/zc-miri"
@@ -195,30 +149,6 @@ env_keys = ["TARGET", "MIRI_MODEL"]
 inputs = [
   { kind = "glob", include = ["ci/pins/layout-seed.toml"] },
 ]
-
-[caches.exocrate-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "exocrate/Cargo.toml" }
-
-[caches.anneal-mir-eval-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "tools/anneal-mir-eval/Cargo.toml" }
-
-[caches.anneal-spec-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "anneal/tools/anneal-spec/Cargo.toml" }
-
-[caches.anneal-scaffold-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "anneal/tools/anneal-scaffold/Cargo.toml" }
-
-[caches.anneal-cpp-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "anneal/tools/anneal-cpp/Cargo.toml" }
-
-[caches.anneal-cargo-v1]
-mount = "/cargo-home"
-cargo_locked = { workspace = "anneal/Cargo.toml" }
 
 # ---------------------------------------------------------------------------
 # Zerocopy Build & Test Checks
@@ -762,115 +692,11 @@ inputs = [
     "rustfmt.toml",
     "tools/**/*.rs",
     "tools/**/Cargo.toml",
-    "anneal/tools/**/*.rs",
-    "anneal/tools/**/Cargo.toml",
     "ci/scripts/run_fmt_domain.sh",
-  ], exclude = ["tools/**/target/**", "anneal/tools/**/target/**"] },
+  ], exclude = ["tools/**/target/**"] },
 ]
 command = ["./ci/scripts/run_fmt_domain.sh"]
 env = { FMT_DOMAIN = "tools" }
-
-[[checks]]
-id = "fmt-exocrate"
-image = "zc-nightly"
-runner = "ubuntu-24.04"
-shard_group = "fmt"
-pins = ["rust-toolchains"]
-inputs = [
-  { kind = "glob", include = [
-    "rustfmt.toml",
-    "exocrate/**",
-    "ci/scripts/run_fmt_domain.sh",
-  ], exclude = ["exocrate/target/**"] },
-]
-command = ["./ci/scripts/run_fmt_domain.sh"]
-env = { FMT_DOMAIN = "exocrate" }
-
-[[checks]]
-id = "exocrate-test"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-caches = ["exocrate-cargo-v1"]
-writable_dirs = ["exocrate/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "exocrate/Cargo.toml" },
-  { kind = "glob", include = ["ci/scripts/run_exocrate_test.sh"] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_exocrate_test.sh"]
-
-[[checks]]
-id = "tools-anneal-mir-eval"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-pins = ["rust-toolchains"]
-caches = ["anneal-mir-eval-cargo-v1"]
-writable_dirs = ["tools/anneal-mir-eval/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "tools/anneal-mir-eval/Cargo.toml" },
-  { kind = "glob", include = ["ci/scripts/run_anneal_mir_eval_check.sh"] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_anneal_mir_eval_check.sh"]
-
-[[checks]]
-id = "tools-anneal-spec"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-pins = ["rust-toolchains"]
-caches = ["anneal-spec-cargo-v1"]
-writable_dirs = ["anneal/tools/anneal-spec/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "anneal/tools/anneal-spec/Cargo.toml" },
-  { kind = "glob", include = [
-    "anneal/tools/anneal-spec/tests/**",
-    "ci/scripts/run_anneal_spec_check.sh",
-    # The golden tests lower the inline specifications here and compare them
-    # with the claim-bound `zerocopy/proofs` units' generated modules.
-    "zerocopy/src/**",
-    "zerocopy/proofs/**",
-  ] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_anneal_spec_check.sh"]
-
-[[checks]]
-id = "tools-anneal-scaffold"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-pins = ["rust-toolchains"]
-caches = ["anneal-scaffold-cargo-v1"]
-writable_dirs = ["anneal/tools/anneal-scaffold/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "anneal/tools/anneal-scaffold/Cargo.toml" },
-  { kind = "glob", include = [
-    "ci/scripts/run_anneal_scaffold_check.sh",
-    # The unit tests read these to catch drift from the capture format and
-    # from the module roots that `cargo anneal verify` reserves.
-    "anneal/trusted/rustc-capture/src/ir.rs",
-    "anneal/trusted/rustc-capture/src/lean.rs",
-    "anneal/trusted/cargo-anneal/src/verify.rs",
-  ] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_anneal_scaffold_check.sh"]
-
-[[checks]]
-id = "tools-anneal-cpp"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-pins = ["rust-toolchains"]
-caches = ["anneal-cpp-cargo-v1"]
-writable_dirs = ["anneal/tools/anneal-cpp/target"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "anneal/tools/anneal-cpp/Cargo.toml" },
-  { kind = "glob", include = [
-    "anneal/tools/anneal-cpp/lower-cpp/tests/**",
-    "ci/scripts/run_anneal_cpp_check.sh",
-  ] },
-]
-env = { CARGO_HOME = "/cargo-home" }
-command = ["./ci/scripts/run_anneal_cpp_check.sh"]
 
 [[checks]]
 id = "tools-test"
@@ -893,23 +719,7 @@ inputs = [
     "AGENTS.override.md",
     "**/AGENTS.override.md",
     "skills/**",
-    "anneal/.agents/skills.json",
-    "anneal/.gemini/styleguide.md",
-    "anneal/AGENTS.md",
-    "anneal/**/AGENTS*.md",
-    "anneal/META_PRINCIPLES.md",
-    "anneal/PRINCIPLES.md",
     "anneal/README.md",
-    "anneal/THREAT_MODEL.md",
-    "anneal/ci/anneal-lean-run",
-    "anneal/ci/check_todo.sh",
-    "anneal/docs/**",
-    "anneal/skills/**",
-    "anneal/theory/**",
-    "anneal/trusted/audit/TrustedBoundary.lean",
-    "anneal/trusted/cargo-anneal/Cargo.toml",
-    "anneal/trusted/cargo-anneal/assets/**",
-    "anneal/trusted/cargo-anneal/skills/**",
     "zerocopy/AGENTS.md",
     ".github/**",
     "ci/*.py",
@@ -938,7 +748,6 @@ inputs = [
     "ci/scripts/run_meta_actions.sh",
     "zerocopy/Cargo.toml",
     "zerocopy/zerocopy-derive/Cargo.toml",
-    "anneal/trusted/cargo-anneal/Cargo.toml",
   ] },
 ]
 command = ["./ci/scripts/run_meta_actions.sh"]
@@ -951,7 +760,6 @@ shard_group = "meta-fast"
 inputs = [
   { kind = "glob", include = [
     ".github/scripts/*.sh",
-    "anneal/ci/*.sh",
     "ci/*.py",
     "ci/*.sh",
     "ci/scripts/*.sh",
@@ -981,285 +789,3 @@ inputs = [
   ], exclude = ["**/vendor/**", "**/target/**"] },
 ]
 command = ["./ci/check_todo.sh"]
-
-# ---------------------------------------------------------------------------
-# Anneal Checks (NestedBwrap + Stable Clippy)
-# ---------------------------------------------------------------------------
-
-[[checks]]
-id = "anneal-flake-eval"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-shard_group = "anneal-fast"
-inputs = [
-  { kind = "glob", include = [
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/Cargo.toml",
-    "anneal/Cargo.lock",
-    "anneal/trusted/**",
-    "anneal/theory/**",
-    "anneal/correspondence/**",
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-    "anneal/vendor/minirust/UPSTREAM_PIN.json",
-    "anneal/ci/pack_omnibus_archive.sh",
-    "anneal/ci/prebuild_bundled_oleans.py",
-    "anneal/ci/render_correspondence_provenance.py",
-    "anneal/ci/run_anneal_check.sh",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "flake-eval"]
-
-[[checks]]
-id = "anneal-ci-tests"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-shard_group = "anneal-fast"
-inputs = [
-  { kind = "glob", include = [
-    "anneal/**",
-    ".github/CODEOWNERS",
-    ".github/workflows/*.yml",
-    ".github/workflows/*.yaml",
-    ".github/actions/**",
-    ".github/release_notes.py",
-    "ci/checks.toml",
-    "ci/docker/anneal-tc.Dockerfile",
-    "ci/scripts/run_anneal_cpp_check.sh",
-    "ci/scripts/run_anneal_scaffold_check.sh",
-    "ci/scripts/run_anneal_spec_check.sh",
-    "zerocopy/Cargo.toml",
-    "zerocopy/proofs/**",
-    "zerocopy/zerocopy-derive/Cargo.toml",
-  ], exclude = ["anneal/vendor/**", "anneal/target/**"] },
-  { kind = "glob", include = [
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-    "anneal/vendor/minirust/**",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "ci-tests"]
-
-[[checks]]
-id = "anneal-clippy"
-image = "zc-stable-msrv"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-caches = ["anneal-cargo-v1"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "anneal/Cargo.toml" },
-  { kind = "glob", include = [
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/trusted/root-manifest.sha256",
-    "anneal/trusted/cargo-anneal/assets/**",
-    "anneal/trusted/cargo-anneal/skills/**",
-    "anneal/trusted/**",
-    "anneal/theory/**",
-    "anneal/correspondence/**",
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-    "anneal/vendor/minirust/UPSTREAM_PIN.json",
-    "anneal/ci/run_anneal_check.sh",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "clippy"]
-env = { CARGO_HOME = "/cargo-home" }
-
-[[checks]]
-id = "anneal-sandbox-aarch64"
-image = "anneal-arm64"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04-arm"
-workdir = "anneal"
-caches = ["anneal-cargo-v1"]
-inputs = [
-  { kind = "cargo_workspace", manifest_path = "anneal/Cargo.toml" },
-  { kind = "glob", include = [
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/trusted/root-manifest.sha256",
-    "anneal/trusted/cargo-anneal/assets/**",
-    "anneal/trusted/cargo-anneal/skills/**",
-    "anneal/trusted/**",
-    "anneal/theory/**",
-    "anneal/correspondence/**",
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-    "anneal/vendor/minirust/UPSTREAM_PIN.json",
-    "anneal/ci/run_anneal_check.sh",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "sandbox"]
-env = { CARGO_HOME = "/cargo-home" }
-
-[[checks]]
-id = "anneal-audit"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-caches = ["miri-v1"]
-inputs = [
-  { kind = "glob", include = ["anneal/**"], exclude = [
-    "anneal/target/**",
-    "anneal/docs/**",
-    "anneal/site/**",
-    "anneal/skills/**",
-    "anneal/.agents/**",
-    "anneal/.gemini/**",
-    "anneal/*.md",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "audit"]
-env = { ANNEAL_CI_MIRI_CACHE_DIR = "/ci-cache/miri" }
-
-[[checks]]
-id = "anneal-guard-mutation"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-inputs = [
-  { kind = "glob", include = [
-    "anneal/Cargo.toml",
-    "anneal/Cargo.lock",
-    "anneal/flake.nix",
-    "anneal/flake.lock",
-    "anneal/trusted/root-manifest.sha256",
-    "anneal/ci/run_anneal_check.sh",
-    "anneal/ci/check_guard_mutation.py",
-    "anneal/ci/fixtures/guard_mutation/**",
-    "anneal/trusted/lean/**",
-    "anneal/trusted/audit/SpecPreflight.lean",
-    "anneal/trusted/audit/TrustedBoundary.lean",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "guard-mutation"]
-
-[[checks]]
-id = "anneal-ws-meta"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-inputs = [
-  { kind = "glob", include = ["anneal/**"], exclude = [
-    "anneal/target/**",
-    "anneal/docs/**",
-    "anneal/site/**",
-    "anneal/skills/**",
-    "anneal/.agents/**",
-    "anneal/.gemini/**",
-    "anneal/*.md",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "ws-meta"]
-
-[[checks]]
-id = "anneal-ws-test"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-inputs = [
-  { kind = "glob", include = ["anneal/**"], exclude = [
-    "anneal/target/**",
-    "anneal/docs/**",
-    "anneal/site/**",
-    "anneal/skills/**",
-    "anneal/.agents/**",
-    "anneal/.gemini/**",
-    "anneal/*.md",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-  # `profile_v2_e2e` captures the unmodified Zerocopy crate.
-  { kind = "glob", include = ["zerocopy/src/**"] },
-]
-command = ["./ci/run_anneal_check.sh", "ws-test"]
-env = { SHARD_SPEC = "${matrix.shard}" }
-matrix = { shard = ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"] }
-
-[[checks]]
-id = "anneal-installed-smoke"
-image = "anneal-tc"
-sandbox = "nested_bwrap"
-runner = "ubuntu-24.04"
-workdir = "anneal"
-inputs = [
-  { kind = "glob", include = ["anneal/**"], exclude = [
-    "anneal/vendor/**",
-    "anneal/target/**",
-    "anneal/docs/**",
-    "anneal/site/**",
-    "anneal/skills/**",
-    "anneal/.agents/**",
-    "anneal/.gemini/**",
-    "anneal/AGENTS.md",
-    "anneal/META_PRINCIPLES.md",
-    "anneal/PRINCIPLES.md",
-    "anneal/THREAT_MODEL.md",
-  ] },
-  { kind = "glob", include = [
-    "anneal/vendor/lean-miri/UPSTREAM_PIN.json",
-    "anneal/vendor/minirust/UPSTREAM_PIN.json",
-    "zerocopy/Cargo.toml",
-    "zerocopy/src/**",
-    "zerocopy/proofs/**",
-  ] },
-  # Root config overrides that `run_anneal_check.sh` rejects.
-  { kind = "glob", include = [
-    ".cargo", ".cargo/**", ".gitmodules", "rust-toolchain", "rust-toolchain.toml",
-    "anneal/.cargo", "anneal/.cargo/**", "anneal/.gitmodules",
-    "anneal/rust-toolchain", "anneal/rust-toolchain.toml",
-  ] },
-]
-command = ["./ci/run_anneal_check.sh", "installed-smoke"]

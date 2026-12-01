@@ -9,7 +9,5 @@
 
 /target/
 /zerocopy/target/
-/anneal/target/
 /tools/*/target/
-/exocrate/target/
 **/.git/

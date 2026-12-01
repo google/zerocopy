@@ -9,13 +9,10 @@ those terms. -->
 # Agent skills
 
 This directory holds repository-wide agent skills shared across
-`google/zerocopy`, along with crate-specific Zerocopy skills. Anneal verifier
-review, trust-boundary, and source-control policy skills live in
-[`../anneal/skills/`](../anneal/skills/README.md). See
-[`../zerocopy/AGENTS.md`](../zerocopy/AGENTS.md) and
-[`../anneal/AGENTS.md`](../anneal/AGENTS.md) for subtree standing rules and task
-routing; Anneal's task-routing table lives in
-[`../anneal/skills/README.md`](../anneal/skills/README.md#task-routing).
+`google/zerocopy`, along with crate-specific Zerocopy skills. See
+[`../zerocopy/AGENTS.md`](../zerocopy/AGENTS.md) for subtree standing rules.
+Anneal and its skills have moved to
+[`google/anneal`](https://github.com/google/anneal).
 
 ## Repository-owned skills
 
@@ -34,16 +31,13 @@ in [`vendor-lock.json`](vendor-lock.json), which pins upstream revisions and
 per-file SHA-256 digests. [`../ci/check_skills.py`](../ci/check_skills.py)
 verifies the lock and enforces the repository-owned set.
 
-All skill roots loaded by Anneal accept non-executable documentation and data
-files. Keep scripts, executables, and ambient agent or build configuration
-out of these roots.
+All skill roots accept non-executable documentation and data files. Keep
+scripts, executables, and ambient agent or build configuration out of these
+roots.
 
 `research-wheel` supports multi-wave inquiry and can run on its own.
 `architectural-design` uses it for research that needs several adaptive
-rounds. The [Anneal reference corpus guidance][reference-corpus] applies
-when working with the separately distributed corpus.
-
-[reference-corpus]: ../anneal/skills/README.md#technical-reference-corpus
+rounds.
 
 | Skill | Source | Upstream path & revision |
 | :--- | :--- | :--- |

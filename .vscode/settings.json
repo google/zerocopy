@@ -11,9 +11,7 @@
         "zerocopy/Cargo.toml",
         "tools/cargo-zerocopy/Cargo.toml",
         "tools/generate-readme/Cargo.toml",
-        "tools/ui-runner/Cargo.toml",
-        "anneal/Cargo.toml",
-        "exocrate/Cargo.toml"
+        "tools/ui-runner/Cargo.toml"
     ],
     // Extra cfgs added to rust-analyzer.
     "rust-analyzer.cargo.cfgs": [
