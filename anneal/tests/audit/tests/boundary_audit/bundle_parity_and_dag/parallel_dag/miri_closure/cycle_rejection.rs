@@ -6,7 +6,7 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Cold and cached-node `Miri.*` import-cycle rejection tests.
+//! Cold, cached-node, and pre-compile `Miri.*` import-cycle and input rejection tests.
 
 use super::super::*;
 
@@ -85,7 +85,7 @@ pub(super) fn check_miri_closure_import_cycles(
 // Verifies pre-compile policy rejections in `verify_and_stage_miri_entries`:
 // in-checkout cache dirs, duplicate modules, missing or mismatched source
 // digests, symlinked sources, self-imports (with uppercase hex digests),
-// 3-node cycles, and acyclic entry prefixes entering a cycle.
+// 3-node cycles, and an acyclic root imported by a cycle.
 #[cfg(target_os = "linux")]
 #[test]
 fn rejects_self_loops_three_node_cycles_tails_and_invalid_inputs() {
@@ -118,8 +118,12 @@ fn rejects_self_loops_three_node_cycles_tails_and_invalid_inputs() {
         ("Miri.A", "Miri/A.lean", "prelude\nimport Miri.B\n"),
         ("Miri.B", "Miri/B.lean", "prelude\nimport Miri.C\n"),
         ("Miri.C", "Miri/C.lean", "prelude\nimport Miri.A\n"),
-        ("Miri.Entry", "Miri/Entry.lean", "prelude\nimport Miri.LoopA\nimport Miri.Unknown\n"),
-        ("Miri.LoopA", "Miri/LoopA.lean", "prelude\nimport Miri.LoopB\n"),
+        ("Miri.Entry", "Miri/Entry.lean", "prelude\n"),
+        (
+            "Miri.LoopA",
+            "Miri/LoopA.lean",
+            "prelude\nimport Miri.Entry\nimport Miri.LoopB\nimport Miri.Unknown\n",
+        ),
         ("Miri.LoopB", "Miri/LoopB.lean", "prelude\nimport Miri.LoopA\n"),
     ];
     let mut all_sources = BTreeMap::new();
@@ -127,6 +131,36 @@ fn rejects_self_loops_three_node_cycles_tails_and_invalid_inputs() {
         fs::write(vendor.join(rel), src).unwrap();
         all_sources.insert((*rel).to_string(), sha256_bytes(src.as_bytes()));
     }
+
+    // Probe the real compiled `.olean` digest of the acyclic root `Miri.Entry`
+    // so that if cycle detection were deferred past worker scheduling,
+    // `Miri.Entry` would compile, pass digest verification, and emit
+    // `Miri/Entry.olean` into both `miri-lib` and `ext_cache`.
+    let mut probe = fix.checker();
+    probe.set_require_mir_wp(false);
+    probe.run().unwrap();
+    let probe_lib = probe.stage().join("entry-probe-lib");
+    fs::create_dir_all(probe_lib.join("Miri")).unwrap();
+    let probe_olean = probe_lib.join("Miri/Entry.olean");
+    probe
+        .process_with_path(
+            "probe-Miri.Entry",
+            &[
+                "-j1".to_string(),
+                "-M2048".to_string(),
+                "-t0".to_string(),
+                "-DElab.async=false".to_string(),
+                "-Ddebug.skipKernelTC=false".to_string(),
+                "-R".to_string(),
+                vendor.to_string_lossy().into_owned(),
+                "-o".to_string(),
+                probe_olean.to_string_lossy().into_owned(),
+                vendor.join("Miri/Entry.lean").to_string_lossy().into_owned(),
+            ],
+            Some(probe_lib.as_os_str()),
+        )
+        .unwrap();
+    let entry_olean_sha256 = sha256_file(&probe_olean, "test").unwrap();
 
     let mut c = fix.checker();
     c.set_require_mir_wp(false);
@@ -196,15 +230,27 @@ fn rejects_self_loops_three_node_cycles_tails_and_invalid_inputs() {
     ];
     expect_rej(&mut c, &tri_entries, &all_sources, "import cycle in Miri closure modules");
 
-    // Acyclic entry (`Miri.Entry -> Miri.LoopA <-> Miri.LoopB`) plus an
-    // unknown `Miri.Unknown` edge emits zero `.olean`s.
+    // Acyclic root (`Miri.Entry`, `in_degree == 0`) imported by a 2-node cycle
+    // (`Miri.Entry -> Miri.LoopA <-> Miri.LoopB`, with an ignored external
+    // `Miri.Unknown` edge on `Miri.LoopA`): exercises Kahn's partial-peel cycle
+    // branch (`0 < topo_order.len() < rem.len()`) and fails closed before
+    // compiling or staging `Miri/Entry.olean`.
     let tail_entries = [
-        mk_entry("Miri.Entry", "Miri/Entry.lean"),
+        MiriClosureEntry {
+            olean_sha256: entry_olean_sha256,
+            ..mk_entry("Miri.Entry", "Miri/Entry.lean")
+        },
         mk_entry("Miri.LoopA", "Miri/LoopA.lean"),
         mk_entry("Miri.LoopB", "Miri/LoopB.lean"),
     ];
     expect_rej(&mut c, &tail_entries, &all_sources, "import cycle in Miri closure modules");
-    for rel_olean in ["Miri/Self.olean", "Miri/A.olean", "Miri/Entry.olean"] {
+    for rel_olean in [
+        "Miri/Self.olean",
+        "Miri/A.olean",
+        "Miri/Entry.olean",
+        "Miri/LoopA.olean",
+        "Miri/LoopB.olean",
+    ] {
         assert!(!c.stage().join("miri-lib").join(rel_olean).exists());
         assert!(!ext_cache.join(rel_olean).exists());
     }
