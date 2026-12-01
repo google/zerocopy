@@ -242,3 +242,37 @@ mod pure_core_io_audit;
 mod sharded_proof;
 #[path = "inspect/unstable_features_and_limits.rs"]
 mod unstable_features_and_limits;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn harness_helpers_and_sample_receipt_bundle_stage_consistent_files() {
+        assert!(super::anneal_root().join("trusted/root-manifest.sha256").is_file());
+        let h = super::sha256_hex;
+        assert_eq!(h(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(h(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(super::cli_bin().is_file());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let (r, req, cap, mm, sm) = super::sample_receipt_bundle(d);
+        let files = concat!(
+            "rust/src/lib.rs,result.json,authored/Proof.lean,",
+            "capture/Captured.lean,generated/Expected.lean,",
+            "anneal/trusted/lean/Trusted/MirSemantics.lean",
+        );
+        for rel in files.split(',') {
+            assert!(d.join(rel).is_file(), "missing {rel}");
+        }
+        assert!(r["schema_version"] == 3 && r["status"] == "crate_verified");
+        assert!(r["request_sha256"] == req && r["capture_sha256"] == cap);
+        assert!(r["model_manifest_sha256"] == mm && r["specification_manifest_sha256"] == sm);
+        assert!(r["audit"]["bindings"]["requestSha256"] == req);
+        assert!(r["audit"]["bindings"]["specificationManifestSha256"] == sm);
+        assert_eq!(h(&super::fs::read(d.join("request.json")).unwrap()), req);
+        assert_eq!(h(&super::fs::read(d.join("capture/capture.json")).unwrap()), cap);
+        let spec_sha = h(&super::fs::read(d.join("authored/Spec.lean")).unwrap());
+        assert_eq!(r["audit"]["sources"].as_array().unwrap().len(), 5);
+        assert_eq!(r["audit"]["sources"][2]["sourceSha256"], spec_sha);
+    }
+}
