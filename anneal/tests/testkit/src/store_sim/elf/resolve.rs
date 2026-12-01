@@ -20,27 +20,46 @@ use crate::TestResult;
 /// transitive dependency resolution for an ELF64 root executable inside a
 /// split store (with zero ambient `/lib` fallback).
 pub fn resolve_elf64_dependency_closure(root_exe: &Path) -> TestResult<Vec<PathBuf>> {
+    resolve_elf64_dependency_closure_in(root_exe, Path::new(""))
+}
+
+fn resolve_elf64_dependency_closure_in(root_exe: &Path, cwd: &Path) -> TestResult<Vec<PathBuf>> {
     let mut loaded_names: BTreeSet<String> = BTreeSet::new();
     let mut loaded_paths: Vec<PathBuf> = Vec::new();
-    resolve_recursive(root_exe, &[], &mut loaded_names, &mut loaded_paths)?;
+    resolve_recursive(root_exe, cwd, &[], &mut loaded_names, &mut loaded_paths)?;
     Ok(loaded_paths)
 }
 
 fn expand_origin(raw: &str, obj_path: &Path) -> Vec<PathBuf> {
-    let origin = obj_path.parent().unwrap_or_else(|| Path::new("/"));
+    // Per glibc `elf/dl-load.c` (`decompose_rpath` / `fillin_rpath`): an empty
+    // `DT_RUNPATH`/`DT_RPATH` string is ignored, whereas zero-length elements
+    // delimited by `:` (e.g. `::`, leading `:`, or trailing `:`) denote the
+    // current working directory.
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let origin = match obj_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        Some(_) => Path::new("."),
+        None => Path::new("/"),
+    };
     raw.split(':')
-        .filter(|s| !s.is_empty())
         .map(|entry| {
-            let expanded = entry
-                .replace("${ORIGIN}", &origin.to_string_lossy())
-                .replace("$ORIGIN", &origin.to_string_lossy());
-            PathBuf::from(expanded)
+            if entry.is_empty() {
+                PathBuf::from(".")
+            } else {
+                let expanded = entry
+                    .replace("${ORIGIN}", &origin.to_string_lossy())
+                    .replace("$ORIGIN", &origin.to_string_lossy());
+                PathBuf::from(expanded)
+            }
         })
         .collect()
 }
 
 fn resolve_recursive(
     obj_path: &Path,
+    cwd: &Path,
     ancestor_rpaths: &[PathBuf],
     loaded_names: &mut BTreeSet<String>,
     loaded_paths: &mut Vec<PathBuf>,
@@ -50,16 +69,10 @@ fn resolve_recursive(
     // that object has `DT_RUNPATH == NULL`; otherwise `DT_RUNPATH` supersedes
     // both its own and ancestor `DT_RPATH` entries for its direct `DT_NEEDED`.
     let has_runpath = info.dt_runpath.is_some();
-    let own_runpath = info
-        .dt_runpath
-        .as_deref()
-        .map(|s| expand_origin(s, obj_path))
-        .unwrap_or_default();
-    let own_rpath = info
-        .dt_rpath
-        .as_deref()
-        .map(|s| expand_origin(s, obj_path))
-        .unwrap_or_default();
+    let own_runpath =
+        info.dt_runpath.as_deref().map(|s| expand_origin(s, obj_path)).unwrap_or_default();
+    let own_rpath =
+        info.dt_rpath.as_deref().map(|s| expand_origin(s, obj_path)).unwrap_or_default();
 
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     let mut next_ancestor_rpaths: Vec<PathBuf> = Vec::new();
@@ -79,7 +92,14 @@ fn resolve_recursive(
         }
         let found = search_dirs
             .iter()
-            .map(|dir| dir.join(needed))
+            .map(|dir| {
+                let resolved_dir = if !cwd.as_os_str().is_empty() && dir.is_relative() {
+                    if dir == Path::new(".") { cwd.to_path_buf() } else { cwd.join(dir) }
+                } else {
+                    dir.clone()
+                };
+                resolved_dir.join(needed)
+            })
             .find(|cand| cand.is_file())
             .ok_or_else(|| {
                 format!(
@@ -93,7 +113,7 @@ fn resolve_recursive(
     }
 
     for child in direct_children {
-        resolve_recursive(&child, &next_ancestor_rpaths, loaded_names, loaded_paths)?;
+        resolve_recursive(&child, cwd, &next_ancestor_rpaths, loaded_names, loaded_paths)?;
     }
     Ok(())
 }
@@ -129,31 +149,87 @@ mod tests {
         assert_eq!(
             expand_origin("::/opt/a:$ORIGIN/lib:${ORIGIN}/lib2::", Path::new("/app/bin/exe")),
             vec![
+                PathBuf::from("."),
+                PathBuf::from("."),
                 PathBuf::from("/opt/a"),
                 PathBuf::from("/app/bin/lib"),
                 PathBuf::from("/app/bin/lib2"),
+                PathBuf::from("."),
+                PathBuf::from("."),
             ]
         );
-        assert!(expand_origin("::", Path::new("/a/exe")).is_empty());
+        assert_eq!(
+            expand_origin("/opt/a::/opt/b", Path::new("/app/bin/exe")),
+            vec![PathBuf::from("/opt/a"), PathBuf::from("."), PathBuf::from("/opt/b")]
+        );
+        assert_eq!(
+            expand_origin("::", Path::new("/a/exe")),
+            vec![PathBuf::from("."), PathBuf::from("."), PathBuf::from(".")]
+        );
+        assert!(expand_origin("", Path::new("/a/exe")).is_empty());
 
         let tmp = tempfile::tempdir().unwrap();
         let d1 = tmp.path().join("first");
         let d2 = tmp.path().join("second");
+        let sim_cwd = tmp.path().join("cwd");
         write_elf(&d1.join("liba.so"), &dso(&[], None, None));
         write_elf(&d2.join("liba.so"), &dso(&[], None, None));
+        write_elf(&sim_cwd.join("liba.so"), &dso(&[], None, None));
+        write_elf(&sim_cwd.join("libcwd.so"), &dso(&[], None, None));
 
+        // Earlier explicit entry wins when not found in CWD.
         let exe = tmp.path().join("exe");
-        let mut spec = dso(&["liba.so"], Some("::$ORIGIN/first:${ORIGIN}/second::"), None);
+        let mut spec = dso(&["liba.so"], Some("$ORIGIN/first:${ORIGIN}/second"), None);
         spec.is_shared_object = false;
         write_elf(&exe, &spec);
         assert_eq!(resolve_elf64_dependency_closure(&exe).unwrap(), vec![d1.join("liba.so")]);
 
-        // Empty `::` segments must not resolve relative to `.`.
-        let empty_only = tmp.path().join("empty_exe");
-        let mut e_spec = dso(&["Cargo.toml"], Some("::"), None);
+        // Empty `::` elements search CWD per glibc `fillin_rpath`/`open_path`.
+        let empty_seg_exe = tmp.path().join("empty_seg_exe");
+        let mut e_spec = dso(&["libcwd.so"], Some("::"), None);
         e_spec.is_shared_object = false;
-        write_elf(&empty_only, &e_spec);
-        let err = resolve_elf64_dependency_closure(&empty_only).unwrap_err();
+        write_elf(&empty_seg_exe, &e_spec);
+        assert_eq!(
+            resolve_elf64_dependency_closure_in(&empty_seg_exe, &sim_cwd).unwrap(),
+            vec![sim_cwd.join("libcwd.so")]
+        );
+
+        // Leading colon searches CWD before `$ORIGIN/first`.
+        let leading_exe = tmp.path().join("leading_colon_exe");
+        let mut lead_spec = dso(&["liba.so"], Some(":$ORIGIN/first"), None);
+        lead_spec.is_shared_object = false;
+        write_elf(&leading_exe, &lead_spec);
+        assert_eq!(
+            resolve_elf64_dependency_closure_in(&leading_exe, &sim_cwd).unwrap(),
+            vec![sim_cwd.join("liba.so")]
+        );
+
+        // Trailing colon searches `$ORIGIN/first` before CWD.
+        let trailing_exe = tmp.path().join("trailing_colon_exe");
+        let mut trail_spec = dso(&["liba.so", "libcwd.so"], Some("$ORIGIN/first:"), None);
+        trail_spec.is_shared_object = false;
+        write_elf(&trailing_exe, &trail_spec);
+        assert_eq!(
+            resolve_elf64_dependency_closure_in(&trailing_exe, &sim_cwd).unwrap(),
+            vec![d1.join("liba.so"), sim_cwd.join("libcwd.so")]
+        );
+
+        // Public entrypoint reports preserved `.` entries when a SONAME is
+        // missing.
+        let missing_cwd_exe = tmp.path().join("missing_cwd_exe");
+        let mut mc_spec = dso(&["libnever_exists_in_cwd.so"], Some("::"), None);
+        mc_spec.is_shared_object = false;
+        write_elf(&missing_cwd_exe, &mc_spec);
+        let err = resolve_elf64_dependency_closure(&missing_cwd_exe).unwrap_err();
+        assert!(err.contains(r#"search_dirs=[".", ".", "."]"#), "{err}");
+
+        // An entirely empty `DT_RUNPATH` string (`""`) is ignored per glibc
+        // `decompose_rpath`.
+        let empty_str_exe = tmp.path().join("empty_str_exe");
+        let mut es_spec = dso(&["libcwd.so"], Some(""), None);
+        es_spec.is_shared_object = false;
+        write_elf(&empty_str_exe, &es_spec);
+        let err = resolve_elf64_dependency_closure_in(&empty_str_exe, &sim_cwd).unwrap_err();
         assert!(err.contains("search_dirs=[]"), "{err}");
     }
 
