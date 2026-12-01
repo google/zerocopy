@@ -131,9 +131,9 @@ mod tests {
             for d in [&backing_raw, &backing_trap, &outside] {
                 fs::create_dir_all(d).unwrap();
             }
-            // Mirror the production caller contract (`query_rustc_sysroot`), which
-            // supplies a canonical `backing_sysroot` path even when `TMPDIR` or
-            // `/var` traverses a symlink.
+            // Mirror the production caller contract (`query_rustc_sysroot`),
+            // which supplies a canonical `backing_sysroot` path even when
+            // `TMPDIR` or `/var` traverses a symlink.
             let backing = fs::canonicalize(&backing_raw).unwrap();
             fs::write(backing.join("in_backing.so"), b"back").unwrap();
             fs::write(backing_trap.join("trap.so"), b"trap").unwrap();
@@ -154,8 +154,8 @@ mod tests {
             assert!(trap_err.contains("escapes sysroot"), "{trap_err}");
             fs::remove_file(sr.join("lib/trap.so")).unwrap();
 
-            // Linux filesystems accept arbitrary non-NUL bytes in filenames, whereas
-            // macOS APFS/HFS+ rejects invalid UTF-8 with `EILSEQ`.
+            // Linux filesystems accept arbitrary non-NUL bytes in filenames,
+            // whereas macOS APFS/HFS+ rejects invalid UTF-8 with `EILSEQ`.
             #[cfg(target_os = "linux")]
             {
                 use std::{ffi::OsString, os::unix::ffi::OsStringExt};
@@ -170,10 +170,10 @@ mod tests {
 
     #[test]
     fn digest_determinism_collision_resistance_and_exact_sha256() {
-        // `compute_rustc_host_libs_digest` passes the finalized 32-byte digest into
-        // `sha256_hex`, which hashes its input slice before hex-encoding. Build the
-        // expected preimage and hex digest directly without reusing production
-        // `update_len_prefixed` or `sha256_hex`.
+        // `compute_rustc_host_libs_digest` passes the finalized 32-byte digest
+        // into `sha256_hex`, which hashes its input slice before hex-encoding.
+        // Build the expected preimage and hex digest directly without reusing
+        // production `update_len_prefixed` or `sha256_hex`.
         let expected_digest = |preimage: &[u8]| -> String {
             Sha256::digest(Sha256::digest(preimage)).iter().map(|b| format!("{b:02x}")).collect()
         };
@@ -208,9 +208,10 @@ mod tests {
         assert_eq!(d1, expected_digest(&expected_bytes));
         assert_ne!(d1, empty);
 
-        // Same-entry-count sensitivity fixtures: shifting the boundary between two
-        // library names (with identical entry count, file lengths, and file bytes)
-        // or swapping file contents across the same filenames must change the digest.
+        // Same-entry-count sensitivity fixtures: shifting the boundary between
+        // two library names (with identical entry count, file lengths, and file
+        // bytes) or swapping file contents across the same filenames must
+        // change the digest.
         let sr_same_a = mk_sysroot(tmp.path(), "same_a");
         fs::write(sr_same_a.join("lib/lib_a.so"), b"x").unwrap();
         fs::write(sr_same_a.join("lib/lib_bc.so"), b"y").unwrap();
