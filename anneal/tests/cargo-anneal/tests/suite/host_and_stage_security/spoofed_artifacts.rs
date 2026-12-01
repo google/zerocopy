@@ -236,3 +236,44 @@ fn ignores_tampered_or_spoofed_files_in_dot_anneal_and_proof_olean() {
     assert_eq!(capture_json_semantic_fingerprint(&art_b), bad_fingerprint);
     assert_eq!(fs::read(art_b.join("capture/Captured.lean")).unwrap(), bad_captured_lean);
 }
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn copy_compiled_module_artifacts_filters_perms_and_guards_required() {
+        let (t, po, stems) = (tempfile::tempdir().unwrap(), "Proof.olean", ["Proof", "Captured"]);
+        let (s, d, cp) = (t.path().join("s"), t.path().join("d"), copy_compiled_module_artifacts);
+        fs::create_dir_all(s.join("Proof.dir")).unwrap();
+        for f in [po, "Captured.olean", "Proof.ir", "ProofExtra.olean", "Other.olean"] {
+            fs::write(s.join(f), b"x").unwrap();
+        }
+        #[cfg(unix)]
+        fs::set_permissions(s.join(po), fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(cp(&s, &d, &stems), ["Captured.olean", "Proof.ir", po]);
+        assert!("ProofExtra.olean,Other.olean,Proof.dir".split(',').all(|f| !d.join(f).exists()));
+        #[cfg(unix)]
+        assert_eq!(fs::metadata(d.join(po)).unwrap().permissions().mode() & 0o777, 0o644);
+        fs::remove_file(s.join(po)).unwrap();
+        assert!(std::panic::catch_unwind(|| cp(&s, &t.path().join("d2"), &stems)).is_err());
+        fs::write(s.join(po), b"x").unwrap();
+        fs::remove_file(s.join("Captured.olean")).unwrap();
+        assert!(std::panic::catch_unwind(|| cp(&s, &t.path().join("d3"), &stems)).is_err());
+    }
+
+    #[test]
+    fn semantic_fingerprint_and_retained_digests_read_manifest_and_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (d, r, c) = (tmp.path(), retained_module_sha256, retained_capture_sha256);
+        fs::create_dir_all(d.join("capture")).unwrap();
+        fs::write(d.join("capture/capture.json"), r#"{"timestamp":99,"program":1,"census":[1],"selected":["f"],"source_files":[{"path":"a.rs","sha256":"h1"},{"path":"b.rs","sha256":"h2"}]}"#).unwrap();
+        fs::write(d.join("audit-request.json"), r#"{"modules":[{"module":"Captured","expectedSha256":"c"},{"module":"Proof","expectedSha256":"p"}],"bindings":{"captureSha256":"k"}}"#).unwrap();
+        let w = r#"{"census":[1],"program":1,"selected":["f"],"source_hashes":["h1","h2"]}"#;
+        assert_eq!(capture_json_semantic_fingerprint(d), serde_json::from_str::<Value>(w).unwrap());
+        assert!(r(d, "Proof") == "p" && r(d, "Captured") == "c" && c(d) == "k");
+    }
+}
