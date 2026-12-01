@@ -176,3 +176,98 @@ pub(super) fn write_output(path: &Path, contents: &str) -> Result<(), Failure> {
     }
     result.map_err(io)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("anneal-fs-{}-{id}", std::process::id()));
+            fs::create_dir_all(&p).expect("mkdir");
+            Self(p)
+        }
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn usage_msg<T>(res: Result<T, Failure>) -> String {
+        match res {
+            Err(Failure::Usage(msg)) => msg,
+            _ => panic!("expected Usage error"),
+        }
+    }
+
+    #[test]
+    fn read_capture_and_read_regular_handle_valid_missing_and_invalid_inputs() {
+        let dir = TempDir::new();
+        let txt = dir.join("cap.json");
+        fs::write(&txt, "hello").expect("write capture");
+        assert_eq!(read_capture(&txt).ok().as_deref(), Some("hello"));
+        assert_eq!(read_regular(&dir.join("missing.json")).ok(), Some(None));
+        assert!(usage_msg(read_capture(&dir.join("missing.json"))).contains("does not exist"));
+
+        let raw = dir.join("raw.bin");
+        fs::write(&raw, [0xff, 0x00]).expect("write binary");
+        assert_eq!(read_regular(&raw).ok(), Some(Some(vec![0xff, 0x00])));
+        assert!(usage_msg(read_capture(&raw)).contains("is not UTF-8"));
+        assert!(usage_msg(read_regular(&dir.join("../escape"))).contains(".."));
+        assert!(usage_msg(read_regular(&dir.0)).contains("is not a regular file"));
+        #[cfg(unix)]
+        {
+            let link = dir.join("cap.link");
+            std::os::unix::fs::symlink(&txt, &link).expect("symlink");
+            assert!(usage_msg(read_regular(&link)).contains("is not a regular file"));
+        }
+    }
+
+    #[test]
+    fn same_file_and_aliases_distinguish_hard_links_from_distinct_files() {
+        let dir = TempDir::new();
+        let (a, b, hard) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("hard.txt"));
+        fs::write(&a, "a").expect("write a");
+        fs::write(&b, "b").expect("write b");
+        fs::hard_link(&a, &hard).expect("hard link");
+        assert!(aliases(&a, &a) && aliases(&a, &hard));
+        assert!(!aliases(&a, &b) && !aliases(&a, &dir.join("absent")));
+        let meta = |p: &Path| fs::metadata(p).unwrap();
+        assert!(same_file(&meta(&a), &meta(&hard)) && !same_file(&meta(&a), &meta(&b)));
+    }
+
+    #[test]
+    fn write_output_writes_atomically_and_refuses_symlinks_and_dirs() {
+        let dir = TempDir::new();
+        let out = dir.join("Out.lean");
+        assert!(write_output(&out, "v1").is_ok());
+        assert_eq!(fs::read_to_string(&out).expect("read v1"), "v1");
+        assert!(write_output(&out, "v2").is_ok());
+        assert_eq!(fs::read_to_string(&out).expect("read v2"), "v2");
+        let entries: Vec<_> =
+            fs::read_dir(&dir.0).expect("read dir").map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(entries, ["Out.lean"]);
+        assert!(usage_msg(write_output(&dir.join("../Out.lean"), "x")).contains(".."));
+        assert!(usage_msg(write_output(&dir.0, "x")).contains("is not a regular file"));
+        assert!(usage_msg(write_output(&dir.join("nope/Out.lean"), "x")).contains("cannot write"));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.lean");
+            std::os::unix::fs::symlink(&out, &link).expect("symlink");
+            assert!(usage_msg(write_output(&link, "x")).contains("is not a regular file"));
+            assert_eq!(fs::read_to_string(&out).expect("target intact"), "v2");
+        }
+    }
+}
