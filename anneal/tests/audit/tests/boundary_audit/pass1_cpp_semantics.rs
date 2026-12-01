@@ -182,3 +182,87 @@ fn cpp_bridge_compiles_without_partial_or_unsafe_rec() {
 mod bridge_compilation;
 #[path = "pass1_cpp_semantics/replay_reachability.rs"]
 mod replay_reachability;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_module_path_maps_trusted_and_anneal_prefixes() {
+        assert_eq!(repo_module_path("Trusted").as_deref(), Some("trusted/lean/Trusted.lean"));
+        assert_eq!(
+            repo_module_path("Trusted.CppSemantics.Eval").as_deref(),
+            Some("trusted/lean/Trusted/CppSemantics/Eval.lean")
+        );
+        assert_eq!(
+            repo_module_path("Anneal.CppEquiv").as_deref(),
+            Some("theory/Anneal/CppEquiv.lean")
+        );
+        for non_repo in ["Anneal", "TrustedFoo", "AnnealFoo", "Init.Prelude", ""] {
+            assert_eq!(repo_module_path(non_repo), None, "{non_repo:?} must not map");
+        }
+    }
+
+    #[test]
+    fn header_imports_parses_header_and_stops_at_body() {
+        let src = "\n  -- comment\nmodule\nprelude\n\
+            public import   Trusted.A \nimport   Anneal.B\n\
+            namespace Demo\nimport Trusted.Late\npublic import Anneal.Late\n";
+        assert_eq!(header_imports(src), vec!["Trusted.A", "Anneal.B"]);
+        assert!(header_imports("def x := 1\nimport Trusted.A\n").is_empty());
+        assert!(header_imports("").is_empty());
+    }
+
+    #[test]
+    fn copy_import_closure_copies_diamond_cycle_and_skips_toolchain() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src_root = tmp.path().join("src");
+        let dst_root = tmp.path().join("dst");
+        let files = [
+            (
+                "trusted/lean/Trusted/A.lean",
+                "public import Trusted.B\nimport Init.Data\nimport Anneal.C\n",
+            ),
+            ("trusted/lean/Trusted/B.lean", "module\nimport Trusted.A\n"),
+            ("theory/Anneal/C.lean", "import Trusted.B\ndef c := 1\n"),
+        ];
+        for (rel, body) in files {
+            let p = src_root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let closure = copy_import_closure(&src_root, &dst_root, &["Trusted.A", "Init.Core"]);
+        assert_eq!(
+            closure,
+            ["Anneal.C", "Trusted.A", "Trusted.B"].into_iter().map(str::to_owned).collect()
+        );
+        for (rel, body) in files {
+            assert_eq!(fs::read_to_string(dst_root.join(rel)).unwrap(), body);
+        }
+        assert!(!dst_root.join("Init").exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "read trusted/lean/Trusted/Missing.lean for Trusted.Missing")]
+    fn copy_import_closure_panics_on_missing_module_source() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        copy_import_closure(tmp.path(), &tmp.path().join("dst"), &["Trusted.Missing"]);
+    }
+
+    #[test]
+    fn olean_check_script_formats_cases_and_hygiene_checks() {
+        let empty = olean_check_script(&[]);
+        assert!(empty.contains("([] : List (String × List Name))"));
+        assert!(empty.contains("ci.isPartial || ci.name.toString.endsWith \"._unsafe_rec\""));
+        assert!(empty.contains("for n in data.extraConstNames do"));
+
+        let one = olean_check_script(&[("a.olean".into(), vec!["Foo", "Bar"])]);
+        assert!(one.contains("(\"a.olean\", [`Foo, `Bar])"));
+
+        let multi = olean_check_script(&[
+            ("a.olean".into(), vec!["Foo"]),
+            ("b.olean".into(), vec!["Bar", "Baz"]),
+        ]);
+        assert!(multi.contains("(\"a.olean\", [`Foo]),\n      (\"b.olean\", [`Bar, `Baz])"));
+    }
+}
