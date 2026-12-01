@@ -14,5 +14,3 @@ Anneal has moved to its own standalone repository:
 
 Please file issues, open pull requests, and follow development there. Zerocopy's
 own Anneal proof units remain in [`zerocopy/proofs/`](../zerocopy/proofs/).
-
-*Authored by an AI agent acting on joshlf's behalf.*
