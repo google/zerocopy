@@ -128,6 +128,25 @@ fn sandbox_rejects_broad_prefixes_and_hides_prefix_sibling_files() {
 fn probe_rejects_bad_prefixes_overlapping_stage_and_supports_unsandboxed() {
     use cargo_anneal::sandbox::validate_toolchain_mount_dir;
 
+    const CHILD_STAGE_ENV: &str = "ANNEAL_TEST_MOUNT_CHECK_STAGE";
+    let chk_mount = |dir: &Path, stg: &Path, want: &str| {
+        let err = validate_toolchain_mount_dir(dir, Some(stg), "toolchain prefix").unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (2, "sandbox"), "{err}");
+        assert!(err.message.contains(want), "expected `{want}` in {err}");
+    };
+    if let Some(stg) = env::var_os(CHILD_STAGE_ENV) {
+        let stg = PathBuf::from(stg);
+        let home = fs::canonicalize(env::var_os("HOME").unwrap()).unwrap();
+        let cwd = fs::canonicalize(env::current_dir().unwrap()).unwrap();
+        chk_mount(&home, &stg, "encompassing HOME directory");
+        chk_mount(home.parent().unwrap(), &stg, "encompassing HOME directory");
+        chk_mount(&cwd, &stg, "encompassing working directory");
+        chk_mount(cwd.parent().unwrap(), &stg, "encompassing working directory");
+        validate_toolchain_mount_dir(&home.join("elan/tc"), Some(&stg), "toolchain prefix")
+            .unwrap();
+        return;
+    }
+
     let lean = fs::canonicalize(installed_lean()).unwrap();
     let real_prefix = lean_prefix(&lean).unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -160,31 +179,36 @@ fn probe_rejects_bad_prefixes_overlapping_stage_and_supports_unsandboxed() {
         assert!(err.message.contains(want), "expected `{want}` in {err}");
     }
 
-    let chk_mount = |dir: &Path, want: &str| {
-        let err = validate_toolchain_mount_dir(dir, Some(&stage), "toolchain prefix").unwrap_err();
-        assert_eq!((err.code, err.phase.as_str()), (2, "sandbox"), "{err}");
-        assert!(err.message.contains(want), "expected `{want}` in {err}");
-    };
-    chk_mount(Path::new("rel/prefix"), "refusing non-absolute");
-    chk_mount(Path::new("/nope"), "refusing broad host path");
-    chk_mount(Path::new("/var/tmp"), "refusing broad host path");
+    chk_mount(Path::new("rel/prefix"), &stage, "refusing non-absolute");
+    for broad in ["/nope", "/usr/bin", "/usr/local", "/usr/local/bin", "/usr/share", "/var/tmp"] {
+        chk_mount(Path::new(broad), &stage, "refusing broad host path");
+    }
 
-    let cwd = fs::canonicalize(env::current_dir().unwrap()).unwrap();
-    let home = env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| fs::canonicalize(h).ok());
-    if let Some(p) = cwd.parent().filter(|p| {
-        p.components().count() >= 3
-            && !stage.starts_with(p)
-            && home.as_deref().is_none_or(|h| !h.starts_with(p))
-    }) {
-        chk_mount(p, "encompassing working directory");
-    }
-    if let Some(p) = home
-        .as_deref()
-        .and_then(Path::parent)
-        .filter(|p| p.components().count() >= 3 && !stage.starts_with(p) && !cwd.starts_with(p))
-    {
-        chk_mount(p, "encompassing HOME directory");
-    }
+    // Re-exec with controlled `HOME` and `cwd` under `base` so HOME/cwd
+    // ancestor checks run unconditionally across CI, containers, and `/var/tmp`
+    // checkouts without mutating process-global state.
+    let fake_home = base.join("home_root/user");
+    let fake_cwd = fake_home.join("repo/work");
+    fs::create_dir_all(&fake_cwd).unwrap();
+    let exe = fs::canonicalize(env::current_exe().unwrap()).unwrap();
+    let fn_name = "probe_rejects_bad_prefixes_overlapping_stage_and_supports_unsandboxed";
+    let test_name = match module_path!().split_once("::") {
+        Some((_, sub)) => format!("{sub}::{fn_name}"),
+        None => fn_name.to_string(),
+    };
+    let out = std::process::Command::new(exe)
+        .args(["--exact", &test_name, "--nocapture"])
+        .env(CHILD_STAGE_ENV, &stage)
+        .env("HOME", &fake_home)
+        .current_dir(&fake_cwd)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "HOME/cwd mount-dir child probe failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
 }
 
 #[test]
