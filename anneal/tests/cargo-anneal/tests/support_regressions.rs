@@ -186,3 +186,62 @@ fn export_permissions_child_fixture() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_directory_and_python_resolve_isolated_staging_and_interpreter() {
+        let run = run_directory();
+        let root = run.path().to_path_buf();
+        assert!(root.is_absolute() && root.is_dir());
+        let meta: Value =
+            serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
+        assert_eq!(meta["source_revision_supplied_by_caller"], "support-regression");
+        assert_eq!(meta["process_timeout_seconds"], 10.0);
+        assert_eq!(meta["original_run_root"], root.to_str().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let case = run.case("unit-case").unwrap();
+        case.write("in.txt", b"payload").unwrap();
+        assert_eq!(fs::read(case.path().join("in.txt")).unwrap(), b"payload");
+        run.finish(Ok(()), None).unwrap();
+        assert!(!root.exists());
+
+        let py = python();
+        assert!(py.is_absolute() && py.is_file());
+    }
+
+    #[test]
+    fn replay_pipes_stdin_stdout_stderr_and_handles_early_exit_broken_pipe() {
+        let py = python();
+        let dir = tempfile::tempdir().unwrap();
+
+        let echo_script = dir.path().join("echo.py");
+        fs::write(
+            &echo_script,
+            "import sys\n\
+             sys.stdout.buffer.write(sys.stdin.buffer.read())\n\
+             sys.stderr.write('err-msg\\n')\n\
+             sys.exit(7)\n",
+        )
+        .unwrap();
+        let out = replay(&py, &echo_script, b"stdin-bytes");
+        assert_eq!(out.status.code(), Some(7));
+        assert_eq!(out.stdout, b"stdin-bytes");
+        assert_eq!(out.stderr, b"err-msg\n");
+
+        let close_early = dir.path().join("close_early.py");
+        fs::write(&close_early, "import sys\nsys.exit(0)\n").unwrap();
+        let big_input = vec![b'x'; 256 * 1024];
+        let early_out = replay(&py, &close_early, &big_input);
+        assert!(early_out.status.success());
+
+        let missing = replay(&py, &dir.path().join("missing.py"), b"");
+        assert_eq!(missing.status.code(), Some(2));
+    }
+}
