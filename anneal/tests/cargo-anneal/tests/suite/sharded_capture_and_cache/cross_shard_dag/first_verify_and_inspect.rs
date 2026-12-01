@@ -242,6 +242,11 @@ fn sharded_inspect_verify_artifacts_and_containment_gates() {
     fs::rename(&cap_dir, d.join("cap")).unwrap();
     symlink(d.join("cap"), &cap_dir).unwrap();
     va(1, "intermediate dir");
+    let staged = new_workspace("sharded-containment-gates").stage().unwrap();
+    let cache_dir = staged.root_dir().join("cache");
+    let olean_cache_dir = staged.root_dir().join("olean-cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::create_dir_all(&olean_cache_dir).unwrap();
     let (mp, plan) = (d.join("c/Cargo.toml"), art.join("plan.json"));
     wf(&mp, b"[package]\nname=\"c\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
     wf(&d.join("c/src/lib.rs"), b"pub fn f() -> u32 { 0 }\n");
@@ -255,7 +260,17 @@ fn sharded_inspect_verify_artifacts_and_containment_gates() {
         let mut a = vec!["verify", "--manifest-path", ms, "--proof-dir", ds];
         a.extend_from_slice(&["--capture", c, "--lean", l, "--sysroot", s]);
         a.extend_from_slice(extra);
-        cli(&a, 2, pat);
+        let inv = with_host_cargo_env(&staged, Invocation::new(bin, &a))
+            .env("XDG_CACHE_HOME", &cache_dir)
+            .env("ANNEAL_OLEAN_CACHE_DIR", &olean_cache_dir);
+        let run = staged.exec(&inv).expect("execute cargo-anneal verify");
+        assert_outcome_exit(&run.process, 2).unwrap();
+        let out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.process.stdout),
+            String::from_utf8_lossy(&run.process.stderr)
+        );
+        assert!(out.contains(pat), "{extra:?}: {out}");
     };
     ver(&["--artifacts", ss], "already exists");
     ver(&["--artifacts", ad], "--overwrite");
