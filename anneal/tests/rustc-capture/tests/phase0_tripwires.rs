@@ -203,3 +203,62 @@ fn synthetic_body_and_crate_tripwires_refuse_whole_crate_captures() {
 
 #[path = "phase0_tripwires/stdlib_and_consts.rs"]
 mod stdlib_and_consts;
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        os::unix::{fs::symlink, process::ExitStatusExt},
+        panic::{AssertUnwindSafe, catch_unwind},
+        process::ExitStatus,
+    };
+
+    use super::*;
+
+    #[test]
+    fn fixture_new_command_and_manifest_work_without_rustc() {
+        let sr = sysroot();
+        assert!(sr.is_dir());
+        let fix = CaptureFixture::new(b"pub fn f() {}");
+        assert_eq!(fix.source, fix.directory.path().join("input.rs"));
+        assert_eq!(fix.output, fix.directory.path().join("output"));
+        assert_eq!(std::fs::read(&fix.source).unwrap(), b"pub fn f() {}");
+        fix.assert_no_capture_artifacts();
+
+        let cmd = fix.command();
+        assert_eq!(cmd.get_current_dir(), Some(fix.directory.path()));
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.starts_with(&["capture".to_string()]));
+        assert!(args.contains(&"--crate-name=tripwire_demo".to_string()));
+        assert!(args.contains(&"--target=x86_64-unknown-linux-gnu".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--sysroot", &sr.to_string_lossy()]));
+        assert!(args.windows(2).any(|w| w == ["--crate-root", &fix.source.to_string_lossy()]));
+        assert!(args.windows(2).any(|w| w == ["--out-dir", &fix.output.to_string_lossy()]));
+        assert!(args.windows(2).any(|w| w == ["--source-file", &fix.source.to_string_lossy()]));
+
+        let c2 = fix.command_for_crate("custom_crate");
+        assert!(c2.get_args().any(|a| a == "--crate-name=custom_crate"));
+
+        std::fs::create_dir_all(&fix.output).unwrap();
+        std::fs::write(fix.output.join("capture.json"), br#"{"status":"captured"}"#).unwrap();
+        assert_eq!(fix.manifest()["status"], "captured");
+        assert!(catch_unwind(AssertUnwindSafe(|| fix.assert_no_capture_artifacts())).is_err());
+    }
+
+    #[test]
+    fn parse_status_and_artifact_guard_catch_json_and_dangling_symlinks() {
+        let ok = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: br#"{"status":"unsupported"}"#.to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(parse_status(&ok)["status"], "unsupported");
+
+        let bad = Output { status: ExitStatus::from_raw(0), stdout: b"{".to_vec(), stderr: vec![] };
+        assert!(catch_unwind(AssertUnwindSafe(|| parse_status(&bad))).is_err());
+
+        let fix = CaptureFixture::new(b"");
+        std::fs::create_dir_all(&fix.output).unwrap();
+        symlink(fix.directory.path().join("missing"), fix.output.join("Captured.lean")).unwrap();
+        assert!(catch_unwind(AssertUnwindSafe(|| fix.assert_no_capture_artifacts())).is_err());
+    }
+}
