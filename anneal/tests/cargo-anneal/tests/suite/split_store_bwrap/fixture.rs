@@ -78,3 +78,93 @@ pub(super) fn make_verify_args<'a>(
     ]);
     args
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn populate_symlink_join_lean_creates_relative_store_links_and_rejects_missing_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = tmp.path().join("host-lean");
+        fs::create_dir_all(host.join("bin")).unwrap();
+        fs::create_dir_all(host.join("lib/lean")).unwrap();
+        fs::write(host.join("bin/lean"), b"").unwrap();
+        fs::write(host.join("bin/lake"), b"").unwrap();
+        fs::write(host.join("lib/libInit.so"), b"").unwrap();
+        fs::write(host.join("lib/lean/Init.olean"), b"").unwrap();
+        fs::write(host.join("lean-toolchain"), b"leanprover/lean4:v4.34.1\n").unwrap();
+
+        let pkg = tmp.path().join("pkg");
+        populate_symlink_join_lean(&host, &pkg).unwrap();
+
+        assert_eq!(
+            fs::read_link(pkg.join("bin/lean")).unwrap(),
+            Path::new("../../0001-lean-unwrapped/bin/lean")
+        );
+        assert_eq!(
+            fs::read_link(pkg.join("bin/lake")).unwrap(),
+            Path::new("../../0001-lean-unwrapped/bin/lake")
+        );
+        assert_eq!(
+            fs::read_link(pkg.join("lib/libInit.so")).unwrap(),
+            Path::new("../../0001-lean-unwrapped/lib/libInit.so")
+        );
+        assert_eq!(
+            fs::read_link(pkg.join("lib/lean/Init.olean")).unwrap(),
+            Path::new("../../../0001-lean-unwrapped/lib/lean/Init.olean")
+        );
+        assert_eq!(
+            fs::read_link(pkg.join("lean-toolchain")).unwrap(),
+            Path::new("../0001-lean-unwrapped/lean-toolchain")
+        );
+        // `bin`, `lib`, and `lib/lean` must be real directories, not symlinks.
+        assert!(!fs::symlink_metadata(pkg.join("bin")).unwrap().file_type().is_symlink());
+        assert!(!fs::symlink_metadata(pkg.join("lib")).unwrap().file_type().is_symlink());
+        assert!(!fs::symlink_metadata(pkg.join("lib/lean")).unwrap().file_type().is_symlink());
+
+        let missing_lean_lib = tmp.path().join("no-lean-lib");
+        fs::create_dir_all(missing_lean_lib.join("bin")).unwrap();
+        fs::create_dir_all(missing_lean_lib.join("lib")).unwrap();
+        assert!(populate_symlink_join_lean(&missing_lean_lib, &tmp.path().join("p1")).is_err());
+
+        assert!(
+            populate_symlink_join_lean(&tmp.path().join("nonexistent"), &tmp.path().join("p2"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn make_verify_args_preserves_flag_order_and_allow_unpinned_toggle() {
+        let lean = OsStr::new("/nix/store/lean/bin/lean");
+        let arts = OsStr::new("/work/artifacts");
+        let cap = OsStr::new("/work/capture.json");
+        let sys = OsStr::new("/nix/store/rust");
+
+        let pinned = make_verify_args(false, lean, arts, cap, sys);
+        assert_eq!(
+            pinned,
+            vec![
+                OsStr::new("verify"),
+                OsStr::new("--format"),
+                OsStr::new("json"),
+                OsStr::new("--request"),
+                OsStr::new("/work/request.json"),
+                OsStr::new("--artifacts"),
+                arts,
+                OsStr::new("--capture"),
+                cap,
+                OsStr::new("--lean"),
+                lean,
+                OsStr::new("--sysroot"),
+                sys,
+            ]
+        );
+
+        let unpinned = make_verify_args(true, lean, arts, cap, sys);
+        assert_eq!(unpinned.len(), pinned.len() + 1);
+        assert_eq!(unpinned[3], OsStr::new("--allow-unpinned-lean"));
+        assert_eq!(&unpinned[..3], &pinned[..3]);
+        assert_eq!(&unpinned[4..], &pinned[3..]);
+    }
+}
