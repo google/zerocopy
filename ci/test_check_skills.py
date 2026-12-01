@@ -983,22 +983,6 @@ class CheckSkillsTests(unittest.TestCase):
                 repo, "anneal/skills/absent/SKILL.md: target does not exist"
             )
 
-    def test_checks_toml_skills_check_inputs_cover_companion_assets(self) -> None:
-        import tomllib
-
-        checks_toml = REPO_ROOT / "ci" / "checks.toml"
-        data = tomllib.loads(checks_toml.read_text(encoding="utf-8"))
-        checks = {c["id"]: c for c in data.get("checks", [])}
-        includes = {
-            pat
-            for inp in checks["skills-check"].get("inputs", [])
-            if inp.get("kind") == "glob"
-            for pat in inp.get("include", [])
-        }
-        crate = check_skills.CARGO_ANNEAL_CRATE_REL
-        for required in (f"{crate}/Cargo.toml", f"{crate}/assets/**"):
-            self.assertIn(required, includes)
-
 
 if __name__ == "__main__":
     unittest.main()

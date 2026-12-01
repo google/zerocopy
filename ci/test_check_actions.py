@@ -237,7 +237,7 @@ class CheckActionsLocalLinksTests(unittest.TestCase):
                     ".github/dependabot.yml": (
                         "uses: ./.github/actions/ignored-by-exclude\n"
                     ),
-                    ".github/ISSUE_TEMPLATE/anneal.yml": (
+                    ".github/ISSUE_TEMPLATE/zerocopy-bug.yml": (
                         "uses: ./.github/actions/ignored-by-exclude\n"
                     ),
                     ".github/actions/valid/action.yml": (

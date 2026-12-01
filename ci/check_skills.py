@@ -1301,18 +1301,26 @@ def check_repository(repo_root: Path) -> None:
     cargo_anneal_skills_dir = (
         resolved_root / "anneal" / "trusted" / "cargo-anneal" / "skills"
     )
+    has_anneal_skills = (
+        anneal_skills_dir.exists()
+        or anneal_skills_dir.is_symlink()
+        or cargo_anneal_skills_dir.exists()
+        or cargo_anneal_skills_dir.is_symlink()
+    )
 
     root_files, root_empty_dirs = scan_tree(resolved_root, skills_dir)
-    anneal_files, anneal_empty_dirs = scan_tree(
-        resolved_root, anneal_skills_dir
-    )
-    cargo_anneal_files, cargo_anneal_empty_dirs = scan_tree(
-        resolved_root, cargo_anneal_skills_dir
-    )
-    git_modes = query_git_stage_modes(
-        resolved_root,
-        ["skills", "anneal/skills", "anneal/trusted/cargo-anneal/skills"],
-    )
+    stage_prefixes = ["skills"]
+    if has_anneal_skills:
+        anneal_files, anneal_empty_dirs = scan_tree(
+            resolved_root, anneal_skills_dir
+        )
+        cargo_anneal_files, cargo_anneal_empty_dirs = scan_tree(
+            resolved_root, cargo_anneal_skills_dir
+        )
+        stage_prefixes.extend(
+            ["anneal/skills", "anneal/trusted/cargo-anneal/skills"]
+        )
+    git_modes = query_git_stage_modes(resolved_root, stage_prefixes)
 
     locked_skills = validate_vendor_lock(
         resolved_root, skills_dir, root_files, root_empty_dirs, git_modes
@@ -1328,25 +1336,28 @@ def check_repository(repo_root: Path) -> None:
         git_modes=git_modes,
         slug_cache=slug_cache,
     )
-    anneal_skill_names = validate_skill_tree(
-        resolved_root,
-        anneal_skills_dir,
-        anneal_files,
-        anneal_empty_dirs,
-        allowed_top_files={"README.md"},
-        git_modes=git_modes,
-        slug_cache=slug_cache,
-    )
-    cargo_anneal_skill_names = validate_skill_tree(
-        resolved_root,
-        cargo_anneal_skills_dir,
-        cargo_anneal_files,
-        cargo_anneal_empty_dirs,
-        allowed_top_files=set(),
-        git_modes=git_modes,
-        slug_cache=slug_cache,
-        require_readme=False,
-    )
+    anneal_skill_names: Set[str] = set()
+    cargo_anneal_skill_names: Set[str] = set()
+    if has_anneal_skills:
+        anneal_skill_names = validate_skill_tree(
+            resolved_root,
+            anneal_skills_dir,
+            anneal_files,
+            anneal_empty_dirs,
+            allowed_top_files={"README.md"},
+            git_modes=git_modes,
+            slug_cache=slug_cache,
+        )
+        cargo_anneal_skill_names = validate_skill_tree(
+            resolved_root,
+            cargo_anneal_skills_dir,
+            cargo_anneal_files,
+            cargo_anneal_empty_dirs,
+            allowed_top_files=set(),
+            git_modes=git_modes,
+            slug_cache=slug_cache,
+            require_readme=False,
+        )
 
     missing_locks = sorted(root_skill_names - REPO_OWNED_ROOT_SKILLS - locked_skills)
     if missing_locks:
@@ -1359,27 +1370,29 @@ def check_repository(repo_root: Path) -> None:
             f"skills/vendor-lock.json: repository-owned skills are locked: {owned_with_locks}"
         )
 
-    skill_roots = (
-        ("skills/", root_skill_names),
-        ("anneal/skills/", anneal_skill_names),
-        ("anneal/trusted/cargo-anneal/skills/", cargo_anneal_skill_names),
-    )
-    for idx, (label_a, names_a) in enumerate(skill_roots):
-        for label_b, names_b in skill_roots[idx + 1 :]:
-            overlap = sorted(names_a & names_b)
-            if overlap:
-                raise fail(
-                    f"duplicate skill name(s) across {label_a} and "
-                    f"{label_b}: {overlap}"
-                )
+    if has_anneal_skills:
+        skill_roots = (
+            ("skills/", root_skill_names),
+            ("anneal/skills/", anneal_skill_names),
+            ("anneal/trusted/cargo-anneal/skills/", cargo_anneal_skill_names),
+        )
+        for idx, (label_a, names_a) in enumerate(skill_roots):
+            for label_b, names_b in skill_roots[idx + 1 :]:
+                overlap = sorted(names_a & names_b)
+                if overlap:
+                    raise fail(
+                        f"duplicate skill name(s) across {label_a} and "
+                        f"{label_b}: {overlap}"
+                    )
+        validate_anneal_skills_json(resolved_root)
 
-    validate_anneal_skills_json(resolved_root)
     validate_agents_docs(resolved_root, slug_cache)
-    validate_code_review_rules_parity(resolved_root)
-    validate_cargo_anneal_companion_assets(resolved_root)
-    validate_proof_scaling_sync(
-        resolved_root, anneal_skill_names, cargo_anneal_skill_names
-    )
+    if has_anneal_skills:
+        validate_code_review_rules_parity(resolved_root)
+        validate_cargo_anneal_companion_assets(resolved_root)
+        validate_proof_scaling_sync(
+            resolved_root, anneal_skill_names, cargo_anneal_skill_names
+        )
 
 
 def _extract_marked_block(text: str, label: str, repo_rel: str) -> str:

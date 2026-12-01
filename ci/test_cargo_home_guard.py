@@ -63,16 +63,10 @@ def spellings(root: Path, mount: Path) -> list[str]:
 class CargoHomeGuardTests(unittest.TestCase):
     def cargo_home_scripts(self) -> list[Path]:
         """Scripts that may run cargo with the mounted `/cargo-home` cache."""
-        scripts = [
+        return [
             path for path in sorted(SCRIPTS.glob("*.sh"))
             if "/cargo-home" in path.read_text(encoding="utf-8")
         ]
-        self.assertIn(SCRIPTS / "run_exocrate_test.sh", scripts)
-        self.assertIn(SCRIPTS / "run_anneal_cpp_check.sh", scripts)
-        self.assertIn(SCRIPTS / "run_anneal_mir_eval_check.sh", scripts)
-        self.assertIn(SCRIPTS / "run_anneal_scaffold_check.sh", scripts)
-        self.assertIn(SCRIPTS / "run_anneal_spec_check.sh", scripts)
-        return scripts
 
     def test_guard_runs_once_cargo_home_is_final(self) -> None:
         for script in self.cargo_home_scripts():

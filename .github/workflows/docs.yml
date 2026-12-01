@@ -15,20 +15,13 @@
 #
 # - `/`: Zerocopy's Rustdoc
 # - `/bench/`: benchmark dashboards from the `benchmark-data` branch
-# - `/anneal/`: Anneal's landing page, built from `anneal/site/`
 
 name: Publish Rustdoc on GitHub Pages
 on:
-  # These workflow names are coupled to `.github/workflows/ci-core-trusted.yml`
-  # and `.github/workflows/anneal-perf.yml`. Triggering on `ci-core-trusted.yml`
-  # publishes Pages once main-branch CI succeeds; triggering on `anneal-perf.yml`
-  # refreshes Pages if performance telemetry finishes publishing to
-  # `benchmark-data` after `CI (Trusted)` has completed (or on scheduled/manual
-  # perf runs on `main` HEAD).
+  # Coupled to `.github/workflows/ci-core-trusted.yml`.
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows:
       - "CI (Trusted)"
-      - "Anneal Performance Tracking"
     types: [completed]
     branches: [main]
 
@@ -46,35 +39,15 @@ jobs:
     name: Verify CI workflows and deploy readiness
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Only main-branch runs in google/zerocopy publish documentation. CI
-    # (Trusted) must be a main-branch `push` run that succeeded; Anneal
-    # Performance Tracking may run via `push`, `schedule`, or
-    # `workflow_dispatch` on `main` and may conclude `failure` when its final
-    # budget gate fails *after* publishing telemetry to `benchmark-data`.
+    # Only main-branch `push` runs in google/zerocopy publish documentation.
     if: |
       github.repository == 'google/zerocopy' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch == 'main' &&
-      (
-        (
-          github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.event == 'push'
-        ) ||
-        (
-          github.event.workflow_run.name == 'Anneal Performance Tracking' &&
-          (
-            github.event.workflow_run.event == 'push' ||
-            github.event.workflow_run.event == 'schedule' ||
-            github.event.workflow_run.event == 'workflow_dispatch'
-          ) &&
-          (
-            github.event.workflow_run.conclusion == 'success' ||
-            github.event.workflow_run.conclusion == 'failure'
-          )
-        )
-      )
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
     permissions:
-      actions: read # Query canonical ci-core-trusted.yml push runs and perf publish step status
+      actions: read # Query canonical ci-core-trusted.yml push runs
       contents: read # Resolve refs/heads/main tip SHA
     outputs:
       deploy: ${{ steps.coordinate.outputs.deploy }}
@@ -90,78 +63,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          TRIGGER_RUN="$(
-            gh api --method GET \
-              -H 'X-GitHub-Api-Version: 2022-11-28' \
-              "repos/$REPOSITORY/actions/runs/$TRIGGER_RUN_ID"
-          )"
-          TRIGGER_PATH="$(jq -r '.path // ""' <<< "$TRIGGER_RUN")"
-          TRIGGER_IS_PERF=false
-          if [ "$TRIGGER_PATH" = ".github/workflows/anneal-perf.yml" ]; then
-            TRIGGER_IS_PERF=true
-            if ! jq -e --arg REPO "$REPOSITORY" --arg SHA "$SOURCE_SHA" '
-              .head_repository.full_name == $REPO
-              and .head_branch == "main"
-              and .head_sha == $SHA
-              and (
-                .event == "push"
-                or .event == "schedule"
-                or .event == "workflow_dispatch"
-              )
-              and .status == "completed"
-              and (.conclusion == "success" or .conclusion == "failure")
-            ' <<< "$TRIGGER_RUN" >/dev/null; then
-              echo "Ignoring non-main or incomplete performance run $TRIGGER_RUN_ID" \
-                >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-
-            # Query by filename so a future run-name collision cannot
-            # impersonate `.github/workflows/anneal-perf.yml`.
-            PERF_RESPONSE="$(
-              gh api --method GET \
-                -H 'X-GitHub-Api-Version: 2022-11-28' \
-                "repos/$REPOSITORY/actions/workflows/anneal-perf.yml/runs" \
-                -f branch=main \
-                -f head_sha="$SOURCE_SHA" \
-                -F per_page=100
-            )"
-            if ! jq -e --arg ID "$TRIGGER_RUN_ID" --arg SHA "$SOURCE_SHA" '
-              any(
-                .workflow_runs[];
-                (.id | tostring) == $ID
-                and .head_sha == $SHA
-                and .head_branch == "main"
-                and .status == "completed"
-              )
-            ' <<< "$PERF_RESPONSE" >/dev/null; then
-              echo "Run $TRIGGER_RUN_ID does not belong to anneal-perf.yml for $SOURCE_SHA" \
-                >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-
-            PUBLISH_CONCLUSION="$(
-              gh api --method GET \
-                -H 'X-GitHub-Api-Version: 2022-11-28' \
-                "repos/$REPOSITORY/actions/runs/$TRIGGER_RUN_ID/jobs?per_page=100" \
-                --jq '
-                  [.jobs[]
-                    | select(.name == "Collect and publish performance telemetry")
-                    | .steps[]
-                    | select(.name == "Publish telemetry and dashboard")
-                    | .conclusion]
-                  | first // "missing"
-                '
-            )"
-            echo "- Anneal Performance Tracking: publish=$PUBLISH_CONCLUSION ($(jq -r '.html_url' <<< "$TRIGGER_RUN"))" \
-              >> "$GITHUB_STEP_SUMMARY"
-            if [ "$PUBLISH_CONCLUSION" != "success" ]; then
-              echo "Performance run $TRIGGER_RUN_ID did not publish telemetry; skipping deploy" \
-                >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-          fi
 
           # Coupled to `on.workflow_run.workflows` above. Query by filename so
           # a future run-name collision cannot satisfy this deployment gate.
@@ -205,13 +106,11 @@ jobs:
             exit 0
           fi
 
-          if [ "$TRIGGER_IS_PERF" != "true" ]; then
-            WINNER_RUN_ID="$(jq -r '.id' <<< "$RUN")"
-            if [ "$WINNER_RUN_ID" != "$TRIGGER_RUN_ID" ]; then
-              echo "Run $WINNER_RUN_ID owns deployment for $SOURCE_SHA" \
-                >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+          WINNER_RUN_ID="$(jq -r '.id' <<< "$RUN")"
+          if [ "$WINNER_RUN_ID" != "$TRIGGER_RUN_ID" ]; then
+            echo "Run $WINNER_RUN_ID owns deployment for $SOURCE_SHA" \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
           # A manually rerun workflow retains event `push` even after its
@@ -302,28 +201,6 @@ jobs:
           else
             echo "No benchmark dashboard files found to copy."
           fi
-
-      - name: Install Zola
-        uses: ./.github/actions/install-zola
-
-      - name: Build Anneal landing page
-        # Mount the landing page at `anneal/` within the Rustdoc output so that
-        # it deploys alongside the other sites. Zola refuses to build into an
-        # existing directory, so this fails rather than overwriting anything
-        # that Rustdoc emits there.
-        working-directory: anneal/site
-        env:
-          # Zola templates can read environment variables, so strip GitHub
-          # Actions cache and artifact service credentials.
-          ACTIONS_CACHE_URL: ''
-          ACTIONS_RESULTS_URL: ''
-          ACTIONS_RUNTIME_TOKEN: ''
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-        run: |
-          set -euo pipefail
-          zola build \
-            --base-url "${PAGES_BASE_URL%/}/anneal" \
-            --output-dir "${GITHUB_WORKSPACE}/zerocopy/target/doc/anneal"
 
       - name: Upload Cargo doc output to GitHub Pages
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
