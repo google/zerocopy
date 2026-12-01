@@ -123,3 +123,141 @@ fn sandbox_rejects_broad_prefixes_and_hides_prefix_sibling_files() {
     sibling_hiding::assert_prefix_siblings_hidden(&lean, &real_prefix, &stage, &sym_base);
     make_tree_writable(&sym_base);
 }
+
+#[test]
+fn probe_rejects_bad_prefixes_overlapping_stage_and_supports_unsandboxed() {
+    use cargo_anneal::sandbox::validate_toolchain_mount_dir;
+
+    let lean = fs::canonicalize(installed_lean()).unwrap();
+    let real_prefix = lean_prefix(&lean).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let outer = base.join("outer");
+    let stage = outer.join("stage");
+    let nested = stage.join("nested/prefix");
+    fs::create_dir_all(&nested).unwrap();
+
+    // `SandboxMode::Unsandboxed` succeeds with no confinement backend once
+    // paths canonicalize, while missing Lean or prefix paths fail closed.
+    let unsand =
+        SandboxRuntime::probe(SandboxMode::Unsandboxed, &lean, &real_prefix, &stage).unwrap();
+    assert_eq!(unsand.backend, ActiveSandbox::None);
+    assert!(unsand.bwrap_path.is_none());
+    assert!(!unsand.bwrap_seccomp_active && !unsand.bwrap_disable_userns);
+    assert_eq!(unsand.landlock_abi, 0);
+    assert_eq!(unsand.child_exec_path(), lean);
+    assert!(unsand.toolchain_ro_mounts.is_empty());
+
+    for (bin, pfx, want) in [
+        (base.join("no-lean"), real_prefix.clone(), "cannot canonicalize Lean binary"),
+        (lean.clone(), base.join("no-prefix"), "cannot canonicalize toolchain prefix"),
+        (lean.clone(), nested.clone(), "overlapping staging directory"),
+        (lean.clone(), outer.clone(), "overlapping staging directory"),
+    ] {
+        let err = SandboxRuntime::probe(SandboxMode::PreferBwrapOrLandlock, &bin, &pfx, &stage)
+            .unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (2, "sandbox"), "{err}");
+        assert!(err.message.contains(want), "expected `{want}` in {err}");
+    }
+
+    let chk_mount = |dir: &Path, want: &str| {
+        let err = validate_toolchain_mount_dir(dir, Some(&stage), "toolchain prefix").unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (2, "sandbox"), "{err}");
+        assert!(err.message.contains(want), "expected `{want}` in {err}");
+    };
+    chk_mount(Path::new("rel/prefix"), "refusing non-absolute");
+    chk_mount(Path::new("/nope"), "refusing broad host path");
+    chk_mount(Path::new("/var/tmp"), "refusing broad host path");
+
+    let cwd = fs::canonicalize(env::current_dir().unwrap()).unwrap();
+    let home = env::var_os("HOME").filter(|h| !h.is_empty()).and_then(|h| fs::canonicalize(h).ok());
+    if let Some(p) = cwd.parent().filter(|p| {
+        p.components().count() >= 3
+            && !stage.starts_with(p)
+            && home.as_deref().is_none_or(|h| !h.starts_with(p))
+    }) {
+        chk_mount(p, "encompassing working directory");
+    }
+    if let Some(p) = home
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|p| p.components().count() >= 3 && !stage.starts_with(p) && !cwd.starts_with(p))
+    {
+        chk_mount(p, "encompassing HOME directory");
+    }
+}
+
+#[test]
+fn structural_lib_and_stdlib_validation_enforces_dedicated_trees() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    use cargo_anneal::sandbox::{
+        validate_dedicated_lean_stdlib_dir, validate_dedicated_toolchain_lib_dir,
+    };
+
+    let lean = fs::canonicalize(installed_lean()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let stage = base.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+
+    let mk = |name: &str| {
+        let pfx = base.join(name);
+        let ll = pfx.join("lib/lean");
+        fs::create_dir_all(ll.join("Init")).unwrap();
+        fs::write(ll.join("Init.olean"), b"o").unwrap();
+        pfx
+    };
+
+    // Valid dedicated tree with runtime libs, clang/glibc/cmake/pkgconfig,
+    // nested `Init/detail`, stdlib artifacts, and an intra-root symlink passes.
+    let gl = mk("good").join("lib");
+    let gll = gl.join("lean");
+    for d in [
+        "lean/Init/detail",
+        "lean/cmake",
+        "lean/pkgconfig",
+        "clang/19",
+        "glibc",
+        "cmake",
+        "pkgconfig",
+    ] {
+        fs::create_dir_all(gl.join(d)).unwrap();
+    }
+    for r in "lean/Init/detail/Mod.olean.server lean/Init/Mod.ir lean/Init/Mod.trace \
+              lean/Init/Mod.hash lean/Init/Mod.dll lean/cmake/a.cmake lean/pkgconfig/a.pc \
+              lean/libInit_shared.so.1 libc++.modules.json libcustom.a libfoo.dylib libfoo.la \
+              crt1.o clang/19/lib.a glibc/a.so cmake/a.cmake pkgconfig/a.pc"
+        .split_whitespace()
+    {
+        fs::write(gl.join(r), b"ok").unwrap();
+    }
+    symlink(gll.join("Init/Mod.ir"), gll.join("Init/Link.olean")).unwrap();
+    validate_dedicated_toolchain_lib_dir(&gl, Some(&stage)).unwrap();
+    validate_dedicated_lean_stdlib_dir(&gll, Some(&stage)).unwrap();
+
+    for (n, w, op, rel) in [
+        ("no_id", "missing Init.olean", 'D', "lib/lean/Init"),
+        ("bad_sd", "unexpected directory 1", 'M', "lib/lean/Init/1"),
+        ("loop", "cannot canonicalize toolchain symlink", 'L', "lib/lean/L.olean"),
+        ("sock_ll", "refusing special file", 'U', "lib/lean/sock"),
+        ("sock_l", "refusing special file", 'U', "lib/sock"),
+        ("sock_c", "refusing special file", 'U', "lib/clang/sock"),
+    ] {
+        let pfx = mk(n);
+        let t = pfx.join(rel);
+        match op {
+            'D' => fs::remove_dir_all(&t).unwrap(),
+            'M' => fs::create_dir_all(&t).unwrap(),
+            'L' => symlink(&t, &t).unwrap(),
+            _ => {
+                fs::create_dir_all(t.parent().unwrap()).unwrap();
+                let _sock = UnixListener::bind(&t).unwrap();
+            }
+        }
+        let err = SandboxRuntime::probe(SandboxMode::PreferBwrapOrLandlock, &lean, &pfx, &stage)
+            .unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (2, "sandbox"), "{n}: {err}");
+        assert!(err.message.contains(w), "{n}: expected `{w}`, got: {err}");
+    }
+}
