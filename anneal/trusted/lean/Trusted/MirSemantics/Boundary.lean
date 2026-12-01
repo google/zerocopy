@@ -455,18 +455,20 @@ receipt assumptions).
 Under opt-in `--panic abort` (`p.panicStrategy = .abort`,
 `p.hasLocalPanicHandler = false`), failed safe `Assert`s, admitted
 `core::panicking::{panic, panic_nounwind}` calls (`CoreCallOp.panicAbort`),
-and out-of-bounds `slice::{split_at, split_at_mut}` calls
-(`CoreCallOp.sliceSplitAt` with `mid > len`) terminate cleanly as `.aborted`
-carrying post-mutation `CallerMemory`, so `BodyVerifiedV2` alone permits
-safe-panic aborts; panic-freedom under `--panic abort` requires an explicit
-`EffectMaskV2.noAbort` `SafeContractV2` obligation in `SpecsV2.property`.
-Crates defining a crate-local `#[panic_handler]`
+and safe panics of admitted `core`/`alloc` contracts
+(`execCoreCallOpWithMemOutcome` returning `.panicked`: out-of-bounds slice and
+array ranges and `Vec` indices, `slice::{split_at, split_at_mut}` past length,
+`Option::unwrap` on `None`, and `Vec` capacity overflow) terminate cleanly as
+`.aborted` carrying post-mutation `CallerMemory`, so `BodyVerifiedV2` alone
+permits safe-panic aborts; panic-freedom under `--panic abort` requires an
+explicit `EffectMaskV2.noAbort` `SafeContractV2` obligation in
+`SpecsV2.property`. Crates defining a crate-local `#[panic_handler]`
 (`p.hasLocalPanicHandler = true`) keep failing safe `Assert`s,
-`CoreCallOp.panicAbort` calls, and out-of-bounds `CoreCallOp.sliceSplitAt`
-calls fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
-`.panicAbort` / `.sliceSplitAt` `.aborted` paths with non-empty `callerMem` do
-not yet have a `lean-miri` simulation proof (unlike Profile v1's
-empty-`callerMem` `CanaryD17AssertPanicAbortClaim`). -/
+`CoreCallOp.panicAbort` calls, and safe `core`/`alloc` contract panics
+fail-closed as `.fault .unsupported`. Note that Profile v2 `.assert` /
+`.panicAbort` / `.coreCall` `.aborted` paths with non-empty `callerMem` do not
+yet have a `lean-miri` simulation proof (unlike Profile v1's empty-`callerMem`
+`CanaryD17AssertPanicAbortClaim`). -/
 noncomputable def BodyVerifiedV2 (p : Program) (defId : DefId) (body : Body)
     (safetyPre : Query → Prop) : Prop :=
   getElem? p.bodies defId = some body ∧

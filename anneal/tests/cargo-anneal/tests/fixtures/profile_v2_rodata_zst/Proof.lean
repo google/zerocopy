@@ -110,14 +110,15 @@ private theorem execCoreCallOpWithMem_sliceLen_u8 {m : MemoryState}
     {p : PtrVal} {len : UInt64}
     (hRef : refValidInMem m .shared (.slice (.int .i8 false))
       (.slicePtr p len) = .ok ()) :
-    execCoreCallOpWithMem m .sliceLen
+    execCoreCallOpWithMemOutcome m .sliceLen
       [(.ref .shared (.slice (.int .i8 false)), .slicePtr p len)]
       (.int .isize false) =
       .ok (.scalar
-        ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩,
-        m) := by
-  unfold execCoreCallOpWithMem execAllocCoreCall; dsimp only
-  unfold execCoreCallWithMem; dsimp only
+        ⟨.isize, false, truncateBits .isize (BitVec.ofNat 128 len.toNat)⟩)
+        m := by
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+    execAllocCoreCallInfallible; dsimp only
+  unfold execCoreCallWithMemOutcome; dsimp only
   unfold execCoreCallOp; dsimp only
   rw [ite_bool_false (rfl : (!MirTy.beq (.int .isize false) (.int .isize false)) = false)]
   rw [hRef]

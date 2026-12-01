@@ -168,6 +168,7 @@ const MIR_TOTAL_DAG: &[LeanDagSpec] = &[
             "Trusted.MirSemantics.Layout",
             "Trusted.MirSemantics.Memory",
             "Trusted.MirSemantics.Bytes",
+            "Trusted.MirSemantics.CoreContracts",
         ],
     },
     LeanDagSpec {

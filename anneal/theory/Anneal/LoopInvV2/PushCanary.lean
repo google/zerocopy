@@ -916,16 +916,17 @@ theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
     (hWrVec : writeVecToRef m1 p
       ⟨byteTy, ⟨some bufAid, 0, .isize⟩, cap,
         UInt64.ofNat (curLen.toNat + 1)⟩ = .ok m2) :
-    execCoreCallOpWithMem m .vecPush
-      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok (.unit, m2) := by
+    execCoreCallOpWithMemOutcome m .vecPush
+      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok .unit m2 := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  unfold execCoreCallOpWithMem execAllocCoreCall evalVecPush
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+    evalVecPushOutcome
   dsimp only
   rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
   rw [hRead, layout_byte, hEnc]
-  dsimp only [ensureVecCapacity]
+  dsimp only [ensureVecCapacityOutcome]
   rw [iteF (!Nat.ble curLen.toNat (curLen.toNat + 1))
     (by rw [nat_ble_self_succ]; rfl)]
   rw [iteF (Nat.beq 1 0) rfl]
@@ -935,6 +936,7 @@ theorem evalVecPush_inPlace {m m1 m2 : MemoryState} {p : PtrVal}
   rw [hZ0, Nat.zero_add, Nat.mul_one, hWrBuf]
   dsimp only
   rw [hWrVec]
+  rfl
 
 theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
     {ptr0 : PtrVal} {val : Val} {valBytes : List AllocByte}
@@ -947,19 +949,21 @@ theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
       ⟨m.nextAllocId, 0⟩ 0 valBytes = .ok m3)
     (hWrVec : writeVecToRef m3 p
       ⟨byteTy, ⟨some m.nextAllocId, 0, .isize⟩, 8, 1⟩ = .ok m4) :
-    execCoreCallOpWithMem m .vecPush
-      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok (.unit, m4) := by
+    execCoreCallOpWithMemOutcome m .vecPush
+      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok .unit m4 := by
   have hGrow : vecGrowCap 1 0 1 = some 8 := rfl
   have hL0 : (UInt64.toNat 0) = 0 := rfl
   have hL1 : UInt64.ofNat (0 + 1) = (1 : UInt64) := rfl
   have hC8 : UInt64.ofNat 8 = (8 : UInt64) := rfl
-  unfold execCoreCallOpWithMem execAllocCoreCall evalVecPush
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+    evalVecPushOutcome
   dsimp only
   rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
   rw [hRead, layout_byte, hEnc]
-  dsimp only [ensureVecCapacity, allocHeapBuffer, MemoryState.reserveAllocId]
+  dsimp only [ensureVecCapacityOutcome, allocHeapBuffer,
+    MemoryState.reserveAllocId]
   rw [hL0]
   rw [iteF (!Nat.ble 0 (0 + 1)) rfl]
   rw [iteF (Nat.beq 1 0) rfl]
@@ -975,6 +979,7 @@ theorem evalVecPush_growEmpty {m m3 m4 : MemoryState} {p : PtrVal}
   rw [hL0, Nat.zero_mul, Nat.zero_add, hWrBuf]
   dsimp only
   rw [hC8, hL1, hWrVec]
+  rfl
 
 theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
     {p : PtrVal} {bufAid : AllocId} {cap : UInt64} {newCap : Nat}
@@ -996,18 +1001,19 @@ theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
     (hWrVec : writeVecToRef m4 p
       ⟨byteTy, ⟨some m1.nextAllocId, 0, .isize⟩,
         UInt64.ofNat newCap, UInt64.ofNat (cap.toNat + 1)⟩ = .ok m5) :
-    execCoreCallOpWithMem m .vecPush
-      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok (.unit, m5) := by
+    execCoreCallOpWithMemOutcome m .vecPush
+      [(.ref .mut vecTy, .ptr p), (byteTy, val)] .unit = .ok .unit m5 := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
   have hNz1 : Nat.beq (cap.toNat * 1) 0 = false := by
     rw [Nat.mul_one]; exact hCapNz
-  unfold execCoreCallOpWithMem execAllocCoreCall evalVecPush
+  unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+    evalVecPushOutcome
   dsimp only
   rw [iteF (!MirTy.unit.beq .unit || !MirTy.beq byteTy byteTy) rfl]
   dsimp only
   rw [iteF (!checkValV2 val byteTy) (by rw [hVal]; rfl)]
   rw [hRead, layout_byte, hEnc]
-  dsimp only [ensureVecCapacity]
+  dsimp only [ensureVecCapacityOutcome]
   rw [iteF (!Nat.ble cap.toNat (cap.toNat + 1))
     (by rw [nat_ble_self_succ]; rfl)]
   rw [iteF (Nat.beq 1 0) rfl]
@@ -1028,6 +1034,7 @@ theorem evalVecPush_growCopy {m m1 m3 m4 m5 : MemoryState}
   rw [hZ0, Nat.zero_add, Nat.mul_one, hWrBuf]
   dsimp only
   rw [hWrVec]
+  rfl
 
 /-! ## The Three Pushes of `fill` -/
 
@@ -1051,9 +1058,9 @@ theorem readVec_head {cm : CallerMemory} {R : List Allocation}
 theorem push_inplace {cm : CallerMemory} {R : List Allocation}
     {bid cap i nxt : Nat} (hIds : IdsOk cm R bid nxt) (hi : i < cap)
     (hcap : cap < isizeMaxBytes) :
-    execCoreCallOpWithMem (heapMem cm (hb bid cap i) true R bid cap i nxt)
+    execCoreCallOpWithMemOutcome (heapMem cm (hb bid cap i) true R bid cap i nxt)
         .vecPush (pushArgs cm) .unit =
-      .ok (.unit, heapMem cm (hb bid cap (i + 1)) true R bid cap (i + 1)
+      .ok .unit (heapMem cm (hb bid cap (i + 1)) true R bid cap (i + 1)
         nxt) := by
   have hC := toNat_cap hcap
   have hI : (UInt64.ofNat i).toNat = i :=
@@ -1179,7 +1186,8 @@ theorem evalStepV2_coreCall {p : Program} {body : Body} {bb : BasicBlock}
     (hDst : Trusted.MirSemantics.getElem? locals1 dst.localId =
       some (.immediate ov))
     (hOp : op = .vecPush)
-    (hCall : execCoreCallOpWithMem mem op typedArgs dstTy = .ok (resVal, mem2))
+    (hCall : execCoreCallOpWithMemOutcome mem op typedArgs dstTy =
+      .ok resVal mem2)
     (hWp : writePlaceV2 body.locals locals1 mem2 dst dstTy resVal =
       .ok (locals2, mem3)) :
     evalStepV2 p (stateV2 (frameV2 defId b i l) cm mem) =
@@ -1418,8 +1426,8 @@ theorem fs_b3 (n i : Nat) :
 
 /-- `bb3`: `v.push(7)`, given the effect of the push on the memory. -/
 theorem fs_b5 {m' : MemoryState} {n i : Nat}
-    (hCall : execCoreCallOpWithMem m .vecPush (pushArgs cm) .unit =
-      .ok (.unit, m')) :
+    (hCall : execCoreCallOpWithMemOutcome m .vecPush (pushArgs cm) .unit =
+      .ok .unit m') :
     evalStepV2 fillProg (fst cm m 3 5 (fLocals n i v un .dead .dead
       (iv .unit) (vRef cm) un)) =
     .step (fst cm m' 4 0 (fLocals n i v un .dead .dead (iv .unit) un un)) :=
@@ -1598,8 +1606,8 @@ theorem fs_b4 {cm : CallerMemory} {R : List Allocation} {n bid cap i nxt : Nat}
 
 /-- The first `v.push(7)` allocates a buffer of capacity `8`. -/
 theorem push_first (cm : CallerMemory) :
-    execCoreCallOpWithMem (ms0 cm) .vecPush (pushArgs cm) .unit =
-      .ok (.unit, heapMem cm (hb (sid cm + 1) 8 1) true [] (sid cm + 1) 8 1
+    execCoreCallOpWithMemOutcome (ms0 cm) .vecPush (pushArgs cm) .unit =
+      .ok .unit (heapMem cm (hb (sid cm + 1) 8 1) true [] (sid cm + 1) 8 1
         (sid cm + 2)) := by
   have e : (⟨sid cm + 1 + 1, (cm.allocations ++ [stackA cm nilBytes true]) ++
       [bufA (sid cm + 1) 8 0]⟩ : MemoryState) =
@@ -1629,9 +1637,9 @@ theorem idsOk_grow {cm : CallerMemory} {R : List Allocation} {bid nxt : Nat}
 theorem push_grow {cm : CallerMemory} {R : List Allocation}
     {bid cap nxt : Nat} (hIds : IdsOk cm R bid nxt) (hc1 : 1 ≤ cap)
     (h2 : cap * 2 < isizeMaxBytes) :
-    execCoreCallOpWithMem (heapMem cm (hb bid cap cap) true R bid cap cap nxt)
+    execCoreCallOpWithMemOutcome (heapMem cm (hb bid cap cap) true R bid cap cap nxt)
         .vecPush (pushArgs cm) .unit =
-      .ok (.unit, heapMem cm (hb nxt (grownCap cap) (cap + 1)) true
+      .ok .unit (heapMem cm (hb nxt (grownCap cap) (cap + 1)) true
         (R ++ [retA bid cap]) nxt (grownCap cap) (cap + 1) (nxt + 1)) := by
   have hcap : cap < isizeMaxBytes :=
     Nat.lt_of_le_of_lt (by rw [Nat.mul_two]; exact Nat.le_add_right cap cap) h2
@@ -1994,8 +2002,8 @@ theorem iter_gen {cm : CallerMemory} {stop : State → Prop}
       (fLocals n i v un .dead .dead (iv .unit) un un)) =
       .step (fst cm M1 3 5
         (fLocals n i v' un .dead .dead (iv .unit) (vRef cm) un)))
-    (hCall : execCoreCallOpWithMem M1 .vecPush (pushArgs cm) .unit =
-      .ok (.unit, M2))
+    (hCall : execCoreCallOpWithMemOutcome M1 .vecPush (pushArgs cm) .unit =
+      .ok .unit M2)
     (hStop : stop (fst cm M2 2 0 (fHead n (i + 1) v'))) :
     wpUntilV2 fillProg stop onDone onFault 21 (fst cm M 2 0 (fHead n i v)) := by
   have hi1 : i + 1 < Nat.pow 2 64 := Nat.lt_of_le_of_lt hi hn

@@ -418,9 +418,10 @@ theorem noProvBuf_framed_read {W : AllocId → Prop} {m m' : MemoryState}
 
 /-! ## Part V: `Vec::push` -/
 
-/-- What a successful `ensureVecCapacity` establishes about the bytes of the
-buffer: if the old buffer holds no provenance, neither does the resulting
-one. Which buffer the result names is part of `ensureVecCapacity_inv`. -/
+/-- What a successful `ensureVecCapacityOutcome` establishes about the bytes
+of the buffer: if the old buffer holds no provenance, neither does the
+resulting one. Which buffer the result names is part of
+`ensureVecCapacity_inv`. -/
 @[expose] def GrowNoProv (m m1 : MemoryState) (v v1 : VecModel) : Prop :=
   (∀ b, v.ptr.allocId = some b → NoProvAt m b) →
     ∀ b, v1.ptr.allocId = some b → NoProvAt m1 b
@@ -451,12 +452,12 @@ theorem grow_finish_noProv {m mR m3 m1 : MemoryState} {v v1 : VecModel}
   rw [← hb]
   exact hNP hO
 
-/-- A successful `ensureVecCapacity` establishes `GrowNoProv`. -/
+/-- A successful `ensureVecCapacityOutcome` establishes `GrowNoProv`. -/
 theorem ensureVecCapacity_bytes {m m1 : MemoryState} {lay : LayoutData}
     {v v1 : VecModel} {minCap : Nat} (hFresh : FreshV2 m)
-    (h : ensureVecCapacity m lay v minCap = .ok (m1, v1)) :
+    (h : ensureVecCapacityOutcome m lay v minCap = some (.ok (m1, v1))) :
     GrowNoProv m m1 v v1 := by
-  unfold ensureVecCapacity at h
+  unfold ensureVecCapacityOutcome at h
   cases hA : (!Nat.ble v.len.toNat minCap) with
   | true => rw [iteT _ hA] at h; cases h
   | false =>
@@ -469,6 +470,7 @@ theorem ensureVecCapacity_bytes {m m1 : MemoryState} {lay : LayoutData}
       | false =>
         rw [iteF _ hM] at h
         injection h with h
+        injection h with h
         injection h with hm hv
         subst hm hv
         exact fun hO => hO
@@ -477,6 +479,7 @@ theorem ensureVecCapacity_bytes {m m1 : MemoryState} {lay : LayoutData}
       cases hB : Nat.ble minCap v.cap.toNat with
       | true =>
         rw [iteT _ hB] at h
+        injection h with h
         injection h with h
         injection h with hm hv
         subst hm hv
@@ -487,6 +490,7 @@ theorem ensureVecCapacity_bytes {m m1 : MemoryState} {lay : LayoutData}
         | none => rw [hG] at h; cases h
         | some newCap =>
           rw [hG] at h
+          injection h with h
           dsimp only [retireHeapBuffer] at h
           cases hC0 : Nat.beq (v.len.toNat * lay.size) 0 with
           | true =>
@@ -619,14 +623,14 @@ theorem push_tail_noProv {m2 m' : MemoryState} {elem : MirTy}
 /-- `Vec::push` keeps the buffer provenance-free when the pushed value's
 encoding is, whether it writes in place or reallocates. -/
 theorem push_noProv {m m' : MemoryState} {elem : MirTy} {selfPtr : PtrVal}
-    {v : Val} {aid : AllocId}
-    (h : evalVecPush m elem selfPtr v = .ok m')
+    {v r : Val} {aid : AllocId}
+    (h : evalVecPushOutcome m elem selfPtr v = .ok r m')
     (hV : ∀ E, encodeValV2 profileV2TargetEndian elem v = .ok E →
       NoProvBytes E)
     (hFresh : FreshV2 m) (hAid : selfPtr.allocId = some aid)
     (hN : NoProvBuf m elem ⟨aid, selfPtr.offsetBytes.toNat⟩) :
     NoProvBuf m' elem ⟨aid, selfPtr.offsetBytes.toNat⟩ := by
-  unfold evalVecPush at h
+  unfold evalVecPushOutcome at h
   cases hC : (!checkValV2 v elem) with
   | true => rw [iteT _ hC] at h; cases h
   | false =>
@@ -653,59 +657,64 @@ theorem push_noProv {m m' : MemoryState} {elem : MirTy} {selfPtr : PtrVal}
           have hLt : aid < m.nextAllocId := hFresh aid a0 hA0
           have hO : ∀ b, vm.ptr.allocId = some b → NoProvAt m b :=
             fun b hb a hF => hN _ _ _ b a hLd hb hF
-          cases hEn : ensureVecCapacity m lay vm (vm.len.toNat + 1) with
-          | error k => rw [hEn] at h; cases h
-          | ok r1 =>
-            cases r1 with
-            | mk m1 v1 =>
-              rw [hEn] at h
-              dsimp only at h
-              let ⟨hE1, _, _, _, _, hGP⟩ := ensureVecCapacity_inv hFresh hEn
-              have hGN := ensureVecCapacity_bytes hFresh hEn hO
-              have hNe : ∀ b, v1.ptr.allocId = some b → b ≠ aid := by
-                intro b hb hEq
-                cases hGP with
-                | inl hSame =>
-                  rw [hSame, hEq] at hb
-                  have hNone := noProv_vec_load hA0 (hO aid hb a0 hA0) hLd
-                  rw [hb] at hNone
-                  cases hNone
-                | inr hNew =>
-                  let ⟨b', hb', hLe, _⟩ := hNew
-                  rw [hb, hEq] at hb'
-                  injection hb' with hb'
-                  rw [← hb'] at hLe
-                  exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le hLt hLe)
-              cases hZ : Nat.beq lay.size 0 with
-              | true =>
-                rw [iteT _ hZ] at h
+          cases hEn : ensureVecCapacityOutcome m lay vm (vm.len.toNat + 1) with
+          | none => rw [hEn] at h; cases h
+          | some r0 =>
+            cases r0 with
+            | error k => rw [hEn] at h; cases h
+            | ok r1 =>
+              cases r1 with
+              | mk m1 v1 =>
+                rw [hEn] at h
                 dsimp only at h
-                exact push_tail_noProv hAid hElem hE1 h
-                  (fun b hb => ⟨hNe b hb, hGN b hb⟩)
-              | false =>
-                rw [iteF _ hZ] at h
-                cases hp1 : v1.ptr.allocId with
-                | none => rw [hp1] at h; cases h
-                | some baid =>
-                  rw [hp1] at h
+                let ⟨hE1, _, _, _, _, hGP⟩ := ensureVecCapacity_inv hFresh hEn
+                have hGN := ensureVecCapacity_bytes hFresh hEn hO
+                have hNe : ∀ b, v1.ptr.allocId = some b → b ≠ aid := by
+                  intro b hb hEq
+                  cases hGP with
+                  | inl hSame =>
+                    rw [hSame, hEq] at hb
+                    have hNone := noProv_vec_load hA0 (hO aid hb a0 hA0) hLd
+                    rw [hb] at hNone
+                    cases hNone
+                  | inr hNew =>
+                    let ⟨b', hb', hLe, _⟩ := hNew
+                    rw [hb, hEq] at hb'
+                    injection hb' with hb'
+                    rw [← hb'] at hLe
+                    exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le hLt hLe)
+                cases hZ : Nat.beq lay.size 0 with
+                | true =>
+                  rw [iteT _ hZ] at h
                   dsimp only at h
-                  cases hW : writeBytes m1 ⟨baid, v1.ptr.offsetBytes.toNat +
-                      v1.len.toNat * lay.size⟩ lay.alignLog2 valBytes with
-                  | error k => rw [hW] at h; cases h
-                  | ok m2 =>
-                    rw [hW] at h
+                  exact push_tail_noProv hAid hElem hE1
+                    (unitOutcomeOfExcept_ok h).2
+                    (fun b hb => ⟨hNe b hb, hGN b hb⟩)
+                | false =>
+                  rw [iteF _ hZ] at h
+                  cases hp1 : v1.ptr.allocId with
+                  | none => rw [hp1] at h; cases h
+                  | some baid =>
+                    rw [hp1] at h
                     dsimp only at h
-                    exact push_tail_noProv hAid hElem hE1 h (fun b hb =>
-                      ⟨hNe b hb,
-                        writeBytes_noProvAt hW (fun _ => hV valBytes hE)
-                          (hGN b hb)⟩)
+                    cases hW : writeBytes m1 ⟨baid, v1.ptr.offsetBytes.toNat +
+                        v1.len.toNat * lay.size⟩ lay.alignLog2 valBytes with
+                    | error k => rw [hW] at h; cases h
+                    | ok m2 =>
+                      rw [hW] at h
+                      dsimp only at h
+                      exact push_tail_noProv hAid hElem hE1
+                        (unitOutcomeOfExcept_ok h).2 (fun b hb =>
+                        ⟨hNe b hb,
+                          writeBytes_noProvAt hW (fun _ => hV valBytes hE)
+                            (hGN b hb)⟩)
 
 /-- `push_noProv` for a successful `Vec::push` call. -/
 theorem vecPush_noProv {m m' : MemoryState} {elem valTy dstTy : MirTy}
     {selfPtr : PtrVal} {v r : Val} {aid : AllocId}
-    (h : execCoreCallOpWithMem m .vecPush
+    (h : execCoreCallOpWithMemOutcome m .vecPush
       [(.ref .mut (.vec elem), .ptr selfPtr), (valTy, v)] dstTy =
-      .ok (r, m'))
+      .ok r m')
     (hV : ∀ E, encodeValV2 profileV2TargetEndian elem v = .ok E →
       NoProvBytes E)
     (hFresh : FreshV2 m) (hAid : selfPtr.allocId = some aid)

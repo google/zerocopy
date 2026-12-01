@@ -783,8 +783,9 @@ noncomputable def evalAssertFailure (msg : AssertKind)
 
 /-- Shared abort-termination rule for diverging
 `core::panicking::{panic, panic_nounwind}` calls (`CoreCallOp.panicAbort`) and
-for safe `core` contract panics (`slice::split_at` / `slice::split_at_mut`
-with `mid > len`, via `execSliceSplitAtCall`): terminates cleanly with
+for safe unconditional `core`/`alloc` contract panics
+(`CoreCallOutcome.panicked`
+from `execCoreCallOpWithMemOutcome`): terminates cleanly with
 `.aborted callerMem` iff `hasLocalPanicHandler = false`,
 `panicStrategy = .abort`, and `unwind ≠ .cleanup _`; otherwise fails closed as
 `.fault .unsupported`.
@@ -4424,10 +4425,11 @@ slice, raw-pointer, integer byte-conversion, equality, and `size_of`
 primitives to `execCoreCallOp`. The diverging `.panicAbort` never returns, so
 a returning call fails closed with `.unsupported` (`evalTerminatorV2` handles
 its `target = none` form). Exhaustive matching over `CoreCallOp` ensures new
-constructors cannot silently fall through to the wrong executor. -/
-noncomputable def execCoreCallWithMem (m : MemoryState) (op : CoreCallOp)
-    (args : List (MirTy × Val)) (dstTy : MirTy) :
-    Except FaultKind (Val × MemoryState) :=
+constructors cannot silently fall through to the wrong executor. Safe
+unconditional `CoreContracts` panics return `.panicked`. -/
+noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome :=
   match op with
   | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex | .ptrAdd _ _
@@ -4435,8 +4437,8 @@ noncomputable def execCoreCallWithMem (m : MemoryState) (op : CoreCallOp)
   | .arrayEq _ _
   | .partialEqNe _ =>
     match execCoreCallOp m op args dstTy with
-    | .ok v => .ok (v, m)
-    | .error k => .error k
+    | .ok v => .ok v m
+    | .error k => .fault k
   | .sliceIndexRange _ _ | .sliceIndexRangeFrom _ _ | .sliceIsEmpty _
   | .sliceSplitAt _ _ | .numIsMultipleOf _ _ | .numNextMultipleOf _ _
   | .numDivCeil _ _ | .numCheckedAdd _ _ | .numCheckedMul _ _
@@ -4450,8 +4452,8 @@ noncomputable def execCoreCallWithMem (m : MemoryState) (op : CoreCallOp)
   | .vecWithCapacity _ | .vecLen | .vecPush | .vecResize | .vecExtendFromSlice
   | .vecIndex | .vecIndexMut | .vecDeref | .vecDerefMut | .vecReserve
   | .boxFromVec | .boxDeref | .boxDerefMut | .boxClone | .boxNew _ =>
-    execCoreContractOp m op args dstTy
-  | .panicAbort => .error .unsupported
+    execCoreContractOpOutcome m op args dstTy
+  | .panicAbort => .fault .unsupported
 
 /-- Validate the evaluated `&str` argument of `CoreCallOp.panicAbort`
 (`core::panicking::{panic, panic_nounwind}`) against `m`, requiring a single
@@ -4510,15 +4512,18 @@ noncomputable def validatePanicAbortArgs (m : MemoryState) :
           .ok ()
   | _ => .error .unsupported
 
-/-- Execute a Profile v2 `CoreCallOp` in `m`, returning updated `MemoryState`
-for heap-allocating contracts (`execAllocCoreCall`) and delegating every other
-op to `execCoreCallWithMem`. -/
-noncomputable def execCoreCallOpWithMem (m : MemoryState) (op : CoreCallOp)
-    (args : List (MirTy × Val)) (dstTy : MirTy) :
-    Except FaultKind (Val × MemoryState) :=
-  match execAllocCoreCall m op args dstTy with
+/-- Execute a Profile v2 `CoreCallOp` in `m`, returning `CoreCallOutcome`.
+Heap-allocating contracts go through `execAllocCoreCallOutcome` and every other
+op through `execCoreCallWithMemOutcome`. Safe unconditional panics (`Vec`
+indexing out of bounds, `Vec` capacity overflow, out-of-bounds slice and array
+ranges, `split_at` past length, and `Option::unwrap` on `None`) return
+`.panicked` for `evalTerminatorV2` to dispatch via `evalCorePanicAbort`. -/
+noncomputable def execCoreCallOpWithMemOutcome (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    CoreCallOutcome :=
+  match execAllocCoreCallOutcome m op args dstTy with
   | some res => res
-  | none => execCoreCallWithMem m op args dstTy
+  | none => execCoreCallWithMemOutcome m op args dstTy
 
 /-- Allocation ids of the returning frame's in-memory (`.indirect`) locals,
 which `rustc` deallocates when it pops the frame. -/
@@ -4604,9 +4609,11 @@ A returning `.coreCall op args dst (some target) unwind` validates that `dst`
 is unprojected, typed in `body.locals`, and live in `locals1` after evaluating
 `args` (`none => .fault .unsupported`, `some .dead => .fault .undefined`,
 matching `evalCallV2`, so a dead destination faults UB rather than aborting
-cleanly). A returning `.coreCall (.sliceSplitAt reqMut elem)` whose
-`execSliceSplitAtCall` reports `.panicked` (`mid > len`) then delegates to
-`evalCorePanicAbort` carrying `extractCallerMemory callerMem mem1`.
+cleanly). When `execCoreCallOpWithMemOutcome` reports `.panicked` (a safe
+unconditional `core`/`alloc` contract panic, such as an out-of-bounds slice or
+array range or `Vec` index, `split_at` past length, `Option::unwrap` on `None`,
+or `Vec` capacity overflow), it delegates to `evalCorePanicAbort` carrying
+`extractCallerMemory callerMem mem1`.
 
 Diverging `.coreCall .panicAbort args dst none unwind` validates `dst`
 (`MirTy.never` with a live local slot in `frame.locals`), evaluates `args` via
@@ -4712,30 +4719,17 @@ noncomputable def evalTerminatorV2 (body : Body) (bb : BasicBlock)
           | none => .fault .unsupported
           | some .dead => .fault .undefined
           | some _ =>
-            match op with
-            | .sliceSplitAt reqMut elem =>
-              match execSliceSplitAtCall mem1 reqMut elem typedArgs dstTy with
-              | .ok resVal mem1' =>
-                match writePlaceV2 body.locals locals1 mem1' dst dstTy
-                    resVal with
-                | .error k => .fault k
-                | .ok (locals2, mem2) =>
-                  jumpToBlock { frame with locals := locals2 } mem2 callerMem
-                    target
-              | .panicked =>
-                evalCorePanicAbort panicStrategy unwind
-                  (extractCallerMemory callerMem mem1) hasLocalPanicHandler
-              | .fault k => .fault k
-            | _ =>
-              match execCoreCallOpWithMem mem1 op typedArgs dstTy with
+            match execCoreCallOpWithMemOutcome mem1 op typedArgs dstTy with
+            | .fault k => .fault k
+            | .panicked =>
+              evalCorePanicAbort panicStrategy unwind
+                (extractCallerMemory callerMem mem1) hasLocalPanicHandler
+            | .ok resVal mem2 =>
+              match writePlaceV2 body.locals locals1 mem2 dst dstTy resVal with
               | .error k => .fault k
-              | .ok (resVal, mem2) =>
-                match writePlaceV2 body.locals locals1 mem2 dst dstTy
-                    resVal with
-                | .error k => .fault k
-                | .ok (locals2, mem3) =>
-                  jumpToBlock { frame with locals := locals2 } mem3 callerMem
-                    target
+              | .ok (locals2, mem3) =>
+                jumpToBlock { frame with locals := locals2 } mem3 callerMem
+                  target
   | .coreCall .panicAbort args dst none unwind =>
     if !dst.projection.isEmpty then
       .fault .unsupported

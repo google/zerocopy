@@ -919,6 +919,56 @@ private theorem writePlaceV2_local_live {bodyLocals : List MirTy}
       | immediate _ | indirect _ | partialTuple _ =>
         exact ⟨_, rfl, by intro h; cases h⟩
 
+/-- Fixture-local `Except` projection over `CoreCallOutcome`. -/
+private noncomputable def coreOutcomeToExcept :
+    CoreCallOutcome → Except FaultKind (Val × MemoryState)
+  | .ok v m => .ok (v, m)
+  | .panicked => .error corePanicTrap
+  | .fault k => .error k
+
+/-- Fixture-local `Except` projection over `execCoreCallOpWithMemOutcome`. -/
+private noncomputable def execCoreCallOpWithMem (m : MemoryState)
+    (op : CoreCallOp) (args : List (MirTy × Val)) (dstTy : MirTy) :
+    Except FaultKind (Val × MemoryState) :=
+  coreOutcomeToExcept (execCoreCallOpWithMemOutcome m op args dstTy)
+
+/-- A `CoreCallOutcome` whose `Except` projection is `.ok (v, m)` is
+`.ok v m`. -/
+private theorem coreOutcome_eq_ok {o : CoreCallOutcome} {v : Val}
+    {m : MemoryState} (h : coreOutcomeToExcept o = .ok (v, m)) :
+    o = .ok v m := by
+  cases o <;> unfold coreOutcomeToExcept at h <;> cases h <;> rfl
+
+/-- `CoreCallOutcome.ofExcept` round-trips through `coreOutcomeToExcept`. -/
+private theorem coreOutcome_toExcept_ofExcept
+    (e : Except FaultKind (Val × MemoryState)) :
+    coreOutcomeToExcept (CoreCallOutcome.ofExcept e) = e := by
+  cases e with
+  | error k => rfl
+  | ok r => cases r; rfl
+
+/-- An allocation call without a modeled panic path returns the result of
+`execAllocCoreCallInfallible`. -/
+private theorem execCoreCallOpWithMem_eq_allocInfallible {m : MemoryState}
+    {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy}
+    {e : Except FaultKind (Val × MemoryState)}
+    (hO : execAllocCoreCallOutcome m op args dstTy =
+      match execAllocCoreCallInfallible m op args dstTy with
+      | some res => some (CoreCallOutcome.ofExcept res)
+      | none => none)
+    (h : execAllocCoreCallInfallible m op args dstTy = some e) :
+    execCoreCallOpWithMem m op args dstTy = e := by
+  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
+  rw [hO, h]; exact coreOutcome_toExcept_ofExcept e
+
+/-- An allocation call whose outcome is `.ok v m'` returns `.ok (v, m')`. -/
+private theorem execCoreCallOpWithMem_eq_allocOutcome {m m' : MemoryState}
+    {op : CoreCallOp} {args : List (MirTy × Val)} {dstTy : MirTy} {v : Val}
+    (h : execAllocCoreCallOutcome m op args dstTy = some (.ok v m')) :
+    execCoreCallOpWithMem m op args dstTy = .ok (v, m') := by
+  unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
+  rw [h]; rfl
+
 private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
     {mem mem2 mem3 : MemoryState} {cm : CallerMemory} {body : Body}
     {bb : BasicBlock} {op : CoreCallOp} {args : List Operand} {dst : Place}
@@ -946,26 +996,15 @@ private theorem evalStepV2_coreCall {p : Program} {frame : FrameState}
   rw [evalStepV2_term rfl hB hBB hEnd (by rw [hTerm])]
   unfold evalTerminatorV2; rw [hTerm]; dsimp only
   rw [ite_bool_false (!dst.projection.isEmpty) (by rw [hNoProj]; rfl)]
+  have hCall' : execCoreCallOpWithMemOutcome mem op typedArgs dstTy =
+      .ok resVal mem2 := coreOutcome_eq_ok hCall
   rw [hTy]; dsimp only; rw [hArgs]; dsimp only
   let ⟨slot, hSlot, hNeDead⟩ := writePlaceV2_local_live hNoProj hWp
   rw [hSlot]
   cases slot with
   | dead => exact False.elim (hNeDead rfl)
   | immediate _ | indirect _ | partialTuple _ =>
-    dsimp only
-    cases op
-    case sliceSplitAt reqMut elem =>
-      have hC : execSliceSplitAtCall mem reqMut elem typedArgs dstTy =
-          .ok resVal mem2 := by
-        unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-          execCoreContractOp at hCall
-        dsimp only at hCall
-        cases h : execSliceSplitAtCall mem reqMut elem typedArgs dstTy with
-        | ok v m' => rw [h] at hCall; cases hCall; rfl
-        | panicked => rw [h] at hCall; cases hCall
-        | fault k => rw [h] at hCall; cases hCall
-      dsimp only; rw [hC]; dsimp only; rw [hWp]; rfl
-    all_goals (dsimp only; rw [hCall]; dsimp only; rw [hWp]; rfl)
+    dsimp only; rw [hCall']; dsimp only; rw [hWp]; rfl
 
 private theorem evalStepV2_storageDead_indirect {p : Program}
     {frame : FrameState} {mem mem1 : MemoryState} {cm : CallerMemory}
@@ -1012,14 +1051,15 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
        (.int .i8 false, val)]
       .unit = .ok (.unit, m2) := by
   have hZ0 : UInt64.toNat 0 = 0 := rfl
-  unfold execCoreCallOpWithMem execAllocCoreCall evalVecPush
-  dsimp only
+  refine execCoreCallOpWithMem_eq_allocOutcome ?_
+  unfold execAllocCoreCallOutcome evalVecPushOutcome
+  try dsimp only
   rw [ite_bool_false (!MirTy.unit.beq .unit ||
       !MirTy.beq (.int .i8 false) (.int .i8 false)) rfl]
-  dsimp only
+  try dsimp only
   rw [ite_bool_false (!checkValV2 val (.int .i8 false)) (by rw [hVal]; rfl)]
   rw [hRead, layoutOfTyV2_u8, hEnc]
-  dsimp only [ensureVecCapacity]
+  dsimp only [ensureVecCapacityOutcome]
   rw [ite_bool_false (!Nat.ble curLen.toNat (curLen.toNat + 1))
     (by rw [hLe1]; rfl)]
   rw [ite_bool_false (Nat.beq 1 0) rfl]
@@ -1027,6 +1067,7 @@ private theorem evalVecPush_u8_inBounds {m m1 m2 : MemoryState}
   dsimp only
   rw [ite_bool_false (Nat.beq 1 0) rfl]
   rw [hZ0, Nat.zero_add, Nat.mul_one, hWrBuf]; dsimp only; rw [hWrVec]
+  rfl
 
 
 private theorem evalVecLen_u8 {m : MemoryState} {reqMut : Mutability}
@@ -1038,10 +1079,11 @@ private theorem evalVecLen_u8 {m : MemoryState} {reqMut : Mutability}
       [(.ref reqMut (.vec (.int .i8 false)),
           .ptr ⟨some vecAid, UInt64.ofNat 0, .isize⟩)]
       (.int .isize false) = .ok (usizeScalarVal len.toNat, m) := by
-  unfold execCoreCallOpWithMem execAllocCoreCall evalVecLen
-  dsimp only
+  refine execCoreCallOpWithMem_eq_allocInfallible rfl ?_
+  unfold execAllocCoreCallInfallible evalVecLen
+  try dsimp only
   rw [ite_bool_false (!MirTy.beq (.int .isize false) (.int .isize false)) rfl]
-  dsimp only; rw [hRead]
+  (try dsimp only); rw [hRead]
 
 private theorem evalStepV2_return_imm {p : Program} {frame : FrameState}
     {mem : MemoryState} {cm : CallerMemory} {body : Body} {bb : BasicBlock}
@@ -1393,7 +1435,8 @@ private theorem tr_withCap (cm : CallerMemory) :
       (.vec (.int .i8 false)) =
       .ok (.vec ⟨some (nid + 0), 0, .isize⟩ 1 0,
         ⟨nid + 1, cm.allocations ++ [aBuf nid .uninit true]⟩) := by
-    unfold execCoreCallOpWithMem execAllocCoreCall evalVecWithCapacity
+    unfold execCoreCallOpWithMem execCoreCallOpWithMemOutcome
+      execAllocCoreCallOutcome evalVecWithCapacityOutcome
     rfl
   exact evalStepV2_coreCall rfl rfl rfl rfl rfl rfl rfl hCall
     (writePlaceV2_imm_ok rfl rfl rfl)

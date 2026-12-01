@@ -5376,8 +5376,8 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
         // optional overflow checks, so the receipt must say so.
         assumptions.push(if request.compilation.overflow_checks {
             "--panic abort models failed non-optional safe assertions, admitted \
-             core::panicking calls, out-of-bounds slice::{split_at, split_at_mut} \
-             calls, and, under --overflow-checks, failed overflow checks as .aborted, \
+             core::panicking calls, safe panics of admitted core/alloc contracts, \
+             and, under --overflow-checks, failed overflow checks as .aborted, \
              meaning control entered the panic runtime and never returns to the caller; \
              panic hooks and handlers (including downstream #![no_std] binary \
              #[panic_handler]s) are unverified and may abort or diverge, and only \
@@ -5386,8 +5386,8 @@ fn run<Out: std::io::Write + Send, ErrOut: std::io::Write + Send>(
                 .to_owned()
         } else {
             "--panic abort models failed non-optional safe assertions, admitted \
-             core::panicking calls, and out-of-bounds slice::{split_at, split_at_mut} \
-             calls as .aborted, meaning control entered the panic runtime and never \
+             core::panicking calls, and safe panics of admitted core/alloc contracts \
+             as .aborted, meaning control entered the panic runtime and never \
              returns to the caller; panic hooks and handlers (including downstream \
              #![no_std] binary #[panic_handler]s) are unverified and may abort or \
              diverge, and only caller-memory effects before the panic are modeled"

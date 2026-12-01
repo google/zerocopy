@@ -829,23 +829,26 @@ private theorem body1_ok (q : Query)
       | Except.error k => StepResult.fault k
       | Except.ok (val, locals1, mem1) => _) = _
     rw [hRv]; rfl
-  have hCallEq : execCoreCallOpWithMem m2 (.refIntPartialEq .i32 false false)
+  have hCallEq : execCoreCallOpWithMemOutcome m2
+      (.refIntPartialEq .i32 false false)
       [(.ref .shared (.ref .shared (.int .i32 false)),
           .ptr ⟨some nid, 0, .isize⟩),
        (.ref .shared (.ref .shared (.int .i32 false)),
           .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool =
-      .ok (.bool eqB, m2) := by
-    unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-      execCoreCallOp execCoreContractOp
-    change (if false = true then Except.error FaultKind.unsupported else
-      match loadRefIntV2 m2 .i32 false ⟨some nid, 0, .isize⟩,
-          loadRefIntV2 m2 .i32 false ⟨some (nid + 1), 0, .isize⟩ with
-      | Except.error k, _ => Except.error k
-      | _, Except.error k => Except.error k
-      | Except.ok v1, Except.ok v2 =>
-        match evalBinOp .eq v1 v2 with
-        | Except.error k => Except.error k
-        | Except.ok res => Except.ok (res, m2)) = _
+      .ok (.bool eqB) m2 := by
+    unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+      execAllocCoreCallInfallible execCoreCallWithMemOutcome
+      execCoreContractOpOutcome execCoreContractOpInfallible
+    change CoreCallOutcome.ofExcept
+      (if false = true then Except.error FaultKind.unsupported else
+        match loadRefIntV2 m2 .i32 false ⟨some nid, 0, .isize⟩,
+            loadRefIntV2 m2 .i32 false ⟨some (nid + 1), 0, .isize⟩ with
+        | Except.error k, _ => Except.error k
+        | _, Except.error k => Except.error k
+        | Except.ok v1, Except.ok v2 =>
+          match evalBinOp .eq v1 v2 with
+          | Except.error k => Except.error k
+          | Except.ok res => Except.ok (res, m2)) = _
     rw [hLoadRef1, hLoadRef2]; dsimp only; rw [hEqEval]; rfl
   have hStepCallEq :
       evalStepV2 p
@@ -863,13 +866,15 @@ private theorem body1_ok (q : Query)
     unfold evalStepV2 evalTerminatorV2
     dsimp only [p, entryProgForBody, Captured.program, Captured.body_1,
       Trusted.MirSemantics.getElem?, List.length, Nat.beq]
-    change (match execCoreCallOpWithMem m2 (.refIntPartialEq .i32 false false)
+    change (match execCoreCallOpWithMemOutcome m2
+        (.refIntPartialEq .i32 false false)
         [(.ref .shared (.ref .shared (.int .i32 false)),
             .ptr ⟨some nid, 0, .isize⟩),
          (.ref .shared (.ref .shared (.int .i32 false)),
             .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool with
-      | Except.error k => StepResult.fault k
-      | Except.ok (resVal, mem2) => _) = _
+      | .fault k => StepResult.fault k
+      | .panicked => _
+      | .ok resVal mem2 => _) = _
     rw [hCallEq]; rfl
   have hStepReRef1 :
       evalStepV2 p
@@ -957,23 +962,26 @@ private theorem body1_ok (q : Query)
       | Except.error k => StepResult.fault k
       | Except.ok (val, locals1, mem1) => _) = _
     rw [hRv]; rfl
-  have hCallNe : execCoreCallOpWithMem m2 (.refIntPartialEq .i32 false true)
+  have hCallNe : execCoreCallOpWithMemOutcome m2
+      (.refIntPartialEq .i32 false true)
       [(.ref .shared (.ref .shared (.int .i32 false)),
           .ptr ⟨some nid, 0, .isize⟩),
        (.ref .shared (.ref .shared (.int .i32 false)),
           .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool =
-      .ok (.bool (!eqB), m2) := by
-    unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-      execCoreCallOp execCoreContractOp
-    change (if false = true then Except.error FaultKind.unsupported else
-      match loadRefIntV2 m2 .i32 false ⟨some nid, 0, .isize⟩,
-          loadRefIntV2 m2 .i32 false ⟨some (nid + 1), 0, .isize⟩ with
-      | Except.error k, _ => Except.error k
-      | _, Except.error k => Except.error k
-      | Except.ok v1, Except.ok v2 =>
-        match evalBinOp .ne v1 v2 with
-        | Except.error k => Except.error k
-        | Except.ok res => Except.ok (res, m2)) = _
+      .ok (.bool (!eqB)) m2 := by
+    unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+      execAllocCoreCallInfallible execCoreCallWithMemOutcome
+      execCoreContractOpOutcome execCoreContractOpInfallible
+    change CoreCallOutcome.ofExcept
+      (if false = true then Except.error FaultKind.unsupported else
+        match loadRefIntV2 m2 .i32 false ⟨some nid, 0, .isize⟩,
+            loadRefIntV2 m2 .i32 false ⟨some (nid + 1), 0, .isize⟩ with
+        | Except.error k, _ => Except.error k
+        | _, Except.error k => Except.error k
+        | Except.ok v1, Except.ok v2 =>
+          match evalBinOp .ne v1 v2 with
+          | Except.error k => Except.error k
+          | Except.ok res => Except.ok (res, m2)) = _
     rw [hLoadRef1, hLoadRef2]; dsimp only; rw [hNeEval]; rfl
   have hStepCallNe :
       evalStepV2 p
@@ -991,13 +999,15 @@ private theorem body1_ok (q : Query)
     unfold evalStepV2 evalTerminatorV2
     dsimp only [p, entryProgForBody, Captured.program, Captured.body_1,
       Trusted.MirSemantics.getElem?, List.length, Nat.beq]
-    change (match execCoreCallOpWithMem m2 (.refIntPartialEq .i32 false true)
+    change (match execCoreCallOpWithMemOutcome m2
+        (.refIntPartialEq .i32 false true)
         [(.ref .shared (.ref .shared (.int .i32 false)),
             .ptr ⟨some nid, 0, .isize⟩),
          (.ref .shared (.ref .shared (.int .i32 false)),
             .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool with
-      | Except.error k => StepResult.fault k
-      | Except.ok (resVal, mem2) => _) = _
+      | .fault k => StepResult.fault k
+      | .panicked => _
+      | .ok resVal mem2 => _) = _
     rw [hCallNe]; rfl
   have hChain : RunsV2 p
       (fun o => o = .returned ⟨.tuple [.bool eqB, .bool (!eqB)], q.callerMem⟩)
@@ -1322,18 +1332,21 @@ private theorem body2_ok (q : Query)
       | Except.error k => StepResult.fault k
       | Except.ok (val, locals1, mem1) => _) = _
     rw [hRv]; rfl
-  have hCallEq : execCoreCallOpWithMem m2 (.unitPartialEq false)
+  have hCallEq : execCoreCallOpWithMemOutcome m2 (.unitPartialEq false)
       [(.ref .shared .unit, .ptr ⟨some nid, 0, .isize⟩),
        (.ref .shared .unit, .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool =
-      .ok (.bool true, m2) := by
-    unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-      execCoreCallOp execCoreContractOp
-    change (if false = true then Except.error FaultKind.unsupported else
-      match refValidInMem m2 .shared .unit (.ptr ⟨some nid, 0, .isize⟩),
-          refValidInMem m2 .shared .unit (.ptr ⟨some (nid + 1), 0, .isize⟩) with
-      | Except.error k, _ => Except.error k
-      | _, Except.error k => Except.error k
-      | Except.ok (), Except.ok () => Except.ok (Val.bool true, m2)) = _
+      .ok (.bool true) m2 := by
+    unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+      execAllocCoreCallInfallible execCoreCallWithMemOutcome
+      execCoreContractOpOutcome execCoreContractOpInfallible
+    change CoreCallOutcome.ofExcept
+      (if false = true then Except.error FaultKind.unsupported else
+        match refValidInMem m2 .shared .unit (.ptr ⟨some nid, 0, .isize⟩),
+            refValidInMem m2 .shared .unit
+              (.ptr ⟨some (nid + 1), 0, .isize⟩) with
+        | Except.error k, _ => Except.error k
+        | _, Except.error k => Except.error k
+        | Except.ok (), Except.ok () => Except.ok (Val.bool true, m2)) = _
     rw [hRef1_m2, hRef2_m2]; rfl
   have hStepCallEq :
       evalStepV2 p
@@ -1351,11 +1364,12 @@ private theorem body2_ok (q : Query)
     unfold evalStepV2 evalTerminatorV2
     dsimp only [p, entryProgForBody, Captured.program, Captured.body_2,
       Trusted.MirSemantics.getElem?, List.length, Nat.beq]
-    change (match execCoreCallOpWithMem m2 (.unitPartialEq false)
+    change (match execCoreCallOpWithMemOutcome m2 (.unitPartialEq false)
         [(.ref .shared .unit, .ptr ⟨some nid, 0, .isize⟩),
          (.ref .shared .unit, .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool with
-      | Except.error k => StepResult.fault k
-      | Except.ok (resVal, mem2) => _) = _
+      | .fault k => StepResult.fault k
+      | .panicked => _
+      | .ok resVal mem2 => _) = _
     rw [hCallEq]; rfl
   have hStepReRef1 :
       evalStepV2 p
@@ -1437,18 +1451,21 @@ private theorem body2_ok (q : Query)
       | Except.error k => StepResult.fault k
       | Except.ok (val, locals1, mem1) => _) = _
     rw [hRv]; rfl
-  have hCallNe : execCoreCallOpWithMem m2 (.unitPartialEq true)
+  have hCallNe : execCoreCallOpWithMemOutcome m2 (.unitPartialEq true)
       [(.ref .shared .unit, .ptr ⟨some nid, 0, .isize⟩),
        (.ref .shared .unit, .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool =
-      .ok (.bool false, m2) := by
-    unfold execCoreCallOpWithMem execAllocCoreCall execCoreCallWithMem
-      execCoreCallOp execCoreContractOp
-    change (if false = true then Except.error FaultKind.unsupported else
-      match refValidInMem m2 .shared .unit (.ptr ⟨some nid, 0, .isize⟩),
-          refValidInMem m2 .shared .unit (.ptr ⟨some (nid + 1), 0, .isize⟩) with
-      | Except.error k, _ => Except.error k
-      | _, Except.error k => Except.error k
-      | Except.ok (), Except.ok () => Except.ok (Val.bool false, m2)) = _
+      .ok (.bool false) m2 := by
+    unfold execCoreCallOpWithMemOutcome execAllocCoreCallOutcome
+      execAllocCoreCallInfallible execCoreCallWithMemOutcome
+      execCoreContractOpOutcome execCoreContractOpInfallible
+    change CoreCallOutcome.ofExcept
+      (if false = true then Except.error FaultKind.unsupported else
+        match refValidInMem m2 .shared .unit (.ptr ⟨some nid, 0, .isize⟩),
+            refValidInMem m2 .shared .unit
+              (.ptr ⟨some (nid + 1), 0, .isize⟩) with
+        | Except.error k, _ => Except.error k
+        | _, Except.error k => Except.error k
+        | Except.ok (), Except.ok () => Except.ok (Val.bool false, m2)) = _
     rw [hRef1_m2, hRef2_m2]; rfl
   have hStepCallNe :
       evalStepV2 p
@@ -1466,11 +1483,12 @@ private theorem body2_ok (q : Query)
     unfold evalStepV2 evalTerminatorV2
     dsimp only [p, entryProgForBody, Captured.program, Captured.body_2,
       Trusted.MirSemantics.getElem?, List.length, Nat.beq]
-    change (match execCoreCallOpWithMem m2 (.unitPartialEq true)
+    change (match execCoreCallOpWithMemOutcome m2 (.unitPartialEq true)
         [(.ref .shared .unit, .ptr ⟨some nid, 0, .isize⟩),
          (.ref .shared .unit, .ptr ⟨some (nid + 1), 0, .isize⟩)] .bool with
-      | Except.error k => StepResult.fault k
-      | Except.ok (resVal, mem2) => _) = _
+      | .fault k => StepResult.fault k
+      | .panicked => _
+      | .ok resVal mem2 => _) = _
     rw [hCallNe]; rfl
   have hChain : RunsV2 p
       (fun o => o = .returned ⟨.tuple [.bool true, .bool false], q.callerMem⟩)
