@@ -171,3 +171,93 @@ fn assert_untainted_receipt(name: &str, value: &Value, output: &Output, expected
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsStr, panic::catch_unwind};
+
+    use super::*;
+
+    fn dummy_tools(cli: PathBuf) -> Tools {
+        Tools { cli, capture: "/c".into(), lean: "/l".into(), sysroot: "/s".into() }
+    }
+
+    fn clean_receipt() -> Value {
+        json!({
+            "schema_version": 3, "taint_reasons": [], "status": "Verified",
+            "audit": {
+                "exactType": true, "replay": true,
+                "axioms": ["propext", "Classical.choice", "Quot.sound"]
+            }
+        })
+    }
+
+    #[test]
+    fn override_and_required_file_resolve_or_panic() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(override_path("CARGO_MANIFEST_DIR").as_ref(), Some(&manifest));
+        assert_eq!(override_path("ANNEAL_AIPCC_E2E_UNSET_VAR"), None);
+        assert_eq!(
+            first_override(&["ANNEAL_AIPCC_E2E_UNSET_VAR", "CARGO_MANIFEST_DIR"]),
+            Some(manifest)
+        );
+        assert_eq!(first_override(&["ANNEAL_AIPCC_E2E_UNSET_VAR"]), None);
+
+        let tmp = TempDir::new().expect("tempdir");
+        fs::create_dir(tmp.path().join("sub")).expect("create sub");
+        let file = tmp.path().join("tool.bin");
+        fs::write(&file, b"ok").expect("write file");
+        let canon = fs::canonicalize(&file).expect("canonicalize file");
+        assert_eq!(required_file(tmp.path().join("sub/../tool.bin"), "tool", "VAR"), canon);
+        assert!(catch_unwind(|| required_file(tmp.path().join("missing"), "tool", "V")).is_err());
+        assert!(catch_unwind(|| required_file(tmp.path().join("sub"), "dir", "V")).is_err());
+    }
+
+    #[test]
+    fn verify_command_sets_expected_program_and_flags() {
+        let cmd = dummy_tools("/b/cli".into()).verify_command();
+        assert_eq!(cmd.get_program(), Path::new("/b/cli"));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        let expected =
+            ["verify", "--format", "json", "--capture", "/c", "--lean", "/l", "--sysroot", "/s"];
+        assert_eq!(args, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assert_untainted_receipt_accepts_clean_and_rejects_mutations() {
+        use std::os::unix::process::ExitStatusExt;
+        let output_with = |raw: i32| Output {
+            status: std::process::ExitStatus::from_raw(raw),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let ok_out = output_with(0);
+        assert_untainted_receipt("ok", &clean_receipt(), &ok_out, "Verified");
+        let mut minimal = clean_receipt();
+        minimal.as_object_mut().unwrap().remove("taint_reasons");
+        minimal["audit"]["axioms"] = json!([]);
+        assert_untainted_receipt("minimal", &minimal, &ok_out, "Verified");
+
+        let rejects = |v, out: &Output| {
+            catch_unwind(|| assert_untainted_receipt("mut", &v, out, "Verified")).is_err()
+        };
+        assert!(rejects(clean_receipt(), &output_with(1 << 8)));
+        assert!(rejects(clean_receipt(), &output_with(9)));
+        let mutators: [fn(&mut Value); 8] = [
+            |v| v["schema_version"] = json!(2),
+            |v| v["tainted"] = json!(true),
+            |v| v["taint_reasons"] = json!(["unpinned"]),
+            |v| v["status"] = json!("Failed"),
+            |v| v["audit"]["exactType"] = json!(false),
+            |v| v["audit"]["replay"] = json!(false),
+            |v| v["audit"]["axioms"] = json!(["propext", "Lean.ofReduceBool"]),
+            |v| v["audit"]["axioms"] = json!("bad"),
+        ];
+        for mutate in mutators {
+            let mut mutated = clean_receipt();
+            mutate(&mut mutated);
+            assert!(rejects(mutated, &ok_out));
+        }
+    }
+}
