@@ -217,3 +217,61 @@ pub(in crate::mir_eval_adapter) fn parse_mir_eval_output_with_fuel_and_shape(
         entry_mem_digest,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::outcome::TraceVal;
+
+    fn parse(code: Option<i32>, json: &str, exp: Option<usize>) -> AuthorityRunResult {
+        parse_mir_eval_output_with_fuel_and_shape(code, json, " err ", 77, 12, None, exp)
+    }
+
+    fn ret_v(v: &str, extra: &str) -> String {
+        format!(
+            r#"{{"outcome":{{"kind":"returned","value":{{"kind":"returned","ret":{v}}}}}{extra}}}"#
+        )
+    }
+    const UNW: &str = r#"{"outcome":{"kind":"returned","value":{"kind":"unwound"}}}"#;
+
+    #[test]
+    fn returned_unwound_aborted_and_out_of_fuel_outcomes_match_protocol() {
+        let r = parse(
+            Some(0),
+            &ret_v(r#"{"kind":"unit"}"#, r#","boundary_slots":[[1],[16]]"#),
+            Some(1),
+        );
+        assert!(r.tool_error.is_none() && !r.post_only_mem_digest && r.elapsed_ms == 12);
+        assert_eq!(r.raw_diagnostics, " err ");
+        assert_eq!(r.entry_mem_digest, Some(compute_boundary_mem_digest(&[vec![Some(1)]])));
+        assert!(matches!(r.outcome, TerminalOutcome::Returned { ret: TraceVal::Unit, .. }));
+        let o = parse(Some(0), &ret_v(r#"{"kind":"bytes","value":null}"#, ""), None);
+        assert!(o.tool_error.is_none());
+        assert!(matches!(o.outcome, TerminalOutcome::CaptureRefused { .. }));
+        let u = parse(Some(0), UNW, None);
+        assert!(u.post_only_mem_digest && matches!(u.outcome, TerminalOutcome::Unwound { .. }));
+        let a = parse(Some(4), r#"{"outcome":{"kind":"aborted","value":null}}"#, None);
+        assert!(a.post_only_mem_digest && matches!(a.outcome, TerminalOutcome::Aborted { .. }));
+        let oof = parse(Some(3), r#"{"outcome":{"kind":"out_of_fuel"}}"#, None);
+        assert_eq!(oof.outcome, TerminalOutcome::Diverged { fuel: 77 });
+    }
+
+    #[test]
+    fn exit_code_mismatch_bad_exit_and_malformed_json_return_tool_error() {
+        let bad = parse(Some(1), "", None).tool_error.unwrap();
+        assert!(bad.contains("unexpected exit code") && bad.contains("err"));
+        assert!(parse(None, "", None).tool_error.unwrap().contains("unexpected exit code"));
+        assert!(parse(Some(0), "{bad", None).tool_error.unwrap().contains("malformed JSON"));
+        let ret_u = ret_v(r#"{"kind":"unit"}"#, "");
+        for (code, json, needle) in [
+            (Some(3), ret_u.as_str(), "Returned JSON"),
+            (Some(2), UNW, "Unwound JSON"),
+            (Some(0), r#"{"outcome":{"kind":"aborted","value":null}}"#, "Aborted JSON"),
+            (Some(0), r#"{"outcome":{"kind":"out_of_fuel"}}"#, "OutOfFuel JSON"),
+        ] {
+            assert!(parse(code, json, None).tool_error.unwrap().contains(needle), "{needle}");
+        }
+        let bs = parse(Some(0), &ret_v(r#"{"kind":"unit"}"#, r#","boundary_slots":[]"#), Some(3));
+        assert!(bs.tool_error.is_some());
+    }
+}
