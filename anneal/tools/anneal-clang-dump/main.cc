@@ -38,6 +38,12 @@
 // lowerer can materialize it as an explicit call. Fields that only C++ needs
 // are emitted only for C++ translation units, so C output is unchanged.
 
+// An optional `--tsa-hints-output=<path>` sidecar exports Clang Thread Safety
+// Analysis (TSA) lexical hints as a separate, explicitly untrusted JSON file
+// for proof-skeleton synthesis. TSA hints are never written into `RawCppBundle`
+// (`--output`) and never alter any byte of the emitted bundle.
+
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -45,6 +51,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -73,6 +80,7 @@
 #include "clang/Tooling/CommonOptionsParser.h"
 #include "clang/Tooling/Tooling.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -110,7 +118,16 @@ llvm::cl::opt<std::string> OutputOpt(
     llvm::cl::value_desc("path"), llvm::cl::init("-"),
     llvm::cl::cat(DumpCategory));
 
+llvm::cl::opt<std::string> TsaHintsOutputOpt(
+    "tsa-hints-output",
+    llvm::cl::desc("Optional output path for untrusted Clang TSA lexical hints "
+                   "sidecar JSON (disabled when empty; never written into "
+                   "RawCppBundle)."),
+    llvm::cl::value_desc("path"), llvm::cl::init(""),
+    llvm::cl::cat(DumpCategory));
+
 constexpr int64_t kSchemaVersion = 1;
+constexpr int64_t kTsaHintsSchemaVersion = 1;
 
 // Mirrors CodeGen's `TypeHasMayAlias`: a type may alias anything if its tag
 // declaration or any typedef in its sugar chain carries `may_alias`.
@@ -173,6 +190,19 @@ class BundleBuilder {
     Bundle["functions"] = std::move(Functions);
     return json::Value(std::move(Bundle));
   }
+
+  // Read-only views over the finalized bundle reachability sets, consumed by
+  // the opt-in untrusted TSA sidecar builder after `build` completes.
+  const std::set<const clang::FunctionDecl *> &reachableFunctions() const {
+    return Seen;
+  }
+  const std::vector<const clang::RecordDecl *> &reachableRecords() const {
+    return RecordOrder;
+  }
+  const std::map<const clang::RecordDecl *, std::string> &recordIds() const {
+    return RecordIds;
+  }
+  std::string mainFileName() const { return mainFileBasename(); }
 
  private:
   // ---------------------------------------------------------------------
@@ -1993,6 +2023,589 @@ class BundleBuilder {
   uint32_t NextVarId = 0;
 };
 
+// Builds the opt-in untrusted Clang Thread Safety Analysis (TSA) lexical hint
+// sidecar strictly outside `RawCppBundle`. Never mutates `BundleBuilder` state
+// or `RawCppBundle` output.
+class TsaHintsBuilder {
+ public:
+  TsaHintsBuilder(
+      clang::ASTContext &Ctx,
+      const std::set<const clang::FunctionDecl *> &ReachableFns,
+      const std::vector<const clang::RecordDecl *> &ReachableRecords,
+      const std::map<const clang::RecordDecl *, std::string> &BundleRecordIds,
+      std::string MainFileBasename, bool IncludeMainFileDecls)
+      : Ctx(Ctx),
+        Mangler(Ctx.createMangleContext()),
+        Cxx(Ctx.getLangOpts().CPlusPlus),
+        ReachableFns(ReachableFns),
+        ReachableRecords(ReachableRecords),
+        BundleRecordIds(BundleRecordIds),
+        MainFileBasename(std::move(MainFileBasename)),
+        IncludeMainFileDecls(IncludeMainFileDecls) {}
+
+  json::Value build() {
+    collectCandidates();
+    json::Object Root;
+    Root["schema_version"] = kTsaHintsSchemaVersion;
+    Root["trust_level"] = "untrusted_hint_sidecar";
+    Root["note"] =
+        "Untrusted Clang TSA lexical hints for proof-skeleton synthesis only; "
+        "never hashed into RawCppBundle or Trusted.CppAst.";
+    Root["tu_main_file"] = MainFileBasename;
+    Root["capabilities"] = buildCapabilities();
+    Root["guarded_decls"] = buildGuardedDecls();
+    Root["function_locks"] = buildFunctionLocks();
+    return json::Value(std::move(Root));
+  }
+
+ private:
+  using LocKey = std::tuple<std::string, int64_t, int64_t>;
+
+  static const clang::FunctionDecl *canonicalFn(const clang::FunctionDecl *FD) {
+    const clang::FunctionDecl *Def = nullptr;
+    return (FD->hasBody(Def) && Def != nullptr) ? Def : FD->getFirstDecl();
+  }
+
+  static const clang::RecordDecl *canonicalRecord(const clang::RecordDecl *RD) {
+    const clang::RecordDecl *Def = RD->getDefinition();
+    return Def != nullptr ? Def : llvm::cast<clang::RecordDecl>(RD->getFirstDecl());
+  }
+
+  static bool isDependentVar(const clang::VarDecl *VD) {
+    return VD->getDeclContext()->isDependentContext() ||
+           VD->getType()->isDependentType();
+  }
+
+  std::string symbolOfFn(const clang::FunctionDecl *FD) {
+    if (!Mangler->shouldMangleDeclName(FD)) return FD->getNameAsString();
+    std::string S;
+    llvm::raw_string_ostream OS(S);
+    if (const auto *CD = llvm::dyn_cast<clang::CXXConstructorDecl>(FD)) {
+      Mangler->mangleName(clang::GlobalDecl(CD, clang::Ctor_Complete), OS);
+    } else if (const auto *DD = llvm::dyn_cast<clang::CXXDestructorDecl>(FD)) {
+      Mangler->mangleName(clang::GlobalDecl(DD, clang::Dtor_Complete), OS);
+    } else {
+      Mangler->mangleName(clang::GlobalDecl(FD), OS);
+    }
+    return OS.str();
+  }
+
+  std::string symbolOfVar(const clang::VarDecl *VD) {
+    if (!VD->hasLocalStorage() && Mangler->shouldMangleDeclName(VD)) {
+      std::string S;
+      llvm::raw_string_ostream OS(S);
+      Mangler->mangleName(clang::GlobalDecl(VD), OS);
+      return OS.str();
+    }
+    return VD->getNameAsString();
+  }
+
+  std::string recordIdFor(const clang::RecordDecl *RD) const {
+    RD = canonicalRecord(RD);
+    if (auto It = BundleRecordIds.find(RD); It != BundleRecordIds.end()) {
+      return It->second;
+    }
+    std::string Prefix = RD->isUnion() ? "union." : "struct.";
+    std::string Name;
+    if (Cxx && !RD->getName().empty()) {
+      llvm::raw_string_ostream OS(Name);
+      RD->getNameForDiagnostic(OS, Ctx.getPrintingPolicy(), /*Qualified=*/true);
+      OS.flush();
+    } else if (!RD->getName().empty()) {
+      Name = RD->getName().str();
+    } else if (const auto *TD = RD->getTypedefNameForAnonDecl()) {
+      Name = TD->getName().str();
+    } else {
+      Name = "anon";
+    }
+    return Prefix + Name;
+  }
+
+  std::pair<LocKey, json::Value> locationOf(clang::SourceLocation Loc) const {
+    if (Loc.isValid()) {
+      const clang::SourceManager &SM = Ctx.getSourceManager();
+      clang::PresumedLoc PL = SM.getPresumedLoc(SM.getExpansionLoc(Loc));
+      if (PL.isValid()) {
+        std::string File = llvm::sys::path::filename(PL.getFilename()).str();
+        int64_t Line = static_cast<int64_t>(PL.getLine());
+        int64_t Col = static_cast<int64_t>(PL.getColumn());
+        json::Object O;
+        O["file"] = File;
+        O["line"] = Line;
+        O["column"] = Col;
+        return {LocKey(std::move(File), Line, Col), json::Value(std::move(O))};
+      }
+    }
+    return {LocKey("", 0, 0), json::Value(nullptr)};
+  }
+
+  std::string printLockExpr(const clang::Expr *E) const {
+    if (E == nullptr) return "";
+    clang::PrintingPolicy PP = Ctx.getPrintingPolicy();
+    PP.SuppressImplicitBase = true;
+    PP.Bool = Cxx;
+    std::string S;
+    llvm::raw_string_ostream OS(S);
+    E->printPretty(OS, nullptr, PP);
+    OS.flush();
+    return llvm::StringRef(S).trim().str();
+  }
+
+  static bool recordHasCapabilityAttr(const clang::RecordDecl *RD) {
+    if (RD == nullptr) return false;
+    for (const clang::TagDecl *Redecl : RD->redecls()) {
+      if (Redecl->hasAttr<clang::CapabilityAttr>() ||
+          Redecl->hasAttr<clang::ScopedLockableAttr>()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void maybeAddCapabilityRecordForType(clang::QualType QT) {
+    while (!QT.isNull()) {
+      if (const auto *RT = QT->getAs<clang::ReferenceType>()) {
+        QT = RT->getPointeeType();
+      } else if (const auto *PT = QT->getAs<clang::PointerType>()) {
+        QT = PT->getPointeeType();
+      } else if (const clang::ArrayType *AT = Ctx.getAsArrayType(QT)) {
+        QT = AT->getElementType();
+      } else {
+        break;
+      }
+    }
+    if (QT.isNull()) return;
+    if (const auto *RT = QT->getAs<clang::RecordType>()) {
+      const clang::RecordDecl *RD = canonicalRecord(RT->getDecl());
+      if (recordHasCapabilityAttr(RD)) CandidateRecords.insert(RD);
+    }
+  }
+
+  class ExprCapabilityVisitor
+      : public clang::RecursiveASTVisitor<ExprCapabilityVisitor> {
+   public:
+    explicit ExprCapabilityVisitor(TsaHintsBuilder &Self) : Self(Self) {}
+    bool VisitDeclRefExpr(clang::DeclRefExpr *DRE) {
+      if (const auto *D = DRE->getDecl()) {
+        Self.maybeAddCapabilityRecordForType(D->getType());
+      }
+      return true;
+    }
+    bool VisitMemberExpr(clang::MemberExpr *ME) {
+      if (const auto *D = ME->getMemberDecl()) {
+        Self.maybeAddCapabilityRecordForType(D->getType());
+      }
+      return true;
+    }
+
+   private:
+    TsaHintsBuilder &Self;
+  };
+
+  void scanLockExpr(const clang::Expr *E) {
+    if (E == nullptr) return;
+    ExprCapabilityVisitor V(*this);
+    V.TraverseStmt(const_cast<clang::Expr *>(E));
+  }
+
+  class ReachableVarVisitor
+      : public clang::RecursiveASTVisitor<ReachableVarVisitor> {
+   public:
+    explicit ReachableVarVisitor(std::set<const clang::VarDecl *> &Vars)
+        : Vars(Vars) {}
+    bool shouldVisitImplicitCode() const { return true; }
+    bool VisitDeclRefExpr(clang::DeclRefExpr *DRE) {
+      if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(DRE->getDecl())) {
+        if (!isDependentVar(VD)) Vars.insert(VD->getCanonicalDecl());
+      }
+      return true;
+    }
+    bool VisitMemberExpr(clang::MemberExpr *ME) {
+      if (const auto *VD =
+              llvm::dyn_cast<clang::VarDecl>(ME->getMemberDecl())) {
+        if (!isDependentVar(VD)) Vars.insert(VD->getCanonicalDecl());
+      }
+      return true;
+    }
+    bool VisitVarDecl(clang::VarDecl *VD) {
+      if (!isDependentVar(VD)) Vars.insert(VD->getCanonicalDecl());
+      return true;
+    }
+
+   private:
+    std::set<const clang::VarDecl *> &Vars;
+  };
+
+  class MainFileDeclVisitor
+      : public clang::RecursiveASTVisitor<MainFileDeclVisitor> {
+   public:
+    MainFileDeclVisitor(const clang::SourceManager &SM,
+                        std::set<const clang::FunctionDecl *> &Fns,
+                        std::set<const clang::RecordDecl *> &Recs,
+                        std::set<const clang::VarDecl *> &Vars)
+        : SM(SM), Fns(Fns), Recs(Recs), Vars(Vars) {}
+    bool shouldVisitTemplateInstantiations() const { return true; }
+    bool shouldVisitImplicitCode() const { return false; }
+    bool VisitFunctionDecl(clang::FunctionDecl *FD) {
+      if (!FD->isDependentContext() &&
+          !llvm::isa<clang::CXXDeductionGuideDecl>(FD) &&
+          SM.isInMainFile(SM.getExpansionLoc(FD->getLocation()))) {
+        Fns.insert(canonicalFn(FD));
+      }
+      return true;
+    }
+    bool VisitRecordDecl(clang::RecordDecl *RD) {
+      if (!RD->isDependentContext() &&
+          SM.isInMainFile(SM.getExpansionLoc(RD->getLocation()))) {
+        Recs.insert(canonicalRecord(RD));
+      }
+      return true;
+    }
+    bool VisitVarDecl(clang::VarDecl *VD) {
+      if (!isDependentVar(VD) && !VD->hasLocalStorage() &&
+          SM.isInMainFile(SM.getExpansionLoc(VD->getLocation()))) {
+        Vars.insert(VD->getCanonicalDecl());
+      }
+      return true;
+    }
+
+   private:
+    const clang::SourceManager &SM;
+    std::set<const clang::FunctionDecl *> &Fns;
+    std::set<const clang::RecordDecl *> &Recs;
+    std::set<const clang::VarDecl *> &Vars;
+  };
+
+  void collectCandidates() {
+    for (const clang::FunctionDecl *FD : ReachableFns) {
+      CandidateFns.insert(canonicalFn(FD));
+    }
+    for (const clang::RecordDecl *RD : ReachableRecords) {
+      CandidateRecords.insert(canonicalRecord(RD));
+    }
+
+    ReachableVarVisitor RV(CandidateVars);
+    for (const clang::FunctionDecl *FD : CandidateFns) {
+      if (const auto *MD = llvm::dyn_cast<clang::CXXMethodDecl>(FD)) {
+        if (const auto *P = MD->getParent()) {
+          CandidateRecords.insert(canonicalRecord(P));
+        }
+      }
+      if (const auto *CD = llvm::dyn_cast<clang::CXXConstructorDecl>(FD)) {
+        for (const clang::CXXCtorInitializer *Init : CD->inits()) {
+          if (Init->getInit() != nullptr) {
+            RV.TraverseStmt(const_cast<clang::Expr *>(Init->getInit()));
+          }
+        }
+      }
+      if (const clang::Stmt *Body = FD->getBody()) {
+        RV.TraverseStmt(const_cast<clang::Stmt *>(Body));
+      }
+    }
+
+    if (IncludeMainFileDecls) {
+      MainFileDeclVisitor MV(Ctx.getSourceManager(), CandidateFns,
+                             CandidateRecords, CandidateVars);
+      MV.TraverseDecl(Ctx.getTranslationUnitDecl());
+    }
+
+    std::vector<const clang::RecordDecl *> InitialRecords(
+        CandidateRecords.begin(), CandidateRecords.end());
+    for (const clang::RecordDecl *RD : InitialRecords) {
+      const clang::RecordDecl *Def = RD->getDefinition();
+      if (Def == nullptr) continue;
+      for (const clang::Decl *D : Def->decls()) {
+        if (const auto *VD = llvm::dyn_cast<clang::VarDecl>(D);
+            VD != nullptr && !isDependentVar(VD)) {
+          CandidateVars.insert(VD->getCanonicalDecl());
+        }
+      }
+      for (const clang::FieldDecl *Field : Def->fields()) {
+        maybeAddCapabilityRecordForType(Field->getType());
+        for (const auto *A : Field->specific_attrs<clang::GuardedByAttr>()) {
+          scanLockExpr(A->getArg());
+        }
+        for (const auto *A : Field->specific_attrs<clang::PtGuardedByAttr>()) {
+          scanLockExpr(A->getArg());
+        }
+      }
+    }
+    for (const clang::VarDecl *VD : CandidateVars) {
+      maybeAddCapabilityRecordForType(VD->getType());
+      for (const clang::VarDecl *R : VD->redecls()) {
+        for (const auto *A : R->specific_attrs<clang::GuardedByAttr>()) {
+          scanLockExpr(A->getArg());
+        }
+        for (const auto *A : R->specific_attrs<clang::PtGuardedByAttr>()) {
+          scanLockExpr(A->getArg());
+        }
+      }
+    }
+    for (const clang::FunctionDecl *FD : CandidateFns) {
+      for (const clang::FunctionDecl *R : FD->redecls()) {
+        for (const auto *A : R->specific_attrs<clang::RequiresCapabilityAttr>()) {
+          for (const clang::Expr *Arg : A->args()) scanLockExpr(Arg);
+        }
+        for (const auto *A : R->specific_attrs<clang::LocksExcludedAttr>()) {
+          for (const clang::Expr *Arg : A->args()) scanLockExpr(Arg);
+        }
+      }
+    }
+  }
+
+  static std::string scopeNameOfVar(const clang::VarDecl *VD) {
+    const clang::DeclContext *DC = VD->getDeclContext();
+    if (const auto *RD = llvm::dyn_cast<clang::RecordDecl>(DC)) {
+      return RD->getQualifiedNameAsString();
+    }
+    if (VD->hasLocalStorage() || VD->isStaticLocal()) {
+      for (const clang::DeclContext *C = DC; C != nullptr; C = C->getParent()) {
+        if (const auto *FD = llvm::dyn_cast<clang::FunctionDecl>(C)) {
+          return FD->getQualifiedNameAsString();
+        }
+      }
+    }
+    if (const auto *ND = llvm::dyn_cast<clang::NamespaceDecl>(DC)) {
+      return ND->getQualifiedNameAsString();
+    }
+    return "";
+  }
+
+  template <typename KeyT>
+  static json::Array sortedValues(
+      std::vector<std::pair<KeyT, json::Value>> &Items) {
+    std::sort(Items.begin(), Items.end(),
+              [](const auto &A, const auto &B) { return A.first < B.first; });
+    json::Array Out;
+    for (auto &Item : Items) Out.push_back(std::move(Item.second));
+    return Out;
+  }
+
+  json::Array buildCapabilities() const {
+    using Key = std::tuple<std::string, std::string, LocKey>;
+    std::vector<std::pair<Key, json::Value>> Items;
+    for (const clang::RecordDecl *RD : CandidateRecords) {
+      std::optional<std::string> CapName;
+      bool IsShared = false;
+      bool IsScoped = false;
+      for (const clang::TagDecl *R : RD->redecls()) {
+        if (const auto *CA = R->getAttr<clang::CapabilityAttr>()) {
+          CapName = CA->getName().str();
+          IsShared = CA->isShared();
+        }
+        if (R->hasAttr<clang::ScopedLockableAttr>()) IsScoped = true;
+      }
+      if (!CapName && !IsScoped) continue;
+      std::string RecId = recordIdFor(RD);
+      std::string QName = RD->getQualifiedNameAsString();
+      auto [LKey, LJson] = locationOf(RD->getLocation());
+      json::Object O;
+      O["record_id"] = RecId;
+      O["qualified_name"] = QName;
+      O["capability_name"] =
+          CapName ? json::Value(*CapName) : json::Value(nullptr);
+      O["is_shared_capability"] = IsShared;
+      O["is_scoped_lockable"] = IsScoped;
+      O["location"] = std::move(LJson);
+      Items.emplace_back(Key(std::move(RecId), std::move(QName), LKey),
+                         json::Value(std::move(O)));
+    }
+    return sortedValues(Items);
+  }
+
+  json::Array buildGuardedDecls() {
+    using Key = std::tuple<std::string, std::string, std::string, std::string,
+                           std::string, std::string, LocKey>;
+    std::vector<std::pair<Key, json::Value>> Items;
+    auto Push = [&](std::string DeclKind, std::string AttrKind,
+                    std::optional<std::string> OwnerRecId,
+                    std::string OwnerScope, std::optional<std::string> Sym,
+                    std::string Name, std::string QName,
+                    std::optional<int64_t> FieldIdx, std::string LockExpr,
+                    clang::SourceLocation Loc) {
+      auto [LKey, LJson] = locationOf(Loc);
+      json::Object O;
+      O["decl_kind"] = DeclKind;
+      O["attr_kind"] = AttrKind;
+      O["owner_record_id"] =
+          OwnerRecId ? json::Value(*OwnerRecId) : json::Value(nullptr);
+      O["owner_scope"] = OwnerScope;
+      if (Sym) O["symbol"] = *Sym;
+      O["name"] = Name;
+      O["qualified_name"] = QName;
+      if (FieldIdx) O["field_idx"] = *FieldIdx;
+      O["lock_expr"] = LockExpr;
+      O["location"] = std::move(LJson);
+      Items.emplace_back(
+          Key(std::move(DeclKind), std::move(OwnerScope), std::move(Name),
+              std::move(QName), std::move(AttrKind), std::move(LockExpr), LKey),
+          json::Value(std::move(O)));
+    };
+
+    for (const clang::RecordDecl *RD : CandidateRecords) {
+      const clang::RecordDecl *Def = RD->getDefinition();
+      if (Def == nullptr) continue;
+      std::string RecId = recordIdFor(Def);
+      std::string Scope = Def->getQualifiedNameAsString();
+      for (const clang::FieldDecl *Field : Def->fields()) {
+        std::set<std::pair<std::string, std::string>> Attrs;
+        for (const auto *A : Field->specific_attrs<clang::GuardedByAttr>()) {
+          Attrs.emplace("guarded_by", printLockExpr(A->getArg()));
+        }
+        for (const auto *A : Field->specific_attrs<clang::PtGuardedByAttr>()) {
+          Attrs.emplace("pt_guarded_by", printLockExpr(A->getArg()));
+        }
+        for (const auto &[Kind, LockExpr] : Attrs) {
+          Push("field", Kind, RecId, Scope, std::nullopt,
+               Field->getNameAsString(), Field->getQualifiedNameAsString(),
+               static_cast<int64_t>(Field->getFieldIndex()), LockExpr,
+               Field->getLocation());
+        }
+      }
+    }
+
+    for (const clang::VarDecl *CanonVD : CandidateVars) {
+      std::set<std::pair<std::string, std::string>> Attrs;
+      for (const clang::VarDecl *R : CanonVD->redecls()) {
+        for (const auto *A : R->specific_attrs<clang::GuardedByAttr>()) {
+          Attrs.emplace("guarded_by", printLockExpr(A->getArg()));
+        }
+        for (const auto *A : R->specific_attrs<clang::PtGuardedByAttr>()) {
+          Attrs.emplace("pt_guarded_by", printLockExpr(A->getArg()));
+        }
+      }
+      if (Attrs.empty()) continue;
+      const clang::VarDecl *Rep =
+          CanonVD->getDefinition() != nullptr ? CanonVD->getDefinition()
+                                              : CanonVD->getCanonicalDecl();
+      std::string DeclKind = Rep->isStaticDataMember() ? "static_member"
+                             : Rep->isStaticLocal()    ? "static_local"
+                             : Rep->hasLocalStorage()  ? "local"
+                                                       : "global";
+      std::optional<std::string> OwnerRecId;
+      if (Rep->isStaticDataMember()) {
+        if (const auto *PRD =
+                llvm::dyn_cast<clang::RecordDecl>(Rep->getDeclContext())) {
+          OwnerRecId = recordIdFor(PRD);
+        }
+      }
+      for (const auto &[Kind, LockExpr] : Attrs) {
+        Push(DeclKind, Kind, OwnerRecId, scopeNameOfVar(Rep), symbolOfVar(Rep),
+             Rep->getNameAsString(), Rep->getQualifiedNameAsString(),
+             std::nullopt, LockExpr, Rep->getLocation());
+      }
+    }
+    return sortedValues(Items);
+  }
+
+  static json::Array sortedUniqueArray(std::vector<std::string> &V) {
+    std::sort(V.begin(), V.end());
+    V.erase(std::unique(V.begin(), V.end()), V.end());
+    json::Array A;
+    for (const std::string &S : V) A.push_back(S);
+    return A;
+  }
+
+  json::Array buildFunctionLocks() {
+    using Key = std::tuple<std::string, std::string, LocKey>;
+    std::vector<std::pair<Key, json::Value>> Items;
+    for (const clang::FunctionDecl *FD : CandidateFns) {
+      std::vector<std::string> Exclusive, Shared, Excluded;
+      auto Collect = [&](auto *Attr, std::vector<std::string> &Out) {
+        if (Attr->args_size() == 0) {
+          Out.emplace_back("this");
+        } else {
+          for (const clang::Expr *Arg : Attr->args()) {
+            Out.push_back(printLockExpr(Arg));
+          }
+        }
+      };
+      for (const clang::FunctionDecl *R : FD->redecls()) {
+        for (const auto *A : R->specific_attrs<clang::RequiresCapabilityAttr>()) {
+          Collect(A, A->isShared() ? Shared : Exclusive);
+        }
+        for (const auto *A : R->specific_attrs<clang::LocksExcludedAttr>()) {
+          Collect(A, Excluded);
+        }
+      }
+      if (Exclusive.empty() && Shared.empty() && Excluded.empty()) continue;
+
+      std::string Sym = symbolOfFn(FD);
+      std::string QName = FD->getQualifiedNameAsString();
+      auto [LKey, LJson] = locationOf(FD->getLocation());
+      json::Object O;
+      O["symbol"] = Sym;
+      O["unmangled_name"] = FD->getNameAsString();
+      O["qualified_name"] = QName;
+      if (const auto *MD = llvm::dyn_cast<clang::CXXMethodDecl>(FD);
+          MD != nullptr && MD->getParent() != nullptr) {
+        O["owner_record_id"] = recordIdFor(MD->getParent());
+      } else {
+        O["owner_record_id"] = nullptr;
+      }
+      O["location"] = std::move(LJson);
+      O["exclusive_locks_required"] = sortedUniqueArray(Exclusive);
+      O["shared_locks_required"] = sortedUniqueArray(Shared);
+      O["locks_excluded"] = sortedUniqueArray(Excluded);
+      Items.emplace_back(Key(std::move(Sym), std::move(QName), LKey),
+                         json::Value(std::move(O)));
+    }
+    return sortedValues(Items);
+  }
+
+  clang::ASTContext &Ctx;
+  std::unique_ptr<clang::MangleContext> Mangler;
+  bool Cxx;
+  const std::set<const clang::FunctionDecl *> &ReachableFns;
+  const std::vector<const clang::RecordDecl *> &ReachableRecords;
+  const std::map<const clang::RecordDecl *, std::string> &BundleRecordIds;
+  std::string MainFileBasename;
+  bool IncludeMainFileDecls;
+
+  std::set<const clang::FunctionDecl *> CandidateFns;
+  std::set<const clang::RecordDecl *> CandidateRecords;
+  std::set<const clang::VarDecl *> CandidateVars;
+};
+
+bool writeTextOutput(llvm::StringRef Path, llvm::StringRef Text, int &Status) {
+  if (Path == "-") {
+    llvm::outs() << Text;
+    return true;
+  }
+  std::error_code EC;
+  llvm::raw_fd_ostream OS(Path, EC, llvm::sys::fs::OF_Text);
+  if (EC) {
+    llvm::errs() << "anneal-clang-dump: cannot open " << Path << ": "
+                 << EC.message() << "\n";
+    Status = 1;
+    return false;
+  }
+  OS << Text;
+  OS.flush();
+  if (OS.has_error()) {
+    llvm::errs() << "anneal-clang-dump: failed writing " << Path << ": "
+                 << OS.error().message() << "\n";
+    OS.clear_error();
+    Status = 1;
+    return false;
+  }
+  return true;
+}
+
+bool sameOutputPath(llvm::StringRef A, llvm::StringRef B) {
+  if (A == B) return true;
+  if (llvm::sys::fs::equivalent(A, B)) return true;
+  llvm::SmallString<256> AbsA(A);
+  llvm::SmallString<256> AbsB(B);
+  if (!llvm::sys::fs::make_absolute(AbsA) &&
+      !llvm::sys::fs::make_absolute(AbsB)) {
+    llvm::sys::path::remove_dots(AbsA, /*remove_dot_dot=*/true);
+    llvm::sys::path::remove_dots(AbsB, /*remove_dot_dot=*/true);
+    if (AbsA == AbsB) return true;
+  }
+  return false;
+}
+
 class DumpConsumer : public clang::ASTConsumer {
  public:
   DumpConsumer(clang::CompilerInstance &CI, int &Status)
@@ -2017,19 +2630,28 @@ class DumpConsumer : public clang::ASTConsumer {
     }
     std::string Text = llvm::formatv("{0:2}", Bundle).str();
     Text += "\n";
-    if (OutputOpt == "-") {
-      llvm::outs() << Text;
+
+    std::optional<std::string> TsaHintsText;
+    if (!TsaHintsOutputOpt.empty()) {
+      TsaHintsBuilder Hints(Ctx, B.reachableFunctions(), B.reachableRecords(),
+                            B.recordIds(), B.mainFileName(), Entries.empty());
+      json::Value HintsJson = Hints.build();
+      std::string S = llvm::formatv("{0:2}", HintsJson).str();
+      S += "\n";
+      TsaHintsText = std::move(S);
+    }
+
+    // Write any file-backed sidecar before writing stdout so an unwritable
+    // sidecar path fails without emitting partial stdout.
+    if (TsaHintsText.has_value() && OutputOpt == "-") {
+      if (!writeTextOutput(TsaHintsOutputOpt, *TsaHintsText, Status)) return;
+      writeTextOutput(OutputOpt, Text, Status);
       return;
     }
-    std::error_code EC;
-    llvm::raw_fd_ostream OS(OutputOpt, EC, llvm::sys::fs::OF_Text);
-    if (EC) {
-      llvm::errs() << "anneal-clang-dump: cannot open " << OutputOpt << ": "
-                   << EC.message() << "\n";
-      Status = 1;
-      return;
+    if (!writeTextOutput(OutputOpt, Text, Status)) return;
+    if (TsaHintsText.has_value()) {
+      writeTextOutput(TsaHintsOutputOpt, *TsaHintsText, Status);
     }
-    OS << Text;
   }
 
  private:
@@ -2070,7 +2692,8 @@ int main(int argc, const char **argv) {
       "anneal-clang-dump: emit a RawCppBundle (schema v1) for one C11 or "
       "C++20 (-fno-exceptions) TU.\n"
       "Usage: anneal-clang-dump [--entry=<fn>]... [--externalize-callee=<fn>]... "
-      "[--output=<path>] <file> -- <compiler flags>\n");
+      "[--output=<path>] [--tsa-hints-output=<path>] <file> -- "
+      "<compiler flags>\n");
   if (!Parser) {
     llvm::errs() << llvm::toString(Parser.takeError());
     return 1;
@@ -2078,6 +2701,19 @@ int main(int argc, const char **argv) {
   if (Parser->getSourcePathList().size() != 1) {
     llvm::errs() << "anneal-clang-dump: exactly one source file is required\n";
     return 1;
+  }
+  if (!TsaHintsOutputOpt.empty()) {
+    if (TsaHintsOutputOpt == "-" && OutputOpt == "-") {
+      llvm::errs() << "anneal-clang-dump: --output and --tsa-hints-output "
+                      "cannot both be \"-\"\n";
+      return 1;
+    }
+    if (TsaHintsOutputOpt != "-" && OutputOpt != "-" &&
+        sameOutputPath(TsaHintsOutputOpt, OutputOpt)) {
+      llvm::errs() << "anneal-clang-dump: --tsa-hints-output must be a "
+                      "distinct path from --output\n";
+      return 1;
+    }
   }
   clang::tooling::ClangTool Tool(Parser->getCompilations(),
                                  Parser->getSourcePathList());

@@ -20,7 +20,8 @@ document for [`anneal-lower-cpp`](../anneal-cpp/lower-cpp/README.md):
 
 ```text
 anneal-clang-dump [--entry=<fn>]... [--externalize-callee=<fn>]... \
-  [--output=<bundle.json>] <file.c> -- <compiler flags>
+  [--output=<bundle.json>] [--tsa-hints-output=<hints.json>] \
+  <file.c> -- <compiler flags>
 ```
 
 - **Reachability pruning.** Starting from the `--entry` roots (or every
@@ -153,3 +154,52 @@ output is unchanged.
   modes (Objective-C, OpenCL, CUDA, HIP), and non-trivial destructors that Sema
   never declared (`dtor_symbol: "<undeclared>"`) or that belong to arrays
   (`"<array>"`).
+
+## Untrusted TSA hint sidecar (`--tsa-hints-output`)
+
+Clang Thread Safety Analysis (TSA) attributes are lexically checked by Clang
+and are unsound under aliasing, escaped pointers, and lock-order cycles. They
+must never enter `RawCppBundle` or `Trusted.CppAst`.
+
+When `--tsa-hints-output=<path>` is passed (default empty = disabled), the
+extractor runs a separate read-only pass after `RawCppBundle` construction and
+writes a deterministic sidecar JSON document (schema v1) strictly outside
+`--output`:
+
+- **Byte-identical bundle isolation.** Running with or without
+  `--tsa-hints-output` emits byte-for-byte identical `RawCppBundle` JSON on
+  `--output`, with zero TSA fields or keys in `RawCppBundle`.
+- **Conflict rejection.** Passing `"-"` for both `--output` and
+  `--tsa-hints-output`, or passing the same file path for both, fails closed
+  with a non-zero exit status. Passing `--tsa-hints-output=-` writes the
+  sidecar to stdout when `--output` is a file path.
+- **Top-level fields.** `schema_version` (`1`), `trust_level`
+  (`"untrusted_hint_sidecar"`), `note` (explicitly marking the file as
+  untrusted hints never hashed into `RawCppBundle` or `Trusted.CppAst`),
+  `tu_main_file`, `capabilities`, `guarded_decls`, and `function_locks`:
+  - `capabilities`: records carrying `capability` / `shared_capability` or
+    `scoped_lockable` (`record_id`, `qualified_name`, `capability_name`,
+    `is_shared_capability`, `is_scoped_lockable`, `location`).
+  - `guarded_decls`: fields, static members, locals, and globals carrying
+    `guarded_by` (`clang::GuardedByAttr`) or `pt_guarded_by`
+    (`clang::PtGuardedByAttr`), with owning record/scope, name, lock
+    expression printed via Clang's `PrintingPolicy`, and normalized basename
+    source location.
+  - `function_locks`: functions and methods carrying
+    `exclusive_locks_required` / `requires_capability`,
+    `shared_locks_required` / `requires_shared_capability`
+    (`clang::RequiresCapabilityAttr`), or `locks_excluded`
+    (`clang::LocksExcludedAttr`), collected across redeclarations with sorted,
+    deduplicated lock expression lists.
+- **Scoping and determinism.** When `--entry` is specified, hints are scoped to
+  the reachable functions, records, and referenced variables; otherwise,
+  main-file declarations are also included. Every output array is sorted by
+  canonical names and symbols, and locations use file basenames rather than
+  absolute paths.
+
+After building `anneal-clang-dump`, run the end-to-end TSA sidecar tests with:
+
+```text
+python3 anneal/tools/anneal-clang-dump/tests/test_tsa_hints.py \
+  --bin /path/to/anneal-clang-dump
+```
