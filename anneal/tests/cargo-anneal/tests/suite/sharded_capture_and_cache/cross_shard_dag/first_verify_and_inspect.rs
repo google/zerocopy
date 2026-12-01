@@ -274,7 +274,8 @@ fn sharded_inspect_verify_artifacts_and_containment_gates() {
     };
     ver(&["--artifacts", ss], "already exists");
     ver(&["--artifacts", ad], "--overwrite");
-    ver(&["--artifacts", ss, ow], "cannot be overwritten");
+    ver(&["--artifacts", ss, ow], "cannot be overwritten: it is a symlink");
+    assert!(fs::symlink_metadata(&sym_root).unwrap().is_symlink());
     ver(&["--artifacts", ad, ow, sp, ps], "verification input");
     ver(&["--receipt-out", ps, sp, ps], "aliases verification input");
 }
