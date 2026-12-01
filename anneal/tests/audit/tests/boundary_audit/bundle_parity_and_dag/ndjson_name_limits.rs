@@ -100,27 +100,23 @@ fn ndjson_comparator_rejects_over_depth_and_over_length_names_at_audit_boundary(
     }
 }
 
-// Hardens separator accounting (`+ 1`), empty-segment handling, exact boundary
-// passes (`MAX_NAME_DEPTH` / `MAX_NAME_BYTES`), combined depth+length overflow
-// precedence, and post-rejection recovery through `Checker::run_target`.
 #[cfg(unix)]
-#[test]
-fn ndjson_comparator_name_limit_boundaries_and_precedence() {
+fn build_name_limit_fixture(
+    base_dir: &Path,
+) -> (anneal_testkit::SyntheticNdjsonSysroot, cargo_anneal::TargetAuditRequest) {
     use anneal_testkit::SyntheticNdjsonSysroot;
     use cargo_anneal::ndjson_comparator::{
-        MAX_NAME_BYTES, MAX_NAME_DEPTH, PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS,
-        STANDARD_PERMITTED_AXIOMS,
+        PINNED_INIT_PRIMITIVES, PINNED_SYSTEM_PLATFORM_DECLS, STANDARD_PERMITTED_AXIOMS,
     };
 
-    let tmp = tempfile::tempdir().unwrap();
     let harness = SyntheticNdjsonSysroot::new(
-        tmp.path(),
+        base_dir,
         &PINNED_INIT_PRIMITIVES,
         &STANDARD_PERMITTED_AXIOMS,
         &PINNED_SYSTEM_PLATFORM_DECLS,
     )
     .unwrap();
-    let target_dir = tmp.path().join("target");
+    let target_dir = base_dir.join("target");
     fs::create_dir_all(target_dir.join("Trusted")).unwrap();
     let mut modules = Vec::new();
     for (rel, role) in [
@@ -157,6 +153,48 @@ fn ndjson_comparator_name_limit_boundaries_and_precedence() {
             specification_manifest_sha256: z,
         },
     };
+    (harness, request)
+}
+
+#[cfg(unix)]
+fn assert_name_limit_rejection(
+    err: &cargo_anneal::Failure,
+    harness: &anneal_testkit::SyntheticNdjsonSysroot,
+    label: &str,
+    expected_diag: &str,
+    forbidden_diag: &str,
+) {
+    assert_eq!(err.code, 1, "{label}: {err}");
+    assert_eq!(err.phase, "proof_full", "{label}: {err}");
+    let suffix = err
+        .message
+        .strip_prefix("proof_full:")
+        .unwrap_or_else(|| panic!("{label}: missing `proof_full:` prefix in {err}"));
+    let (line_no, cause) = suffix
+        .split_once(": ")
+        .unwrap_or_else(|| panic!("{label}: missing `<line>: <cause>` separator in {err}"));
+    assert!(
+        !line_no.is_empty() && line_no.bytes().all(|b| b.is_ascii_digit()),
+        "{label}: invalid line number {line_no:?} in {err}"
+    );
+    assert_eq!(cause, expected_diag, "{label}: {err}");
+    assert!(
+        !err.message.contains(forbidden_diag),
+        "{label}: unexpected diagnostic {forbidden_diag:?} in {err}"
+    );
+    assert!(!harness.kernels_ran(), "{label}: kernels ran despite rejected name");
+}
+
+// Hardens separator accounting (`+ 1`), empty-segment handling, exact boundary
+// passes (`MAX_NAME_DEPTH` / `MAX_NAME_BYTES`), and combined depth+length
+// overflow precedence through `Checker::run_target`.
+#[cfg(unix)]
+#[test]
+fn ndjson_comparator_name_limit_boundaries_and_precedence() {
+    use cargo_anneal::ndjson_comparator::{MAX_NAME_BYTES, MAX_NAME_DEPTH};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (harness, request) = build_name_limit_fixture(tmp.path());
     let run_case = |depth: usize, seg: &str| {
         harness.set_name_chain(depth, seg).unwrap();
         let mut checker =
@@ -182,18 +220,78 @@ fn ndjson_comparator_name_limit_boundaries_and_precedence() {
 
     let depth_msg = format!("name exceeds maximum depth ({MAX_NAME_DEPTH} components)");
     let len_msg = format!("name exceeds maximum length ({MAX_NAME_BYTES} bytes)");
-    for (label, depth, seg, expected_diag) in [
-        ("dot-push-over-len", 2, "a".repeat(8192), len_msg.as_str()),
-        ("empty-seg-over-depth", MAX_NAME_DEPTH + 1, String::new(), depth_msg.as_str()),
-        ("depth-wins-over-length", MAX_NAME_DEPTH + 1, "x".repeat(31), depth_msg.as_str()),
-        ("max-depth-32b-over-len", MAX_NAME_DEPTH, "x".repeat(32), len_msg.as_str()),
+    for (label, depth, seg, expected_diag, forbidden_diag) in [
+        ("dot-push-over-len", 2, "a".repeat(8192), len_msg.as_str(), depth_msg.as_str()),
+        (
+            "empty-seg-over-depth",
+            MAX_NAME_DEPTH + 1,
+            String::new(),
+            depth_msg.as_str(),
+            len_msg.as_str(),
+        ),
+        (
+            "depth-wins-over-length",
+            MAX_NAME_DEPTH + 1,
+            "x".repeat(31),
+            depth_msg.as_str(),
+            len_msg.as_str(),
+        ),
+        (
+            "max-depth-32b-over-len",
+            MAX_NAME_DEPTH,
+            "x".repeat(32),
+            len_msg.as_str(),
+            depth_msg.as_str(),
+        ),
     ] {
         let err = run_case(depth, &seg).unwrap_err();
-        assert_eq!(err.code, 1, "{label}: {err}");
-        assert_eq!(err.phase, "proof_full", "{label}: {err}");
-        assert!(err.message.contains(expected_diag), "{label}: {err}");
-        assert!(!harness.kernels_ran(), "{label}: kernels ran despite rejected name");
+        assert_name_limit_rejection(&err, &harness, label, expected_diag, forbidden_diag);
     }
+}
 
-    assert_eq!(run_case(1, "ok").unwrap()["auditMode"], json!("ndjson_comparator"));
+// Retains a single `Checker` across cold and warm `proof_full` name-limit
+// rejections followed by valid target audits, ensuring failed NDJSON parses do
+// not corrupt staging or cached state on subsequent runs.
+#[cfg(unix)]
+#[test]
+fn ndjson_comparator_reused_checker_recovers_after_name_limit_rejection() {
+    use cargo_anneal::ndjson_comparator::{MAX_NAME_BYTES, MAX_NAME_DEPTH};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (harness, request) = build_name_limit_fixture(tmp.path());
+    let mut checker = cargo_anneal::Checker::new(&repo_root(), Some(harness.lean_bin())).unwrap();
+    checker.set_allow_unpinned_lean(true);
+    checker.set_sandbox_mode(cargo_anneal::SandboxMode::Unsandboxed);
+
+    let depth_msg = format!("name exceeds maximum depth ({MAX_NAME_DEPTH} components)");
+    let len_msg = format!("name exceeds maximum length ({MAX_NAME_BYTES} bytes)");
+
+    for (label, depth, seg, expected_diag, forbidden_diag) in [
+        (
+            "cold-over-depth",
+            MAX_NAME_DEPTH + 1,
+            "a".to_owned(),
+            depth_msg.as_str(),
+            len_msg.as_str(),
+        ),
+        ("warm-over-length", 2, "a".repeat(8192), len_msg.as_str(), depth_msg.as_str()),
+        (
+            "warm-depth-wins-over-length",
+            MAX_NAME_DEPTH + 1,
+            "x".repeat(31),
+            depth_msg.as_str(),
+            len_msg.as_str(),
+        ),
+    ] {
+        harness.set_name_chain(depth, &seg).unwrap();
+        let err = checker.run_target(&request).unwrap_err();
+        assert_name_limit_rejection(&err, &harness, label, expected_diag, forbidden_diag);
+
+        harness.set_name_chain(1, "ok").unwrap();
+        assert_eq!(
+            checker.run_target(&request).unwrap()["auditMode"],
+            json!("ndjson_comparator"),
+            "{label}: recovery on reused Checker"
+        );
+    }
 }
