@@ -6,7 +6,8 @@
 // This file may not be copied, modified, or distributed except according to
 // those terms.
 
-//! Cold, cached-node, and pre-compile `Miri.*` import-cycle and input rejection tests.
+//! Cold, cached-node, and pre-compile `Miri.*` import-cycle and input rejection
+//! tests.
 
 use super::super::*;
 
