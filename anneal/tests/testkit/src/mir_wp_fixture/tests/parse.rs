@@ -100,3 +100,80 @@ pub(super) fn parse_core_require_claim_proofs(
     }
     results
 }
+
+#[test]
+fn extract_verify_mir_wp_body_stops_at_doc_def_or_eof() {
+    let doc_first = "hdr\ndef verifyMirWpCoreTheorems := 1\n/-- next\ndef other := 2";
+    assert_eq!(extract_verify_mir_wp_body(doc_first), "def verifyMirWpCoreTheorems := 1");
+    let def_next = "hdr\ndef verifyMirWpCoreTheorems := 1\ndef other := 2";
+    assert_eq!(extract_verify_mir_wp_body(def_next), "def verifyMirWpCoreTheorems := 1");
+    let eof_only = "hdr\ndef verifyMirWpCoreTheorems := 1\n  body";
+    assert_eq!(extract_verify_mir_wp_body(eof_only), "def verifyMirWpCoreTheorems := 1\n  body");
+}
+
+#[test]
+#[should_panic(expected = "verifyMirWpCoreTheorems must exist")]
+fn extract_verify_mir_wp_body_panics_when_missing() {
+    let _ = extract_verify_mir_wp_body("def unrelated := 1");
+}
+
+#[test]
+fn backtick_names_and_ident_token_boundaries() {
+    assert_eq!(
+        backtick_names("`Foo.bar_1` `` `!bad` ` ` `Baz_2.qux`"),
+        vec!["Foo.bar_1", "Baz_2.qux"]
+    );
+
+    assert!(contains_lean_ident_token("(Foo.bar_1 + x)", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("xFoo.bar_1", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("Foo.bar_1y", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("x_Foo.bar_1", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("Foo.bar_1_y", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("A.Foo.bar_1", "Foo.bar_1"));
+    assert!(!contains_lean_ident_token("Foo.bar_1.B", "Foo.bar_1"));
+    assert!(contains_lean_ident_token("A + B_1", "B_1"));
+    assert!(!contains_lean_ident_token("A + B_1_c", "B_1"));
+}
+
+#[test]
+fn parse_core_require_claim_proofs_strips_prefixes_and_stops_at_pos_claim() {
+    let body = "\
+        requireClaimProof `Trusted.MirSemantics.c1` `Anneal.MirWp.p1` `Anneal.MirWp.pr1` [`Trusted.MirSemantics.r1`, `Other.r2`]\n\
+        requireClaimProof `Trusted.MirSemantics.c2` `Anneal.MirWp.p2` `Anneal.MirWp.pr2` []\n\
+        let posClaim := 0\n\
+        requireClaimProof `Trusted.MirSemantics.ignored` `Anneal.MirWp.p3` `Anneal.MirWp.pr3` [`r3`]\n";
+    assert_eq!(
+        parse_core_require_claim_proofs(body),
+        vec![
+            (
+                "c1".to_string(),
+                "p1".to_string(),
+                "pr1".to_string(),
+                vec!["r1".to_string(), "Other.r2".to_string()],
+            ),
+            ("c2".to_string(), "p2".to_string(), "pr2".to_string(), vec![]),
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "unexpected core claim")]
+fn parse_core_require_claim_proofs_panics_on_unexpected_claim_prefix() {
+    let bad =
+        "requireClaimProof `Wrong.c` `Anneal.MirWp.p` `Anneal.MirWp.pr` []\nlet posClaim := 0";
+    let _ = parse_core_require_claim_proofs(bad);
+}
+
+#[test]
+#[should_panic(expected = "unexpected core param")]
+fn parse_core_require_claim_proofs_panics_on_unexpected_param_prefix() {
+    let bad = "requireClaimProof `Trusted.MirSemantics.c` `Wrong.p` `Anneal.MirWp.pr` []\nlet posClaim := 0";
+    let _ = parse_core_require_claim_proofs(bad);
+}
+
+#[test]
+#[should_panic(expected = "unexpected core proof")]
+fn parse_core_require_claim_proofs_panics_on_unexpected_proof_prefix() {
+    let bad = "requireClaimProof `Trusted.MirSemantics.c` `Anneal.MirWp.p` `Wrong.pr` []\nlet posClaim := 0";
+    let _ = parse_core_require_claim_proofs(bad);
+}
