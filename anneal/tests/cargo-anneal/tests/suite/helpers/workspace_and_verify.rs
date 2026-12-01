@@ -152,3 +152,100 @@ pub fn lean_module_source(imports: &str, declarations: &str) -> String {
     let (header, _) = SCALAR_SPEC.split_once("module\nprelude").expect("scalar Spec.lean header");
     format!("{header}module\nprelude\n{imports}\n\n{declarations}\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_corpora_and_corpus_paths_resolve_canonical_repo_files() {
+        let root = anneal_root();
+        assert!(root.is_absolute());
+        assert_eq!(root, root.canonicalize().expect("canonicalize root"));
+        assert!(root.join("Cargo.toml").is_file());
+
+        let corpora = corpora_dir();
+        assert_eq!(corpora, root.join("tests/corpora"));
+        assert!(corpora.is_dir());
+
+        let path = corpus_path("scalar/unsupported.rs");
+        assert_eq!(path, corpora.join("scalar/unsupported.rs"));
+        assert_eq!(fs::read_to_string(path).expect("read corpus file"), SCALAR_UNSUPPORTED);
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_lowercase_digests() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn new_workspace_and_stage_work_files_stage_isolated_files() {
+        let mut custom = new_workspace("ws-builder");
+        custom.write_work_file("nested/a.txt", b"hello").expect("write custom file");
+        let custom_staged = custom.stage().expect("stage custom workspace");
+        assert_eq!(
+            fs::read(custom_staged.work_dir().join("nested/a.txt")).expect("read custom file"),
+            b"hello"
+        );
+        assert!(custom_staged.root_dir().join("run.json").is_file());
+
+        let empty = stage_work_files("ws-empty", &[]);
+        assert!(empty.work_dir().is_dir());
+
+        let staged = stage_work_files(
+            "ws-files",
+            &[("Cargo.toml", b"[package]\nname = \"p\"\n"), ("src/lib.rs", b"pub fn f() {}\n")],
+        );
+        assert_eq!(
+            fs::read(staged.work_dir().join("Cargo.toml")).expect("read Cargo.toml"),
+            b"[package]\nname = \"p\"\n"
+        );
+        assert_eq!(
+            fs::read(staged.work_dir().join("src/lib.rs")).expect("read src/lib.rs"),
+            b"pub fn f() {}\n"
+        );
+    }
+
+    #[test]
+    fn with_host_cargo_env_forwards_host_vars_and_isolates_cargo_home() {
+        let staged = stage_work_files("host-cargo-env", &[]);
+        let inv = with_host_cargo_env(
+            &staged,
+            Invocation::new("/bin/true", &[]).env("CARGO_HOME", "/ambient/polluted"),
+        );
+        let cargo_home = staged.root_dir().join("cargo-home");
+        assert!(cargo_home.is_dir());
+        assert_eq!(
+            inv.environment.get(OsStr::new("CARGO_HOME")).map(AsRef::as_ref),
+            Some(cargo_home.as_os_str())
+        );
+        for key in ["PATH", "HOME", "RUSTUP_HOME", "TMPDIR"] {
+            assert_eq!(
+                inv.environment.get(OsStr::new(key)),
+                env::var_os(key).as_ref(),
+                "env key {key} mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn lean_source_helpers_preserve_header_and_toggle_module_mode() {
+        let (expected_header, _) =
+            SCALAR_SPEC.split_once("module\nprelude").expect("scalar Spec.lean header");
+        let plain = lean_source("import Foo", "def x : Nat := 1");
+        let modular = lean_module_source("import Foo", "def x : Nat := 1");
+        assert_eq!(plain, format!("{expected_header}prelude\nimport Foo\n\ndef x : Nat := 1\n"));
+        assert_eq!(
+            modular,
+            format!("{expected_header}module\nprelude\nimport Foo\n\ndef x : Nat := 1\n")
+        );
+        assert!(!plain.contains("\nmodule\nprelude\n"));
+    }
+}
