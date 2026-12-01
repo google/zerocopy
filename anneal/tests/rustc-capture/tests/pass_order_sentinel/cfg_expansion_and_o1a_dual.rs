@@ -117,3 +117,127 @@ fn seam_5_debug_assert_erasure_and_general_cfg_miri_refusal() {
         .expect("capture plain crate with cfg(miri)");
     assert_refused("plain --cfg=miri", &plain_miri, &plain_miri_out, "unsupported", "cfg(miri)");
 }
+
+#[test]
+fn seam_5_cfg_sorting_dedup_cfg_attr_and_manifest_parity() {
+    let src = b"#[cfg_attr(all(test, not(alpha)), cfg(any()))]\n\
+        #[cfg(all(feature = \"z\", test, doctest))]\n\
+        pub fn selected(x: u64) -> u64 { x.wrapping_add(7) }\n\
+        #[cfg(not(all(feature = \"z\", test, doctest)))]\n\
+        pub fn selected(x: u64) -> u64 { x.wrapping_add(3) }\n";
+
+    // Repeated, unsorted `--cfg` flags are sorted/deduped in `capture.json`
+    // and drive `#[cfg]` / `#[cfg_attr]` with default profile flags recorded.
+    let def_fix = Capture::new(src);
+    let def_out = def_fix
+        .selected_command()
+        .args([
+            "--cfg=feature=\"z\"",
+            "--cfg=alpha",
+            "--cfg=test",
+            "--cfg=doctest",
+            "--cfg=alpha",
+            "--cfg=feature=\"z\"",
+        ])
+        .output()
+        .expect("capture sorted deduped cfgs");
+    assert!(def_out.status.success(), "{def_out:?}");
+    let def_manifest = def_fix.manifest();
+    let def_cfg = &def_manifest["configuration"];
+    assert_eq!(def_cfg["cfg"], serde_json::json!(["alpha", "doctest", "feature=\"z\"", "test"]),);
+    assert_eq!(def_cfg["opt_level"], serde_json::json!(0));
+    assert_eq!(def_cfg["debug_assertions"], serde_json::json!(false));
+    assert_eq!(def_cfg["overflow_checks"], serde_json::json!(false));
+    assert_eq!(def_cfg["mir_preserve_ub"], serde_json::json!(true));
+    assert_eq!(def_manifest["program"]["overflow_checks"], serde_json::json!(false));
+    assert!(def_fix.lean_source().contains("BitVec.ofNat 128 7"));
+
+    // `--overflow-checks` flips manifest and program parity without enabling
+    // `debug_assertions`; missing `test`/`doctest` selects the fallback arm.
+    let ovf_fix = Capture::new(src);
+    let ovf_out = ovf_fix
+        .selected_command()
+        .args(["--overflow-checks", "--cfg=feature=\"z\""])
+        .output()
+        .expect("capture overflow-checks manifest parity");
+    assert!(ovf_out.status.success(), "{ovf_out:?}");
+    let ovf_manifest = ovf_fix.manifest();
+    assert_eq!(ovf_manifest["configuration"]["cfg"], serde_json::json!(["feature=\"z\""]));
+    assert_eq!(ovf_manifest["configuration"]["debug_assertions"], serde_json::json!(false));
+    assert_eq!(ovf_manifest["configuration"]["overflow_checks"], serde_json::json!(true));
+    assert_eq!(ovf_manifest["program"]["overflow_checks"], serde_json::json!(true));
+    assert!(ovf_fix.lean_source().contains("BitVec.ofNat 128 3"));
+}
+
+#[test]
+fn seam_5_debug_assertions_cfg_behavior_and_combined_miri_refusal() {
+    let dbg_src = b"#[cfg(debug_assertions)]\n\
+        pub fn selected(x: u64) -> u64 { x.wrapping_add(11) }\n\
+        #[cfg(not(debug_assertions))]\n\
+        pub fn selected(x: u64) -> u64 { x.wrapping_add(2) }\n";
+
+    // Bare `--cfg=debug_assertions` hits `explicit_builtin_cfgs_in_flags`,
+    // while `--cfg=debug_assertions="1"` keeps `cfg(debug_assertions)` false.
+    let fix_bare = Capture::new(dbg_src);
+    let out_bare = fix_bare
+        .selected_command()
+        .arg("--cfg=debug_assertions")
+        .output()
+        .expect("capture bare debug_assertions cfg");
+    assert_refused(
+        "--cfg=debug_assertions",
+        &fix_bare,
+        &out_bare,
+        "compiler_failed",
+        "rustc rejected",
+    );
+    assert!(stderr(&out_bare).contains("explicit_builtin_cfgs_in_flags"), "{}", stderr(&out_bare));
+
+    let fix_kv = Capture::new(dbg_src);
+    let out_kv = fix_kv
+        .selected_command()
+        .arg("--cfg=debug_assertions=\"1\"")
+        .output()
+        .expect("capture kv debug_assertions cfg");
+    assert!(out_kv.status.success(), "{out_kv:?}");
+    let m_kv = fix_kv.manifest();
+    assert_eq!(m_kv["configuration"]["debug_assertions"], serde_json::json!(false));
+    assert_eq!(m_kv["configuration"]["cfg"], serde_json::json!(["debug_assertions=\"1\""]));
+    assert!(fix_kv.lean_source().contains("BitVec.ofNat 128 2"));
+
+    // `cfg(miri)` combined with valid cfgs or `--overflow-checks` still fails
+    // closed with zero Lean or manifest artifacts.
+    let plain = b"pub fn selected(x: u64) -> u64 { x }\n";
+    let miri_combos: &[(&str, &[&str])] = &[
+        ("valid before miri", &["--select=selected", "--cfg=alpha", "--cfg=miri", "--cfg=zeta"]),
+        ("valid + miri=1", &["--select=selected", "--cfg=alpha", "--cfg=miri=\"1\""]),
+        ("overflow + miri", &["--select=selected", "--overflow-checks", "--cfg=miri"]),
+    ];
+    for (label, args) in miri_combos {
+        let fix = Capture::new(plain);
+        let out = fix.command().args(*args).output().expect("capture combined miri");
+        assert_refused(label, &fix, &out, "unsupported", "cfg(miri)");
+    }
+}
+
+#[test]
+fn seam_5_rejects_empty_whitespace_malformed_and_missing_cfg_flags() {
+    let plain = b"pub fn selected(x: u64) -> u64 { x }\n";
+
+    // Empty, whitespace, and malformed `--cfg` values fail compilation cleanly
+    // without producing `capture.json` or `Captured.lean`.
+    for raw in ["", " ", "foo)", "a=1", "@bad"] {
+        let fix = Capture::new(plain);
+        let arg = format!("--cfg={raw}");
+        let out = fix.selected_command().arg(&arg).output().expect("capture bad cfg");
+        assert_refused(&arg, &fix, &out, "compiler_failed", "rustc rejected");
+        assert!(stderr(&out).contains("invalid `--cfg` argument"), "{arg}: {}", stderr(&out));
+    }
+
+    // Trailing `--cfg` with no value is rejected by CLI parsing with exit 2.
+    let missing = Capture::new(plain);
+    let out = missing.selected_command().arg("--cfg").output().expect("capture missing cfg");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(status(&out)["status"], "tool_failed");
+    missing.assert_no_capture_artifacts();
+}
