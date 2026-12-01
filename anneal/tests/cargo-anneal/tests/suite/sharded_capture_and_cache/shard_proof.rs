@@ -169,3 +169,69 @@ pub(super) fn render_shard_proof(shard: &Value, cycle_idx: usize, caller_idx: us
     );
     lean_module_source(&imports, &body)
 }
+
+#[test]
+fn render_shard_proof_single_leaf_shard_formats_header_and_leaf_00_ret() {
+    let shard = json!({
+        "shard_idx": 7,
+        "identities": ["crate::leaf_00"],
+        "global_def_id_range": [12, 13],
+    });
+    let out = render_shard_proof(&shard, 3, 9, 42);
+    assert!(out.contains("public import Captured.Shard_007"));
+    assert!(!out.contains("public import Proof.Shard_003"));
+    assert!(out.contains("namespace Proof.Shard_007"));
+    assert!(out.contains("open Captured.Shard_007"));
+    assert!(out.contains("def shardTree : BinChunkTree Body := .leaf body_0"));
+    assert!(out.contains("theorem shardSize : BinChunkTree.size shardTree = 1 := rfl"));
+    assert!(out.contains(") shardTree 12 = true :=\n  BinChunkTree.allIdx_leaf rfl"));
+    assert!(out.contains("BitVec.ofNat 128 42"));
+    assert!(
+        out.contains("theorem shardVerified : TreeLocalVerified Spec.specs shardTree := loc_0")
+    );
+    assert!(out.contains("end Proof.Shard_007\n\nend"));
+}
+
+#[test]
+fn render_shard_proof_cycle_and_caller_shards_emit_cycle_and_dep_proofs() {
+    let cycle = json!({
+        "shard_idx": 1,
+        "identities": ["crate::cycle_a", "crate::cycle_b"],
+        "global_def_id_range": [2, 4],
+    });
+    let cyc_out = render_shard_proof(&cycle, 1, 9, 0);
+    assert!(cyc_out.contains(".branch 1 (.leaf body_0) (.leaf body_1)"));
+    assert!(cyc_out.contains("theorem shardSize : BinChunkTree.size shardTree = 2 := rfl"));
+    assert!(cyc_out.contains(") shardTree 2 = true :=\n  BinChunkTree.allIdx_branch rfl"));
+    assert!(cyc_out.contains("private theorem safeFrom_cycle2"));
+    assert!(cyc_out.contains("private theorem safeFrom_reachesCycle2"));
+    assert!(cyc_out.contains("private theorem loc_0 : LocalBodyVerified body_0"));
+    assert!(cyc_out.contains("private theorem loc_1 : LocalBodyVerified body_1"));
+    assert!(cyc_out.contains("TreeLocalVerified Spec.specs shardTree := ⟨loc_0, loc_1⟩"));
+
+    let caller = json!({
+        "shard_idx": 9,
+        "identities": ["crate::top_caller"],
+        "global_def_id_range": [0, 1],
+    });
+    let caller_out = render_shard_proof(&caller, 1, 9, 0);
+    assert!(caller_out.contains("public import Proof.Shard_001"));
+    assert!(caller_out.contains("BinChunkTree.size Proof.Shard_001.shardTree = 2"));
+    assert!(caller_out.contains("exact (run_initial_success hRuns).1"));
+}
+
+#[test]
+fn render_shard_proof_non_leaf_00_body_uses_zero_ret_alongside_leaf_00() {
+    let shard = json!({
+        "shard_idx": 12,
+        "identities": ["crate::other_fn", "crate::leaf_00"],
+        "global_def_id_range": [4, 6],
+    });
+    let out = render_shard_proof(&shard, 0, 1, 99);
+    assert!(out.contains("namespace Proof.Shard_012"));
+    assert!(out.contains("LocalBodyVerified body_0"));
+    assert!(out.contains("Runs body_0 2 []\n      (.scalar ⟨.i64, false, BitVec.ofNat 128 0⟩)"));
+    assert!(out.contains("LocalBodyVerified body_1"));
+    assert!(out.contains("Runs body_1 2 []\n      (.scalar ⟨.i64, false, BitVec.ofNat 128 99⟩)"));
+    assert!(out.contains("TreeLocalVerified Spec.specs shardTree := ⟨loc_0, loc_1⟩"));
+}
