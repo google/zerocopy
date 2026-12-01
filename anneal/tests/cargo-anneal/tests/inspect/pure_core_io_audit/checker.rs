@@ -161,3 +161,79 @@ pub(super) fn check_pure_core_source(
     }
     Ok(())
 }
+
+#[test]
+fn check_pure_core_source_accepts_clean_pure_core_paths() {
+    let clean = "\
+        use std::collections::BTreeMap;\n\
+        use std::io::{self, Cursor};\n\
+        use crate::model::Foo;\n\
+        use super::helpers::Bar;\n\
+        pub fn f() -> usize { 1 }\n";
+    assert!(check_pure_core_source(clean, "clean.rs", &["custom_shell"]).is_ok());
+    assert!(check_pure_core_source("use std::io::Cursor;", "cursor.rs", &[]).is_ok());
+}
+
+#[test]
+fn check_pure_core_source_rejects_raw_forbidden_tokens() {
+    for src in [
+        "use std::fs;",
+        "use std::process::Command;",
+        "use std::net::TcpStream;",
+        "use std::env::var;",
+        "use std::os::unix;",
+        "use std::time::Instant;",
+        "fn f() { let _ = std::io::stdin(); }",
+        "fn f() { let _ = std::io::stdout(); }",
+        "fn f() { let _ = std::io::stderr(); }",
+        "use std::io::Read;",
+        "use std::io::Write;",
+        "fn f() { let _ = libc::getpid(); }",
+        "fn f() { let _ = exocrate::foo(); }",
+        "fn f() { let _ = clap::Parser; }",
+        "fn f() { let _ = tempfile::tempdir(); }",
+        "fn f() { let _ = walkdir::WalkDir::new(\".\"); }",
+        "fn f() { unsafe { } }",
+        "fn f() { unsafe{} }",
+    ] {
+        let err = check_pure_core_source(src, "raw.rs", &[]).unwrap_err();
+        assert!(err.contains("forbidden token"), "{src}: {err}");
+    }
+}
+
+#[test]
+fn check_pure_core_source_rejects_grouped_nested_and_shell_mod_paths() {
+    for src in [
+        "use std::{collections::BTreeMap, fs as f};",
+        "use std::{collections::{BTreeMap, HashMap}, fs};",
+        "use std::{collections::BTreeMap, process};",
+        "use std::{collections::BTreeMap, net};",
+        "use std::{collections::BTreeMap, env};",
+        "use std::{collections::BTreeMap, os::unix};",
+        "use std::{collections::BTreeMap, time::Duration};",
+    ] {
+        let err = check_pure_core_source(src, "std_mod.rs", &[]).unwrap_err();
+        assert!(err.contains("forbidden `std::"), "{src}: {err}");
+    }
+    for src in [
+        "use std::io::{Cursor, Read};",
+        "use std::io::{Cursor, Write};",
+        "use std::io::{Cursor, stdin};",
+        "use std::io::{Cursor, stdout};",
+        "use std::io::{Cursor, stderr};",
+        "use std::{collections::BTreeMap, io::{Cursor, Write}};",
+    ] {
+        let err = check_pure_core_source(src, "std_io.rs", &[]).unwrap_err();
+        assert!(err.contains("forbidden `std::io::"), "{src}: {err}");
+    }
+    for src in [
+        "use crate::sandbox::run;",
+        "use super::super::verify::check;",
+        "use crate::{core, custom_shell};",
+        "use super::{core, custom_shell::run};",
+    ] {
+        let err =
+            check_pure_core_source(src, "shell.rs", &["custom_shell", "custom_shell"]).unwrap_err();
+        assert!(err.contains("forbidden shell module"), "{src}: {err}");
+    }
+}
