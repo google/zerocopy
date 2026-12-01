@@ -110,3 +110,81 @@ mod rustc_mode_and_env;
 mod setup_and_tool_discovery;
 #[path = "cli/sharding_and_limits.rs"]
 mod sharding_and_limits;
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, ffi::OsStr};
+
+    use super::*;
+
+    fn env_map(cmd: &Command) -> BTreeMap<&OsStr, Option<&OsStr>> {
+        cmd.get_envs().collect()
+    }
+
+    #[test]
+    fn command_direct_sets_binary_workdir_and_sanitized_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cmd = command(Route::Direct, dir.path());
+        assert_eq!(cmd.get_program(), Path::new(env!("CARGO_BIN_EXE_cargo-anneal-test-bin")));
+        assert_eq!(cmd.get_args().count(), 0);
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+        let envs = env_map(&cmd);
+        let cargo_home = dir.path().join("cargo-home");
+        assert_eq!(envs.get(OsStr::new("CARGO_HOME")), Some(&Some(cargo_home.as_os_str())));
+        for key in ["CARGO_TERM_COLOR", "CLICOLOR_FORCE", "FORCE_COLOR"] {
+            assert_eq!(envs.get(OsStr::new(key)), Some(&None), "color var {key} not cleared");
+        }
+    }
+
+    #[test]
+    fn command_cargo_stages_subcmd_prepends_path_and_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cmd1 = command(Route::Cargo, dir.path());
+        let cmd2 = command(Route::Cargo, dir.path());
+        assert_eq!(cmd1.get_program(), Path::new(env!("CARGO")));
+        assert_eq!(cmd1.get_args().collect::<Vec<&OsStr>>(), ["anneal"]);
+        assert_eq!(cmd1.get_current_dir(), Some(dir.path()));
+
+        let cargo_home = dir.path().join("cargo-home");
+        let cargo_bin = cargo_home.join("bin");
+        let subcmd = cargo_bin.join(format!("cargo-anneal{}", env::consts::EXE_SUFFIX));
+        assert!(std::fs::symlink_metadata(&subcmd).is_ok());
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_link(&subcmd).expect("read symlink"),
+            Path::new(env!("CARGO_BIN_EXE_cargo-anneal-test-bin"))
+        );
+
+        let envs = env_map(&cmd2);
+        assert_eq!(envs.get(OsStr::new("CARGO_HOME")), Some(&Some(cargo_home.as_os_str())));
+        let path_val = envs.get(OsStr::new("PATH")).and_then(|v| *v).expect("PATH set");
+        assert_eq!(env::split_paths(path_val).next().as_deref(), Some(cargo_bin.as_path()));
+        for key in ["CARGO_TERM_COLOR", "CLICOLOR_FORCE", "FORCE_COLOR"] {
+            assert_eq!(envs.get(OsStr::new(key)), Some(&None), "color var {key} not cleared");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assert_result_checks_exit_code_stdout_and_stderr() {
+        use std::{os::unix::process::ExitStatusExt, panic::catch_unwind};
+        let out = |raw: i32, stdout: &[u8], stderr: &[u8]| Output {
+            status: std::process::ExitStatus::from_raw(raw),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        let ok = out(2 << 8, b"hello ok\n", b"warn detail\n");
+        assert_result(&ok, 2, "ok", "detail");
+
+        for bad in [
+            out(1 << 8, b"hello ok\n", b"warn detail\n"),
+            out(9, b"hello ok\n", b"warn detail\n"),
+            out(2 << 8, b"missing\n", b"warn detail\n"),
+            out(2 << 8, b"hello ok\n", b"other\n"),
+        ] {
+            let err = catch_unwind(|| assert_result(&bad, 2, "ok", "detail")).unwrap_err();
+            let msg = err.downcast_ref::<String>().map(String::as_str).unwrap_or("");
+            assert!(msg.contains("expected status 2"), "unexpected panic: {msg}");
+        }
+    }
+}
