@@ -142,3 +142,55 @@ pub(super) fn anti_bypass_gate_rejects_compile_errors_panics_and_zero_exit() {
         ReplayVerdict::ConfirmedMiriUb { .. }
     ));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_ce_populates_all_counterexample_and_trace_fields() {
+        let ce = synthetic_ce(Some(WitnessClass::ReplayableMiriUb), Some("custom note"));
+        assert!(ce.args.is_empty());
+        assert_eq!(ce.caller_mem, CallerMemory::default());
+        assert_eq!(ce.witness_class, Some(WitnessClass::ReplayableMiriUb));
+        assert_eq!(ce.witness_note.as_deref(), Some("custom note"));
+        assert!(ce.fault_location.is_none());
+        assert_eq!(ce.trace.body_id, 0);
+        assert_eq!(ce.trace.identity, "test::synthetic");
+        assert_eq!(ce.trace.steps_executed, 1);
+        assert_eq!(ce.trace.fuel_limit, 16);
+        assert_eq!(ce.trace.outcome, Outcome::Fault(FaultDetail::undefined("synthetic")));
+        assert!(ce.trace.events.is_empty());
+        assert!(ce.trace.final_state.is_none());
+
+        let bare = synthetic_ce(None, None);
+        assert!(bare.witness_class.is_none());
+        assert!(bare.witness_note.is_none());
+    }
+
+    #[test]
+    fn anti_bypass_gate_boundary_cases_reject_runner_errors_signals_and_zero_exit_ub() {
+        let model_no_note = synthetic_ce(Some(WitnessClass::ModelOnlyUnreplayed), None);
+        assert_eq!(
+            gate_witness_replay(&model_no_note, || panic!("runner must not execute")),
+            ReplayVerdict::ModelOnlyUnreplayed { note: "conservative model-only UB class".into() }
+        );
+
+        let replayable = synthetic_ce(Some(WitnessClass::ReplayableMiriUb), None);
+        assert_eq!(
+            gate_witness_replay(&replayable, || Err("spawn failed".into())),
+            ReplayVerdict::ReplayFailed { reason: "spawn failed".into() }
+        );
+        assert!(matches!(
+            gate_witness_replay(&replayable, || Ok((None, "killed by signal".into()))),
+            ReplayVerdict::ReplayFailed { .. }
+        ));
+        assert!(matches!(
+            gate_witness_replay(&replayable, || Ok((
+                Some(0),
+                "error: Undefined Behavior: fake message with zero exit".into(),
+            ))),
+            ReplayVerdict::ReplayFailed { .. }
+        ));
+    }
+}
