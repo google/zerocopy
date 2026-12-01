@@ -180,3 +180,68 @@ pub(in crate::miri_runner) fn write_new_miri_ready_stamp(
         .map_err(|e| format!("flush staged Miri ready stamp {}: {e}", stamp_path.display()))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_hash_stamp_write_and_missing_input_rejections() {
+        let m1 = BTreeMap::from([("a".into(), "11".into()), ("b".into(), "22".into())]);
+        assert_eq!(format_rel_file_manifest_sha256(&m1), sha256_bytes_hex(b"a:11\nb:22\n"));
+        assert_ne!(
+            format_rel_file_manifest_sha256(&BTreeMap::from([("ab".into(), "1".into())])),
+            format_rel_file_manifest_sha256(&BTreeMap::from([("a".into(), "b1".into())]))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let stage_ok = dir.path().join("stage-ok");
+        fs::create_dir_all(&stage_ok).unwrap();
+        write_new_miri_ready_stamp(&stage_ok, "{\"ready\":1}\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(stage_ok.join(".anneal-miri-ready")).unwrap(),
+            "{\"ready\":1}\n"
+        );
+        let dup_err = write_new_miri_ready_stamp(&stage_ok, "{\"ready\":2}\n").unwrap_err();
+        assert!(dup_err.contains("create staged Miri ready stamp"), "{dup_err}");
+        assert_eq!(
+            fs::read_to_string(stage_ok.join(".anneal-miri-ready")).unwrap(),
+            "{\"ready\":1}\n"
+        );
+
+        #[cfg(unix)]
+        {
+            let stage_sym = dir.path().join("stage-sym");
+            fs::create_dir_all(&stage_sym).unwrap();
+            let missing_target = dir.path().join("dangling-target");
+            std::os::unix::fs::symlink(&missing_target, stage_sym.join(".anneal-miri-ready"))
+                .unwrap();
+            let sym_err = write_new_miri_ready_stamp(&stage_sym, "x").unwrap_err();
+            assert!(sym_err.contains("create staged Miri ready stamp"), "{sym_err}");
+            assert!(!missing_target.exists());
+        }
+
+        let sys = dir.path().join("sysroot");
+        let bin = sys.join("bin");
+        let vendor = sys.join("lib/rustlib/src/rust/library/vendor");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&vendor).unwrap();
+        for name in ["rustc", "cargo", "miri", "cargo-miri"] {
+            fs::write(bin.join(name), name.as_bytes()).unwrap();
+        }
+        let fp_a = compute_miri_setup_input_sha256(&sys, "tag-a").unwrap();
+        let fp_b = compute_miri_setup_input_sha256(&sys, "tag-b").unwrap();
+        assert_ne!(fp_a, fp_b);
+
+        for missing in ["rustc", "cargo", "miri", "cargo-miri"] {
+            let p = bin.join(missing);
+            let saved = fs::read(&p).unwrap();
+            fs::remove_file(&p).unwrap();
+            assert!(compute_miri_setup_input_sha256(&sys, "tag-a").is_err(), "{missing}");
+            fs::write(&p, saved).unwrap();
+        }
+        fs::remove_dir_all(&vendor).unwrap();
+        let vend_err = compute_miri_setup_input_sha256(&sys, "tag-a").unwrap_err();
+        assert!(vend_err.contains("lacks vendored `rust-src`"), "{vend_err}");
+    }
+}
