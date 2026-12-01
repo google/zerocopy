@@ -100,3 +100,46 @@ fn timeout_fails_visibly_and_retains_available_output() {
 fn retention_failure_does_not_hide_the_original_failure() {
     execution_and_timeouts::retention_failure_does_not_hide_the_original_failure();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{OsStr, OsString};
+
+    use super::*;
+
+    #[test]
+    fn run_directory_creates_unique_directories_with_revision_and_timeout() {
+        let (run1, run2) = (run_directory(), run_directory());
+        let (p1, p2) = (run1.path().to_path_buf(), run2.path().to_path_buf());
+        assert_ne!(p1, p2);
+        assert!(p1.is_dir() && p2.is_dir() && p1.is_absolute());
+
+        let meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(p1.join("run.json")).expect("read run.json"))
+                .expect("parse run.json");
+        assert_eq!(meta["source_revision_supplied_by_caller"], "runner-test-revision");
+        assert_eq!(meta["original_run_root"], p1.to_string_lossy().as_ref());
+        assert_eq!(meta["process_timeout_seconds"], 10.0);
+
+        drop((run1, run2));
+        assert!(!p1.exists() && !p2.exists());
+    }
+
+    #[test]
+    fn helper_targets_current_exe_with_child_fixture_args_and_mode_env() {
+        let inv_fail = helper("failure");
+        let inv_env = helper("environment");
+        assert_eq!(inv_fail.executable, std::env::current_exe().expect("current_exe"));
+        let args: Vec<&OsStr> = inv_fail.arguments.iter().map(AsRef::as_ref).collect();
+        assert_eq!(args, ["--exact", "child_fixture", "--ignored", "--nocapture"]);
+        assert_eq!(inv_fail.environment.len(), 1);
+        assert_eq!(
+            inv_fail.environment.get(OsStr::new("ANNEAL_CHILD_FIXTURE")),
+            Some(&OsString::from("failure"))
+        );
+        assert_eq!(
+            inv_env.environment.get(OsStr::new("ANNEAL_CHILD_FIXTURE")),
+            Some(&OsString::from("environment"))
+        );
+    }
+}
