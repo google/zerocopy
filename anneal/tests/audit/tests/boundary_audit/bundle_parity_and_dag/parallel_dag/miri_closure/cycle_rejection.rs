@@ -81,3 +81,131 @@ pub(super) fn check_miri_closure_import_cycles(
         "unexpected 1-cold cached-node cycle error: {err_cyc_cached}"
     );
 }
+
+// Verifies pre-compile policy rejections in `verify_and_stage_miri_entries`:
+// in-checkout cache dirs, duplicate modules, missing or mismatched source
+// digests, symlinked sources, self-imports (with uppercase hex digests),
+// 3-node cycles, and acyclic entry prefixes entering a cycle.
+#[cfg(target_os = "linux")]
+#[test]
+fn rejects_self_loops_three_node_cycles_tails_and_invalid_inputs() {
+    let fix = TempFixture::new(None);
+    let vendor = fix.root.join("cycle-hardening-vendor");
+    fs::create_dir_all(vendor.join("Miri")).unwrap();
+
+    let ext_tmp = tempfile::Builder::new().prefix("anneal-cyc-cache-").tempdir().unwrap();
+    let ext_cache = ext_tmp.path().join("miri-cache");
+
+    let mk_entry = |module: &str, rel: &str| MiriClosureEntry {
+        module: module.to_string(),
+        path: rel.to_string(),
+        olean_sha256: "0".repeat(64),
+        olean_server_sha256: None,
+        olean_private_sha256: None,
+    };
+
+    let expect_rej = |checker: &mut Checker,
+                      entries: &[MiriClosureEntry],
+                      sources: &BTreeMap<String, String>,
+                      needle: &str| {
+        let err = checker.verify_and_stage_miri_entries(&vendor, entries, sources).unwrap_err();
+        assert_eq!((err.code, err.phase.as_str()), (1, "miri-pin"), "{err}");
+        assert!(err.message.contains(needle), "expected {needle:?}: {err}");
+    };
+
+    let files = [
+        ("Miri.Self", "Miri/Self.lean", "prelude\nimport Miri.Self\n"),
+        ("Miri.A", "Miri/A.lean", "prelude\nimport Miri.B\n"),
+        ("Miri.B", "Miri/B.lean", "prelude\nimport Miri.C\n"),
+        ("Miri.C", "Miri/C.lean", "prelude\nimport Miri.A\n"),
+        ("Miri.Entry", "Miri/Entry.lean", "prelude\nimport Miri.LoopA\nimport Miri.Unknown\n"),
+        ("Miri.LoopA", "Miri/LoopA.lean", "prelude\nimport Miri.LoopB\n"),
+        ("Miri.LoopB", "Miri/LoopB.lean", "prelude\nimport Miri.LoopA\n"),
+    ];
+    let mut all_sources = BTreeMap::new();
+    for (_, rel, src) in &files {
+        fs::write(vendor.join(rel), src).unwrap();
+        all_sources.insert((*rel).to_string(), sha256_bytes(src.as_bytes()));
+    }
+
+    let mut c = fix.checker();
+    c.set_require_mir_wp(false);
+    c.run().unwrap();
+    c.set_miri_cache_dir(Some(fix.root.join("inside-cache")));
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Self", "Miri/Self.lean")],
+        &all_sources,
+        "outside the repository checkout",
+    );
+
+    c.set_miri_cache_dir(Some(ext_cache.clone()));
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Self", "Miri/Self.lean"), mk_entry("Miri.Self", "Miri/Self.lean")],
+        &all_sources,
+        "duplicate Miri closure module Miri.Self",
+    );
+
+    let mut missing_src = all_sources.clone();
+    missing_src.remove("Miri/Self.lean");
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Self", "Miri/Self.lean")],
+        &missing_src,
+        "missing pinned source digest for Miri closure module Miri/Self.lean",
+    );
+
+    let mut bad_src = all_sources.clone();
+    bad_src.insert("Miri/Self.lean".to_string(), "f".repeat(64));
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Self", "Miri/Self.lean")],
+        &bad_src,
+        "staged Miri source SHA-256 mismatch for Miri/Self.lean",
+    );
+
+    let link_path = vendor.join("Miri/Sym.lean");
+    symlink(vendor.join("Miri/Self.lean"), &link_path).unwrap();
+    let mut sym_src = all_sources.clone();
+    sym_src.insert("Miri/Sym.lean".to_string(), all_sources["Miri/Self.lean"].clone());
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Sym", "Miri/Sym.lean")],
+        &sym_src,
+        "expected a regular file",
+    );
+    fs::remove_file(&link_path).unwrap();
+
+    // Uppercase hex digest must pass staging and fail on self-import.
+    let mut upper_src = all_sources.clone();
+    upper_src
+        .insert("Miri/Self.lean".to_string(), all_sources["Miri/Self.lean"].to_ascii_uppercase());
+    expect_rej(
+        &mut c,
+        &[mk_entry("Miri.Self", "Miri/Self.lean")],
+        &upper_src,
+        "self-import in Miri closure module Miri.Self",
+    );
+
+    // 3-node cycle (`Miri.A -> Miri.B -> Miri.C -> Miri.A`).
+    let tri_entries = [
+        mk_entry("Miri.A", "Miri/A.lean"),
+        mk_entry("Miri.B", "Miri/B.lean"),
+        mk_entry("Miri.C", "Miri/C.lean"),
+    ];
+    expect_rej(&mut c, &tri_entries, &all_sources, "import cycle in Miri closure modules");
+
+    // Acyclic entry (`Miri.Entry -> Miri.LoopA <-> Miri.LoopB`) plus an
+    // unknown `Miri.Unknown` edge emits zero `.olean`s.
+    let tail_entries = [
+        mk_entry("Miri.Entry", "Miri/Entry.lean"),
+        mk_entry("Miri.LoopA", "Miri/LoopA.lean"),
+        mk_entry("Miri.LoopB", "Miri/LoopB.lean"),
+    ];
+    expect_rej(&mut c, &tail_entries, &all_sources, "import cycle in Miri closure modules");
+    for rel_olean in ["Miri/Self.olean", "Miri/A.olean", "Miri/Entry.olean"] {
+        assert!(!c.stage().join("miri-lib").join(rel_olean).exists());
+        assert!(!ext_cache.join(rel_olean).exists());
+    }
+}
