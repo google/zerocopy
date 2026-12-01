@@ -224,3 +224,55 @@ fn schema_v5_golden_matches_live_capture_serialization() {
          (plus EXPECTED_SCHEMA_V5_GOLDEN_SHA256 in both crates) in lockstep"
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn sample(r: &str) -> Value {
+        let a64 = "a".repeat(64);
+        json!({
+            "compiler": {"commit": "abc", "version": "1.98", "sysroot": "/sys", "rustc_sha256": "11",
+                "driver": {"linkage": "static_exe", "driver_sha256": a64, "dso_digests": {"x": "1"}}},
+            "configuration": {"crate_root": r, "declared_source_files": [r]}, "source_files": [{"path": r}]
+        })
+    }
+
+    #[test]
+    fn sha256_and_normalize_host_fields_work_and_reject_malformed() {
+        let (h, norm) = (sha256_hex, assert_and_normalize_host_fields);
+        assert_eq!(h(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(h(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib.rs");
+        std::fs::write(&lib, "").unwrap();
+        let canon = lib.canonicalize().unwrap().to_string_lossy().into_owned();
+        let (mut got, z64, mut want) = (sample(&canon), "0".repeat(64), sample("lib.rs"));
+        norm(&mut got, &lib);
+        want["compiler"] = json!({
+            "commit": "<normalized-compiler-commit>", "version": "<normalized-compiler-version>",
+            "sysroot": "<normalized-sysroot>", "rustc_sha256": z64,
+            "driver": {"linkage": "dynamic_dso", "driver_sha256": z64, "dso_digests": {}}
+        });
+        assert_eq!(got, want);
+        for mutate in [
+            |m: &mut Value| m["compiler"]["commit"] = json!(""),
+            |m: &mut Value| m["compiler"]["extra"] = json!("x"),
+            |m: &mut Value| m["compiler"]["driver"]["linkage"] = json!("bad"),
+            |m: &mut Value| m["compiler"]["driver"]["driver_sha256"] = json!("short"),
+            |m: &mut Value| m["compiler"]["driver"]["dso_digests"] = json!([]),
+            |m: &mut Value| m["configuration"]["crate_root"] = json!("/wrong"),
+            |m: &mut Value| m["configuration"]["declared_source_files"] = json!([]),
+            |m: &mut Value| m["source_files"][0]["path"] = json!("/wrong"),
+        ] as [fn(&mut Value); 8]
+        {
+            let mut bad = sample(&canon);
+            mutate(&mut bad);
+            assert!(catch_unwind(AssertUnwindSafe(|| norm(&mut bad, &lib))).is_err());
+        }
+    }
+}
