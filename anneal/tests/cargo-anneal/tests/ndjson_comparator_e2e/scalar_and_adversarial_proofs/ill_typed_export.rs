@@ -85,4 +85,106 @@ pub(super) fn run_ndjson_kernels_reject_ill_typed_proof_export() {
         assert_eq!(err.code, 1, "{kernel}: {err}");
         assert!(err.message.contains(reason), "{kernel}: {err}");
     }
+    verify_additional_kernel_cases(&mut checker, tmp.path(), &exported, &good, &bad);
+}
+
+fn verify_additional_kernel_cases(
+    checker: &mut Checker,
+    tmp: &Path,
+    exported: &str,
+    good: &Path,
+    bad: &Path,
+) {
+    checker.set_paranoid_quorum(false);
+    assert!(!checker.paranoid_quorum());
+    let g2 = checker.run_ndjson_kernels(good).unwrap();
+    assert_eq!(g2.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["nanoda_bin", "con-ron"]);
+    for (k, v) in g2 {
+        assert!(v.is_ok(), "{k}: {v:?}");
+    }
+    let b2 = checker.run_ndjson_kernels(bad).unwrap();
+    assert_eq!(b2.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["nanoda_bin", "con-ron"]);
+    for (k, v) in b2 {
+        assert_eq!(v.expect_err(k).code, 1, "{k}");
+    }
+
+    checker.set_paranoid_quorum(true);
+    assert!(checker.paranoid_quorum());
+    for (k, v) in checker.run_ndjson_kernels(bad).unwrap() {
+        let e = v.expect_err(k);
+        match k {
+            "nanoda_bin" => {
+                assert_eq!((e.code, e.phase.as_str()), (1, "ndjson-nanoda"), "{e}");
+                assert!(
+                    e.message.contains("def_eq") && e.message.contains("exit Some(101)"),
+                    "{e}"
+                );
+            }
+            "con-ron" | "con-leche" => {
+                let ph = if k == "con-ron" { "ndjson-con-ron" } else { "ndjson-con-leche" };
+                assert_eq!((e.code, e.phase.as_str()), (1, ph), "{e}");
+                assert!(
+                    e.message.contains("type mismatch in theorem")
+                        && e.message.contains("(--verified)")
+                        && e.message.contains("exit Some(1)"),
+                    "{e}"
+                );
+            }
+            "lean4lean" => {
+                assert_eq!((e.code, e.phase.as_str()), (2, "ndjson-lean4lean"), "{e}");
+                assert!(
+                    e.message.contains("Lean runtime panic marker")
+                        && e.message.contains("PANIC at "),
+                    "{e}"
+                );
+            }
+            other => panic!("unexpected kernel {other}"),
+        }
+    }
+
+    let (wt_nd, bc_nd) = build_corrupt_exports(exported);
+    for (name, body) in [
+        ("wrong_type.ndjson", wt_nd),
+        ("bad_const.ndjson", bc_nd),
+        (
+            "trunc.ndjson",
+            format!("{}{{bad\n", exported.lines().take(2).collect::<Vec<_>>().join("\n") + "\n"),
+        ),
+    ] {
+        let p = tmp.join(name);
+        fs::write(&p, body).unwrap();
+        let vs = checker.run_ndjson_kernels(&p).unwrap();
+        assert_eq!(vs.len(), 4, "{name}");
+        for (k, v) in vs {
+            let e = v.unwrap_err();
+            assert_ne!(e.code, 0, "{name}/{k}: {e}");
+            assert!(!e.message.is_empty(), "{name}/{k}: {e}");
+        }
+    }
+
+    let miss = checker.run_ndjson_kernels(&tmp.join("missing.ndjson")).unwrap_err();
+    assert_eq!((miss.code, miss.phase.as_str()), (2, "ndjson-kernels"), "{miss}");
+}
+
+fn build_corrupt_exports(ndjson: &str) -> (String, String) {
+    let lines: Vec<Value> = ndjson.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let max_in = lines.iter().filter_map(|v| v["in"].as_u64()).max().unwrap();
+    let max_ie = lines.iter().filter_map(|v| v["ie"].as_u64()).max().unwrap();
+    let sort0 = lines
+        .iter()
+        .find_map(|v| {
+            (v.get("sort").and_then(|s| s.as_u64()) == Some(0)).then(|| v["ie"].as_u64().unwrap())
+        })
+        .unwrap();
+    let thm_idx = lines.iter().rposition(|v| v.get("thm").is_some()).unwrap();
+
+    let mut wt = lines.clone();
+    wt[thm_idx]["thm"]["type"] = json!(sort0);
+
+    let mut bc = lines;
+    bc.insert(thm_idx, json!({"ie": max_ie + 1, "const": {"name": max_in + 99, "us": []}}));
+    bc[thm_idx + 1]["thm"]["value"] = json!(max_ie + 1);
+
+    let ser = |ls: Vec<Value>| ls.into_iter().map(|v| format!("{v}\n")).collect::<String>();
+    (ser(wt), ser(bc))
 }
