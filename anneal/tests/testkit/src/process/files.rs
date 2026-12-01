@@ -90,16 +90,38 @@ pub fn write_regular_file(path: &Path, bytes: &[u8]) -> TestResult {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use serde_json::json;
 
     use super::*;
 
+    struct CanonicalTempDir {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+    }
+
+    impl CanonicalTempDir {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            // Canonicalize `dir.path()` so symlinked `TMPDIR` roots (such as
+            // macOS `/var -> /private/var`) never trip
+            // `reject_symlink_components`.
+            let root = fs::canonicalize(dir.path()).unwrap();
+            Self { _dir: dir, root }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+    }
+
     #[cfg(unix)]
-    fn assert_sym_err(res: TestResult) -> String {
+    fn assert_sym_err(res: TestResult, expected_path: &Path) {
         let err = res.unwrap_err();
-        let needle = "symlink is not an owned fixture destination:";
-        assert!(err.contains(needle), "{err}");
-        err
+        let expected =
+            format!("symlink is not an owned fixture destination: {}", expected_path.display());
+        assert_eq!(err, expected);
     }
 
     #[test]
@@ -129,7 +151,7 @@ mod tests {
 
     #[test]
     fn reject_symlink_components_covers_ancestors_missing_and_non_dir() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonicalTempDir::new();
         let real_dir = dir.path().join("real");
         let real_file = real_dir.join("leaf.txt");
         fs::create_dir_all(&real_dir).unwrap();
@@ -147,17 +169,18 @@ mod tests {
             symlink(&real_dir, &sub_link).unwrap();
             let dir_link = dir.path().join("dir_link");
             symlink(&real_dir, &dir_link).unwrap();
-            let err =
-                assert_sym_err(reject_symlink_components(&dir_link.join("sub_link/leaf.txt")));
-            assert!(err.ends_with("dir_link"), "{err}");
+            assert_sym_err(
+                reject_symlink_components(&dir_link.join("sub_link/leaf.txt")),
+                &dir_link,
+            );
 
             let file_link = dir.path().join("file_link");
             symlink(&real_file, &file_link).unwrap();
-            assert_sym_err(reject_symlink_components(&file_link));
+            assert_sym_err(reject_symlink_components(&file_link), &file_link);
 
             let dangling = dir.path().join("dangling");
             symlink(dir.path().join("absent"), &dangling).unwrap();
-            assert_sym_err(reject_symlink_components(&dangling));
+            assert_sym_err(reject_symlink_components(&dangling), &dangling);
         }
     }
 
@@ -167,7 +190,7 @@ mod tests {
             let err = write_regular_file(bad, b"x").unwrap_err();
             assert!(err.contains("destination has no parent directory:"), "{err}");
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonicalTempDir::new();
         let err = write_regular_file(&dir.path().join("absent/out.txt"), b"x").unwrap_err();
         assert!(err.contains("stage "), "{err}");
 
@@ -184,14 +207,14 @@ mod tests {
             fs::write(&secret, b"keep").unwrap();
             let file_link = dir.path().join("link.txt");
             symlink(&secret, &file_link).unwrap();
-            assert_sym_err(write_regular_file(&file_link, b"clobber"));
+            assert_sym_err(write_regular_file(&file_link, b"clobber"), &file_link);
             assert_eq!(fs::read(&secret).unwrap(), b"keep");
 
             let outside = dir.path().join("outside");
             fs::create_dir(&outside).unwrap();
             let dir_link = dir.path().join("dir_link");
             symlink(&outside, &dir_link).unwrap();
-            assert_sym_err(write_regular_file(&dir_link.join("out.txt"), b"clobber"));
+            assert_sym_err(write_regular_file(&dir_link.join("out.txt"), b"clobber"), &dir_link);
             assert!(!outside.join("out.txt").exists());
         }
     }
@@ -201,7 +224,7 @@ mod tests {
     fn write_regular_file_preserves_permissions_and_breaks_hard_links() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonicalTempDir::new();
         let dest = dir.path().join("dest.txt");
         let alias = dir.path().join("alias.txt");
         fs::write(&dest, b"old").unwrap();
@@ -221,7 +244,7 @@ mod tests {
 
     #[test]
     fn write_json_writes_pretty_safely_and_breaks_hard_links() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = CanonicalTempDir::new();
         let path = dir.path().join("data.json");
         write_json(&path, &json!({"step": 1})).unwrap();
         let alias = dir.path().join("alias.json");
@@ -245,7 +268,7 @@ mod tests {
             assert_ne!(p_ino, a_ino);
             let link = dir.path().join("link.json");
             symlink(&path, &link).unwrap();
-            assert_sym_err(write_json(&link, &json!({"bad": true})));
+            assert_sym_err(write_json(&link, &json!({"bad": true})), &link);
             let cur_val: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(cur_val, next);
         }
