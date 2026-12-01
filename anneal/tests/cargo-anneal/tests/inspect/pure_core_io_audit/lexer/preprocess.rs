@@ -149,3 +149,75 @@ pub(in super::super) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_comment_or_string_handles_comments_raw_strings_escapes_and_chars() {
+        let line = b"// hi\nrest";
+        assert_eq!(skip_comment_or_string(line, 0), Some(5));
+
+        let nested = b"/* a /* b */ c */x";
+        assert_eq!(skip_comment_or_string(nested, 0), Some(nested.len() - 1));
+
+        let raw = br###"r##"a"#b"##x"###;
+        assert_eq!(skip_comment_or_string(raw, 0), Some(raw.len() - 1));
+        let braw = br##"br#"a"b"#z"##;
+        assert_eq!(skip_comment_or_string(braw, 0), Some(braw.len() - 1));
+
+        let esc = br#""a\"b\\"x"#;
+        assert_eq!(skip_comment_or_string(esc, 0), Some(esc.len() - 1));
+
+        assert_eq!(skip_comment_or_string(b"'\\n'x", 0), Some(4));
+        assert_eq!(skip_comment_or_string(b"'\\x7f'x", 0), Some(6));
+        assert_eq!(skip_comment_or_string(b"'a'x", 0), Some(3));
+        assert_eq!(skip_comment_or_string(b"'life", 0), None);
+        assert_eq!(skip_comment_or_string(b"r_ident", 0), None);
+    }
+
+    #[test]
+    fn strip_cfg_test_blocks_strips_items_and_respects_strings_and_comments() {
+        let src = concat!(
+            "fn keep_top() {}\n",
+            "const S: &str = \"#[cfg(test)]\";\n",
+            "// #[cfg(test)]\n",
+            "#[cfg(not(test))]\nfn keep_attr() {}\n",
+            "#[cfg(test)] mod external;\n",
+            "fn keep_mid() {}\n",
+            "#[cfg(test)]\nmod tests {\n",
+            "    fn helper() { let _ = \"}}\"; /* } */ }\n",
+            "    fn inside_after() {}\n",
+            "}\n",
+            "fn keep_bottom() {}\n",
+        );
+        let stripped = strip_cfg_test_blocks(src);
+        assert!(stripped.contains("fn keep_top() {}"));
+        assert!(stripped.contains("const S: &str = \"#[cfg(test)]\";"));
+        assert!(stripped.contains("// #[cfg(test)]"));
+        assert!(stripped.contains("#[cfg(not(test))]\nfn keep_attr() {}"));
+        assert!(stripped.contains("fn keep_mid() {}"));
+        assert!(stripped.contains("fn keep_bottom() {}"));
+        assert!(!stripped.contains("mod external"));
+        assert!(!stripped.contains("mod tests"));
+        assert!(!stripped.contains("fn helper"));
+        assert!(!stripped.contains("fn inside_after"));
+    }
+
+    #[test]
+    fn collect_rs_files_recurses_and_filters_non_rust_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
+        fs::write(root.join("lib.rs"), "fn a() {}\n").unwrap();
+        fs::write(root.join("sub/deep/mod.rs"), "fn b() {}\n").unwrap();
+        fs::write(root.join("notes.md"), "skip\n").unwrap();
+        fs::write(root.join("sub/foo.rs.bak"), "skip\n").unwrap();
+
+        let mut got = Vec::new();
+        collect_rs_files(root, &mut got);
+        got.sort();
+        assert_eq!(got, vec![root.join("lib.rs"), root.join("sub/deep/mod.rs")]);
+    }
+}
