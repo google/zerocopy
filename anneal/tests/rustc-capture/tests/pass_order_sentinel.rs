@@ -170,3 +170,90 @@ mod cfg_expansion_and_o1a_dual;
 mod feature_allowlist;
 #[path = "pass_order_sentinel/mir_pass_seams.rs"]
 mod mir_pass_seams;
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        os::unix::process::ExitStatusExt,
+        panic::{AssertUnwindSafe, catch_unwind},
+        process::ExitStatus,
+    };
+
+    use super::*;
+
+    fn panics(label: &str, f: impl FnOnce()) {
+        assert!(catch_unwind(AssertUnwindSafe(f)).is_err(), "expected {label} to panic");
+    }
+
+    #[test]
+    fn capture_staging_and_command_builders_construct_expected_inputs() {
+        let cap = Capture::new(b"fn demo() {}\n");
+        assert_eq!(cap.source, cap.directory.path().join("input.rs"));
+        assert_eq!(cap.output, cap.directory.path().join("output"));
+        assert_eq!(std::fs::read(&cap.source).unwrap(), b"fn demo() {}\n");
+        cap.assert_no_capture_artifacts();
+
+        let (s, o) = (cap.source.to_string_lossy(), cap.output.to_string_lossy());
+        let sys = sysroot().to_string_lossy().into_owned();
+        let want = |name: &str, src: bool, sel: Option<&str>| -> Vec<String> {
+            let flag = format!("--crate-name={name}");
+            let mut a = vec!["capture", "--crate-root", &s, &flag];
+            a.extend(["--target=x86_64-unknown-linux-gnu", "--out-dir", &o, "--sysroot", &sys]);
+            if src {
+                a.extend(["--source-file", &s]);
+            }
+            a.extend(sel);
+            a.into_iter().map(str::to_owned).collect()
+        };
+        let got =
+            |c: Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+        let cmd = cap.command();
+        assert_eq!(cmd.get_program(), env!("CARGO_BIN_EXE_anneal-rustc-capture-test-bin"));
+        assert_eq!(cmd.get_current_dir(), Some(cap.directory.path()));
+        assert_eq!(got(cmd), want("sentinel", true, None));
+        assert_eq!(got(cap.command_with("custom", false)), want("custom", false, None));
+        assert_eq!(got(cap.selected_command()), want("sentinel", true, Some("--select=selected")));
+    }
+
+    #[test]
+    fn capture_readers_and_artifact_guard_check_both_files() {
+        let cap = Capture::new(b"");
+        std::fs::create_dir_all(&cap.output).unwrap();
+        for (name, body) in [("Captured.lean", "-- lean\n"), ("capture.json", "{\"ok\":true}")] {
+            std::fs::write(cap.output.join(name), body).unwrap();
+            panics(name, || cap.assert_no_capture_artifacts());
+            if name == "Captured.lean" {
+                assert_eq!(cap.lean_source(), body);
+            } else {
+                assert_eq!(cap.manifest(), json!({"ok": true}));
+            }
+            std::fs::remove_file(cap.output.join(name)).unwrap();
+        }
+        cap.assert_no_capture_artifacts();
+    }
+
+    #[test]
+    fn status_stderr_and_assert_refused_check_exit_json_and_artifacts() {
+        let cap = Capture::new(b"");
+        let mk = |c, out: &[u8]| Output {
+            status: ExitStatus::from_raw(c << 8),
+            stdout: out.into(),
+            stderr: b"err line".into(),
+        };
+        let ok = mk(1, br#"{"status":"rejected","detail":"bad pass"}"#);
+        assert_eq!(stderr(&ok), "err line");
+        assert_eq!(status(&ok), json!({"status": "rejected", "detail": "bad pass"}));
+        assert_refused("match", &cap, &ok, "rejected", "bad pass");
+        for (label, out) in [
+            ("exit 0", mk(0, br#"{"status":"rejected","detail":"bad pass"}"#)),
+            ("wrong status", mk(1, br#"{"status":"accepted","detail":"bad pass"}"#)),
+            ("missing needle", mk(1, br#"{"status":"rejected","detail":"other"}"#)),
+        ] {
+            panics(label, || assert_refused(label, &cap, &out, "rejected", "bad pass"));
+        }
+        std::fs::create_dir_all(&cap.output).unwrap();
+        std::fs::write(cap.output.join("capture.json"), b"{}").unwrap();
+        panics("artifact", || assert_refused("artifact", &cap, &ok, "rejected", "bad pass"));
+    }
+}
