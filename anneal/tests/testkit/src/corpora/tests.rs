@@ -197,3 +197,76 @@ pub fn bug() {}
     );
     assert_eq!(updated[2].expectation, PrimaryExpectation::Pass);
 }
+
+#[test]
+fn parse_rejects_malformed_headers_directives_and_accepts_default_case() {
+    let def = DirectiveParser::parse("s", Path::new("d.rs"), "//@ pass\nfn f() {}\n").unwrap();
+    assert!(def.len() == 1 && def[0].name == "default");
+    assert_eq!(def[0].expectation, PrimaryExpectation::Pass);
+
+    let bad = [
+        ("// === case: foo\n//@ pass\n", "malformed `// === case:"),
+        ("// === case: bad-name ===\n//@ pass\n", "invalid case name"),
+        ("// === case:  ===\n//@ pass\n", "invalid case name"),
+        ("// === case: a ===\n//@ pass\n// === case: a ===\n//@ pass\n", "duplicate case name"),
+        ("//@ pass\n// === case: a ===\n//@ pass\n", "before the first"),
+        ("// === case: a ===\n//@ kills-guard: g\n//@ kills-guard: g\n", "duplicate `kills-guard`"),
+        ("// === case: a ===\n//@ kills-guard: bad/id\n//@ pass\n", "invalid guard id"),
+        ("// === case: a ===\n//@ pass\n//@ fail(audit): \"x\"\n", "multiple primary"),
+        ("// === case: a ===\nfn f() {}\n", "missing primary"),
+        ("// === case: a ===\n//@ bogus\n", "unknown directive"),
+        (
+            "// === case: a ===\n//@ fail(capture): \"e\"\n//@ mir-contains: \"x\"\n",
+            "capture`-stage",
+        ),
+    ];
+    for (src, needle) in bad {
+        let err = DirectiveParser::parse("s", Path::new("f.rs"), src).unwrap_err();
+        assert!(err.contains(needle), "missing {needle:?} in {err}");
+    }
+}
+
+#[test]
+fn evaluate_case_checks_mir_assertions_and_failure_mismatch() {
+    let src = "\
+// === case: mir_p ===\n//@ pass\n//@ mir-contains: \"ok\"\n//@ mir-not-contains: \"bad\"\nfn a() {}
+// === case: fail_a ===\n//@ fail(audit): \"need\"\nfn b() {}
+";
+    let cases = DirectiveParser::parse("s", Path::new("f.rs"), src).unwrap();
+    let pass_res = |mir: Option<&str>| CaseExpectationResult::Passed {
+        mir_lean: mir.map(str::to_owned),
+        output_text: String::new(),
+    };
+    assert!(
+        matches!(evaluate_case(&cases[0], &pass_res(None), false), CaseOutcome::Failed(e) if e.contains("none was found"))
+    );
+    assert!(
+        matches!(evaluate_case(&cases[0], &pass_res(Some("only")), false), CaseOutcome::Failed(e) if e.contains("expected substring"))
+    );
+    assert!(
+        matches!(evaluate_case(&cases[0], &pass_res(Some("ok bad")), false), CaseOutcome::Failed(e) if e.contains("forbidden substring"))
+    );
+    assert_eq!(evaluate_case(&cases[0], &pass_res(Some("ok")), false), CaseOutcome::Passed);
+
+    let fail_res = |f: Option<(FailureStage, &str)>| CaseExpectationResult::Failed {
+        message: "msg".into(),
+        failure: f.map(|(stage, d)| StageFailure { stage, diagnostic: d.into() }),
+        mir_lean: None,
+    };
+    assert!(
+        matches!(evaluate_case(&cases[1], &fail_res(None), false), CaseOutcome::Failed(e) if e.contains("operational error"))
+    );
+    let cap_fail = fail_res(Some((FailureStage::Capture, "need")));
+    assert!(
+        matches!(evaluate_case(&cases[1], &cap_fail, true), CaseOutcome::Failed(e) if e.contains("failure mismatch"))
+    );
+    let audit_wrong = fail_res(Some((FailureStage::Audit, "other\n")));
+    assert!(
+        matches!(evaluate_case(&cases[1], &audit_wrong, false), CaseOutcome::Failed(e) if e.contains("failure mismatch"))
+    );
+    assert!(
+        matches!(evaluate_case(&cases[1], &audit_wrong, true), CaseOutcome::Blessed(p) if p.replacement == "//@ fail(audit): \"other\"")
+    );
+    let audit_ok = fail_res(Some((FailureStage::Audit, "got need")));
+    assert_eq!(evaluate_case(&cases[1], &audit_ok, false), CaseOutcome::Passed);
+}
