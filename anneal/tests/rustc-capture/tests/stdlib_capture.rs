@@ -97,3 +97,73 @@ fn assert_refused(output: &Output, output_dir: &Path, status_kind: &str, needle:
     assert!(String::from_utf8_lossy(&output.stdout).contains(needle), "{output:?}");
     assert!(std::fs::symlink_metadata(output_dir.join("capture.json")).is_err());
 }
+
+fn synthetic_output(raw_status: i32, stdout: &[u8]) -> Output {
+    use std::os::unix::process::ExitStatusExt;
+    Output {
+        status: std::process::ExitStatus::from_raw(raw_status),
+        stdout: stdout.to_vec(),
+        stderr: Vec::new(),
+    }
+}
+
+#[test]
+fn fixture_new_stages_lib_rs_and_manifest_reads_capture_json() {
+    let fixture = Fixture::new(NO_CORE);
+    let canon_root = fixture.directory.path().canonicalize().unwrap().join("src/lib.rs");
+    assert_eq!(fixture.root, canon_root);
+    assert_eq!(fixture.sources, vec![canon_root]);
+    assert_eq!(fixture.outputs, 0);
+    assert_eq!(std::fs::read_to_string(&fixture.root).unwrap(), NO_CORE);
+    assert!(NO_CORE.contains("pub fn selected"));
+    assert!(sysroot().is_dir());
+
+    std::fs::write(fixture.directory.path().join("capture.json"), r#"{"status":"ok","id":7}"#)
+        .unwrap();
+    let parsed = manifest(fixture.directory.path());
+    assert_eq!(parsed["status"], "ok");
+    assert_eq!(parsed["id"], 7);
+}
+
+#[test]
+fn status_and_assert_refused_accept_matching_refusal_without_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = synthetic_output(256, br#"{"status":"unsupported","reason":"div_u8 rejected"}"#);
+    assert_eq!(status(&out)["reason"], "div_u8 rejected");
+    assert_refused(&out, tmp.path(), "unsupported", "div_u8 rejected");
+}
+
+#[test]
+fn assert_refused_panics_on_bad_json_wrong_status_missing_needle_or_manifest() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let tmp = tempfile::tempdir().unwrap();
+    let bad_json = synthetic_output(256, b"not-json");
+    assert!(catch_unwind(AssertUnwindSafe(|| status(&bad_json))).is_err());
+
+    let ok_out = synthetic_output(256, br#"{"status":"unsupported","reason":"bad body"}"#);
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_refused(&ok_out, tmp.path(), "error", "bad")))
+            .is_err()
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_refused(
+            &ok_out,
+            tmp.path(),
+            "unsupported",
+            "other"
+        )))
+        .is_err()
+    );
+
+    let dangling = tmp.path().join("capture.json");
+    std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| assert_refused(
+            &ok_out,
+            tmp.path(),
+            "unsupported",
+            "bad"
+        )))
+        .is_err()
+    );
+}
