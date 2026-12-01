@@ -210,3 +210,61 @@ where
         validated_branch_override,
     )
 }
+
+#[cfg(test)]
+mod bin_tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    #[test]
+    fn cli_help_unknown_flag_and_run_preflight_rejections_exit_2() {
+        assert_eq!(
+            CliArgs::try_parse_from(["itree-diff", "--help"]).unwrap_err().kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert_eq!(
+            CliArgs::try_parse_from(["itree-diff", "--no-such-flag"]).unwrap_err().kind(),
+            ErrorKind::UnknownArgument
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dup = tmp.path().join("same.json").to_string_lossy().into_owned();
+        let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["itree-diff", "--fuzz", "0"],
+            vec!["itree-diff", "--witness-dir", &missing],
+            vec!["itree-diff", "--json-report", &dup, "--known-bugs-out", &dup],
+            vec!["itree-diff", "--repo", "bad_repo"],
+            vec!["itree-diff", "--branch", "main extra"],
+            vec!["itree-diff", "--corpus", "--filter", "__nonexistent_case_xyz__"],
+            vec!["itree-diff", "--anneal-root", &missing],
+        ];
+        for argv in cases {
+            let args = CliArgs::parse_from(argv.iter().copied());
+            let rc = run_with_discover_cfg(args, |_| unreachable!("exit before discover"), false);
+            assert_eq!(rc, ExitCode::from(2), "argv={argv:?}");
+        }
+    }
+
+    #[test]
+    fn run_with_discover_cfg_rejects_empty_and_missing_corpus_dir_with_exit_2() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = resolve_anneal_root(None).expect("locate anneal root");
+        let (empty, missing, kb) =
+            (tmp.path().join("empty"), tmp.path().join("missing"), tmp.path().join("kb.json"));
+        fs::create_dir_all(&empty).unwrap();
+        let (r_arg, kb_arg) = (
+            format!("--anneal-root={}", root.display()),
+            format!("--known-bugs-out={}", kb.display()),
+        );
+
+        for dir in [&empty, &missing] {
+            let d_arg = format!("--corpus-dir={}", dir.display());
+            let args = CliArgs::parse_from(["itree-diff", &r_arg, &d_arg, &kb_arg]);
+            let rc = run_with_discover_cfg(args, |_| unreachable!("exit before discover"), true);
+            assert_eq!(rc, ExitCode::from(2), "dir={dir:?}");
+            assert!(!kb.exists());
+        }
+    }
+}
