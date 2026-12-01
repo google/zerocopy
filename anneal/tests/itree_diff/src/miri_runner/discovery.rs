@@ -122,3 +122,122 @@ pub fn resolve_miri_coordinates_with_env_and_suffix(
         None => "no Miri binary found in active sysroot or environment overrides".to_string(),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn write_exec(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn fake_sysroot(root: &Path, miri_prints: Option<&Path>, rustc_ver: &str) -> PathBuf {
+        fs::create_dir_all(root.join("lib/rustlib")).unwrap();
+        let target_sr = miri_prints.unwrap_or(root);
+        let miri = root.join("bin/miri");
+        write_exec(&miri, &format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", target_sr.display()));
+        write_exec(&root.join("bin/rustc"), &format!("#!/bin/sh\nprintf '%s\\n' '{rustc_ver}'\n"));
+        write_exec(&root.join("bin/cargo"), "#!/bin/sh\necho cargo 1.0.0\n");
+        fs::canonicalize(root).unwrap()
+    }
+
+    #[test]
+    fn env_validation_suffix_and_missing_sysroot_fail_closed() {
+        let missing = Path::new("/nonexistent/itree-miri-discovery-sysroot");
+        let err = resolve_miri_coordinates_with_env(Some(missing), |_| None).unwrap_err();
+        assert!(
+            matches!(err, MiriProbeError::InvalidConfig(ref m) if m.contains("canonicalize active sysroot")),
+            "unexpected error: {err:?}"
+        );
+
+        let err = resolve_miri_coordinates_with_env(None, |_| None).unwrap_err();
+        assert!(
+            matches!(err, MiriProbeError::Unavailable(ref m) if m.contains("no Miri binary found")),
+            "unexpected error: {err:?}"
+        );
+
+        let conflict = resolve_miri_coordinates_with_env(None, |k| match k {
+            "ANNEAL_ITREE_MIRI_BIN" => Some(OsString::from("/bin/true")),
+            "ANNEAL_ITREE_MIRI_TOOLCHAIN" => Some(OsString::from("nightly")),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(
+            matches!(conflict, MiriProbeError::InvalidConfig(ref m) if m.contains("conflicting Miri configuration")),
+            "unexpected error: {conflict:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("bin")).unwrap();
+        fs::write(dir.path().join("bin/miri"), b"").unwrap();
+        let err = resolve_miri_coordinates_with_env_and_suffix(
+            Some(dir.path()),
+            |k| match k {
+                "ANNEAL_ITREE_MIRI_BIN" => Some(OsString::new()),
+                "ANNEAL_ITREE_MIRI_TOOLCHAIN" => Some(OsString::from("  \t ")),
+                _ => None,
+            },
+            ".exe",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, MiriProbeError::Unavailable(ref m) if m.contains("bin/miri.exe")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_utf8_toolchain_active_sysroot_skew_and_explicit_precedence() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad_utf8 = resolve_miri_coordinates_with_env(None, |k| {
+            (k == "ANNEAL_ITREE_MIRI_TOOLCHAIN").then(|| OsString::from_vec(vec![0xff]))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(bad_utf8, MiriProbeError::InvalidConfig(ref m) if m.contains("invalid UTF-8")),
+            "unexpected error: {bad_utf8:?}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let active_sr =
+            fake_sysroot(&dir.path().join("active"), None, "rustc 1.98.0-nightly (aaa)");
+        let (label, sr, miri, cargo) =
+            resolve_miri_coordinates_with_env(Some(&active_sr), |_| None).unwrap();
+        assert_eq!(label, "active-sysroot");
+        assert_eq!(sr, active_sr);
+        assert_eq!(miri, fs::canonicalize(active_sr.join("bin/miri")).unwrap());
+        assert_eq!(cargo, Some(fs::canonicalize(active_sr.join("bin/cargo")).unwrap()));
+
+        let exp_miri = dir.path().join("explicit-miri");
+        write_exec(&exp_miri, &format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", active_sr.display()));
+        let (exp_label, exp_sr_out, exp_miri_out, _) =
+            resolve_miri_coordinates_with_env(Some(&active_sr), |k| {
+                (k == "ANNEAL_ITREE_MIRI_BIN").then(|| exp_miri.as_os_str().to_owned())
+            })
+            .unwrap();
+        assert_eq!(exp_label, "explicit-miri-bin");
+        assert_eq!(exp_sr_out, active_sr);
+        assert_eq!(exp_miri_out, fs::canonicalize(&exp_miri).unwrap());
+
+        let skew_other =
+            fake_sysroot(&dir.path().join("other"), None, "rustc 1.97.0-nightly (bbb)");
+        let skewed_sr = fake_sysroot(
+            &dir.path().join("skewed"),
+            Some(&skew_other),
+            "rustc 1.98.0-nightly (aaa)",
+        );
+        let skew_err = resolve_miri_coordinates_with_env(Some(&skewed_sr), |_| None).unwrap_err();
+        assert!(
+            matches!(skew_err, MiriProbeError::InvalidConfig(ref m) if m.contains("Miri toolchain version skew")),
+            "unexpected error: {skew_err:?}"
+        );
+    }
+}
