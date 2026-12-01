@@ -123,11 +123,7 @@ fn format_capture_failure(detail: &str) -> String {
             }
         }
     }
-    if lines.is_empty() {
-        detail.to_owned()
-    } else {
-        lines.join("\n")
-    }
+    if lines.is_empty() { detail.to_owned() } else { lines.join("\n") }
 }
 
 pub(super) fn translate_verify_run(
@@ -162,10 +158,7 @@ pub(super) fn translate_verify_run(
                             diagnostic: f.detail.clone(),
                         })
                     } else if let Some(spec_err) = find_spec_lean_error(&f.detail) {
-                        Some(StageFailure {
-                            stage: FailureStage::Spec,
-                            diagnostic: spec_err,
-                        })
+                        Some(StageFailure { stage: FailureStage::Spec, diagnostic: spec_err })
                     } else {
                         let (scope, msg) = parse_proof_failure(&f.detail, proof_ranges);
                         let stage = if msg.starts_with("policy:") && msg.contains("audit") {
@@ -176,10 +169,9 @@ pub(super) fn translate_verify_run(
                         Some(StageFailure { stage, diagnostic: msg })
                     }
                 }
-                _ => Some(StageFailure {
-                    stage: FailureStage::Audit,
-                    diagnostic: f.detail.clone(),
-                }),
+                _ => {
+                    Some(StageFailure { stage: FailureStage::Audit, diagnostic: f.detail.clone() })
+                }
             };
             CaseExpectationResult::Failed {
                 message: format!("{}/{}: {}", f.status, f.phase, f.detail),
@@ -188,4 +180,79 @@ pub(super) fn translate_verify_run(
             }
         }
     }
+}
+
+#[test]
+fn root_proof_and_spec_lean_file_filters() {
+    for ok in ["Proof.lean", "target-src/Proof.lean", "in/Proof.lean"] {
+        assert!(is_root_proof_lean_file(ok), "expected proof root accept: {ok}");
+        assert!(!is_root_spec_lean_file(ok), "expected spec reject: {ok}");
+    }
+    for ok in ["Spec.lean", "target-src/Spec.lean", "in/Spec.lean"] {
+        assert!(is_root_spec_lean_file(ok), "expected spec root accept: {ok}");
+        assert!(!is_root_proof_lean_file(ok), "expected proof reject: {ok}");
+    }
+    for bad in ["sub/Proof.lean", "sub/Spec.lean", "Other.lean", ""] {
+        assert!(!is_root_proof_lean_file(bad), "expected proof reject: {bad}");
+        assert!(!is_root_spec_lean_file(bad), "expected spec reject: {bad}");
+    }
+}
+
+#[test]
+fn extract_ranges_and_parse_proof_failure_map_boundaries() {
+    let src =
+        "header\n  -- === scope: alpha ===\n  sorry\n-- === end-scope ===\n-- === scope: open\n";
+    let ranges = extract_proof_line_ranges(src);
+    assert_eq!(ranges, vec![(2, 4, "alpha".to_owned())]);
+
+    let start_log = concat!(
+        "not json\n",
+        "{\"severity\":\"warning\",\"fileName\":\"Proof.lean\",\"pos\":{\"line\":2},\"data\":\"warn\"}\n",
+        "{\"severity\":\"error\",\"fileName\":\"sub/Proof.lean\",\"pos\":{\"line\":2},\"data\":\"sub\"}\n",
+        "{\"severity\":\"error\",\"fileName\":\"target-src/Proof.lean\",\"pos\":{\"line\":2},\"data\":\"at_start\"}\n",
+    );
+    assert_eq!(
+        parse_proof_failure(start_log, &ranges),
+        ("alpha".to_owned(), "at_start".to_owned())
+    );
+
+    let end_log = "{\"severity\":\"error\",\"fileName\":\"in/Proof.lean\",\"pos\":{\"line\":4},\"data\":\"at_end\"}";
+    assert_eq!(parse_proof_failure(end_log, &ranges), ("alpha".to_owned(), "at_end".to_owned()));
+
+    for outside in [
+        "{\"severity\":\"error\",\"fileName\":\"Proof.lean\",\"pos\":{\"line\":5},\"data\":\"oob\"}",
+        "{\"severity\":\"error\",\"fileName\":\"Proof.lean\",\"data\":\"no_pos\"}",
+    ] {
+        let (scope, _) = parse_proof_failure(outside, &ranges);
+        assert_eq!(scope, "crate", "{outside}");
+    }
+    assert_eq!(
+        parse_proof_failure("plain text", &ranges),
+        ("crate".to_owned(), "plain text".to_owned())
+    );
+}
+
+#[test]
+fn find_spec_error_and_format_capture_failure_cover_fallbacks() {
+    let spec_log = concat!(
+        "not json\n",
+        "{\"severity\":\"warning\",\"fileName\":\"Spec.lean\",\"data\":\"warn\"}\n",
+        "{\"severity\":\"error\",\"fileName\":\"sub/Spec.lean\",\"data\":\"sub\"}\n",
+        "{\"severity\":\"error\",\"fileName\":\"in/Spec.lean\",\"data\":\"bad spec\"}\n",
+    );
+    assert_eq!(find_spec_lean_error(spec_log), Some("bad spec".to_owned()));
+    assert_eq!(find_spec_lean_error("plain err\n{\"severity\":\"warning\"}"), None);
+
+    let cap_json = serde_json::json!({
+        "unsupported": [
+            { "path": "foo.rs", "reason": "unsupported A" },
+            { "path": "", "reason": "reason only" },
+            { "path": "ignored.rs", "reason": "" }
+        ],
+        "diagnostics": ["extra diag"]
+    })
+    .to_string();
+    assert_eq!(format_capture_failure(&cap_json), "foo.rs: unsupported A\nreason only\nextra diag");
+    assert_eq!(format_capture_failure("{}"), "{}");
+    assert_eq!(format_capture_failure("raw capture"), "raw capture");
 }
