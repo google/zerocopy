@@ -743,21 +743,19 @@ private theorem str_not_fromBytes_replicate_ff (n : Nat) :
 private theorem checkVal_bool_inv {v : Val} (h : checkVal v .bool = true) :
     ∃ b : Bool, v = .bool b := by
   have hTy := checkVal_iff_ty?.mp h
-  cases v with
-  | bool b => exact ⟨b, rfl⟩
-  | unit | char _ | ordering _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _
-  | rangeTo _
-  | rangeFrom _ | range _ _ | optionVal _ | array _ | bytes _ => cases hTy
-  | scalar sv =>
+  cases v
+  case bool b => exact ⟨b, rfl⟩
+  case scalar sv =>
     dsimp only [Val.ty?] at hTy
     cases hWf : sv.wf <;> rw [hWf] at hTy <;> cases hTy
-  | enumVal ety idx =>
+  case enumVal ety idx =>
     dsimp only [Val.ty?] at hTy
     cases hE : (enumAdmitted ety && Nat.blt idx ety.discriminants.length) <;>
       rw [hE] at hTy <;> cases hTy
-  | tuple fs =>
+  case tuple fs =>
     let ⟨_, hEq⟩ := Val.ty?_tuple_some hTy
     cases hEq
+  all_goals cases hTy
 
 private theorem bool_fromZeros (endian : TargetEndian) :
     Spec.IsFromZeros endian .bool :=

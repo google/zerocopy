@@ -258,21 +258,19 @@ private theorem bool_not_fromBytes (endian : TargetEndian) :
 private theorem checkVal_char_inv {v : Val} (h : checkVal v .char = true) :
     ∃ c : Char, v = .char c := by
   have hTy := checkVal_iff_ty?.mp h
-  cases v with
-  | char c => exact ⟨c, rfl⟩
-  | unit | bool _ | ordering _ | ptr _ | slicePtr _ _ | vec _ _ _ | boxPtr _
-  | range _ _ | rangeTo _
-  | rangeFrom _ | optionVal _ | array _ | bytes _ => cases hTy
-  | scalar sv =>
+  cases v
+  case char c => exact ⟨c, rfl⟩
+  case scalar sv =>
     dsimp only [Val.ty?] at hTy
     cases hWf : sv.wf <;> rw [hWf] at hTy <;> cases hTy
-  | enumVal ety idx =>
+  case enumVal ety idx =>
     dsimp only [Val.ty?] at hTy
     cases hE : (enumAdmitted ety && Nat.blt idx ety.discriminants.length) <;>
       rw [hE] at hTy <;> cases hTy
-  | tuple fs =>
+  case tuple fs =>
     let ⟨_, hEq⟩ := Val.ty?_tuple_some hTy
     cases hEq
+  all_goals cases hTy
 
 private theorem char_fromZeros (endian : TargetEndian) :
     Spec.IsFromZeros endian .char :=
