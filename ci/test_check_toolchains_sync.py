@@ -61,6 +61,15 @@ class CheckToolchainsSyncTests(unittest.TestCase):
         (root / "ci/pins/layout-seed.toml").write_text(
             'seed = "20261122"\n', encoding="utf-8"
         )
+        (root / "ci/pins/anneal-pin.toml").write_text(
+            'version = "0.2.0-alpha.15"\n'
+            'release-tag = "anneal-v0.2.0-alpha.15"\n'
+            'crate-sha256 = "' + ("d" * 64) + '"\n'
+            'toolchain-tag = "anneal-toolchain-0123456789ab-' + ("e" * 16) + '"\n'
+            'toolchain-asset = "anneal-toolchain-linux-x86_64.tar.zst"\n'
+            'toolchain-sha256 = "' + ("e" * 64) + '"\n',
+            encoding="utf-8",
+        )
         (root / "ci/docker/zc-stable-msrv.Dockerfile").write_text(
             "ARG PIN_RUST_TOOLCHAINS__MSRV\n"
             "ARG PIN_RUST_TOOLCHAINS__STABLE\n",
@@ -103,6 +112,23 @@ class CheckToolchainsSyncTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 MOD.verify_other_pins(root)
             self.assertIn("seed", str(ctx.exception))
+
+    def test_rejects_mismatched_anneal_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._seed_valid_repo(root)
+            (root / "ci/pins/anneal-pin.toml").write_text(
+                'version = "0.2.0-alpha.15"\n'
+                'release-tag = "anneal-v0.2.0-alpha.99"\n'
+                'crate-sha256 = "' + ("d" * 64) + '"\n'
+                'toolchain-tag = "anneal-toolchain-0123456789ab-' + ("e" * 16) + '"\n'
+                'toolchain-asset = "anneal-toolchain-linux-x86_64.tar.zst"\n'
+                'toolchain-sha256 = "' + ("e" * 64) + '"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit) as ctx:
+                MOD.verify_other_pins(root)
+            self.assertIn("release-tag", str(ctx.exception))
 
     def test_detects_missing_dockerfile_arg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

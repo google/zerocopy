@@ -1,0 +1,205 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Once a week, check for a newer published `google/anneal` release, verify its
+# crates.io and toolchain archive SHA-256 digests plus all proof units under
+# `zerocopy/proofs/` in a read-only verification job, and then open a pull
+# request from a separate job with scoped PR-creation credentials so the roll
+# passes normal CI, review, and merge-queue gates.
+
+name: Roll pinned Anneal release
+
+on:
+  schedule:
+    - cron: '29 10 * * 1'
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify_roll:
+    name: Verify candidate Anneal release roll on main
+    if: github.repository == 'google/zerocopy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      updated: ${{ steps.advance.outputs.updated }}
+      version: ${{ steps.advance.outputs.version }}
+      release_tag: ${{ steps.advance.outputs.release_tag }}
+      crate_sha256: ${{ steps.advance.outputs.crate_sha256 }}
+      toolchain_tag: ${{ steps.advance.outputs.toolchain_tag }}
+      toolchain_asset: ${{ steps.advance.outputs.toolchain_asset }}
+      toolchain_sha256: ${{ steps.advance.outputs.toolchain_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Advance Anneal pin if a newer release is published
+        id: advance
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/scripts/anneal_pin.py roll \
+            --pin ci/pins/anneal-pin.toml \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Install bubblewrap and zstd
+        if: steps.advance.outputs.updated == 'true'
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          pkgs=()
+          if ! command -v bwrap >/dev/null 2>&1; then
+            pkgs+=(bubblewrap)
+          fi
+          if ! command -v zstd >/dev/null 2>&1; then
+            pkgs+=(zstd)
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${pkgs[@]}"
+          fi
+          if [ ! -f /etc/apparmor.d/bwrap ] && command -v apparmor_parser >/dev/null 2>&1; then
+            sudo tee /etc/apparmor.d/bwrap <<'PROFILE' >/dev/null
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+
+      - name: Verify zerocopy proofs against rolled Anneal release
+        if: steps.advance.outputs.updated == 'true'
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/scripts/anneal_pin.py validate \
+            --pin ci/pins/anneal-pin.toml
+          python3 -I -B ci/scripts/check_toolchains_sync.py
+
+          crate_dir="$RUNNER_TEMP/anneal-crate"
+          install_root="$RUNNER_TEMP/anneal-cli"
+          cache_dir="$RUNNER_TEMP/anneal-cache"
+          mkdir -p "$crate_dir" "$install_root" "$cache_dir"
+
+          crate_src="$(
+            python3 -I -B ci/scripts/anneal_pin.py extract-crate \
+              --pin ci/pins/anneal-pin.toml \
+              --dest-dir "$crate_dir"
+          )"
+          stable_tc="$(
+            python3 -I -B -c \
+              'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("ci/pins/rust-toolchains.toml").read_text())["stable"])'
+          )"
+          rustup toolchain install "$stable_tc" --profile minimal --no-self-update
+          cargo "+${stable_tc}" install --locked \
+            --path "$crate_src" \
+            --root "$install_root"
+
+          python3 -I -B ci/scripts/anneal_pin.py fetch-and-setup \
+            --pin ci/pins/anneal-pin.toml \
+            --cli "$install_root/bin/cargo-anneal" \
+            --cache-dir "$cache_dir"
+
+          python3 -I -B ci/scripts/anneal_pin.py verify \
+            --proofs-dir zerocopy/proofs \
+            --cli "$install_root/bin/cargo-anneal" \
+            --cache-dir "$cache_dir" \
+            --jobs 4
+
+  open_pr:
+    name: Open Anneal pin roll pull request
+    needs: verify_roll
+    if: github.repository == 'google/zerocopy' && needs.verify_roll.outputs.updated == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write # Required to label pull requests created from the bot fork
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Apply verified pin values
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          PIN_VERSION: ${{ needs.verify_roll.outputs.version }}
+          PIN_RELEASE_TAG: ${{ needs.verify_roll.outputs.release_tag }}
+          PIN_CRATE_SHA256: ${{ needs.verify_roll.outputs.crate_sha256 }}
+          PIN_TOOLCHAIN_TAG: ${{ needs.verify_roll.outputs.toolchain_tag }}
+          PIN_TOOLCHAIN_ASSET: ${{ needs.verify_roll.outputs.toolchain_asset }}
+          PIN_TOOLCHAIN_SHA256: ${{ needs.verify_roll.outputs.toolchain_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 -I -B ci/scripts/anneal_pin.py apply-pin \
+            --pin ci/pins/anneal-pin.toml \
+            --version "$PIN_VERSION" \
+            --release-tag "$PIN_RELEASE_TAG" \
+            --crate-sha256 "$PIN_CRATE_SHA256" \
+            --toolchain-tag "$PIN_TOOLCHAIN_TAG" \
+            --toolchain-asset "$PIN_TOOLCHAIN_ASSET" \
+            --toolchain-sha256 "$PIN_TOOLCHAIN_SHA256"
+          python3 -I -B ci/scripts/check_toolchains_sync.py
+
+      - name: Submit PR
+        id: submit-pr
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1  # v8.1.1 # zizmor: ignore[superfluous-actions]
+        with:
+          add-paths: ci/pins/anneal-pin.toml
+          commit-message: "[ci] Roll pinned Anneal release to ${{ needs.verify_roll.outputs.release_tag }}"
+          author: Google PR Creation Bot <github-pull-request-creation-bot@google.com>
+          committer: Google PR Creation Bot <github-pull-request-creation-bot@google.com>
+          title: "[ci] Roll pinned Anneal release to ${{ needs.verify_roll.outputs.release_tag }}"
+          body: >-
+            Automated weekly roll of `ci/pins/anneal-pin.toml` to
+            `${{ needs.verify_roll.outputs.release_tag }}`
+            (`${{ needs.verify_roll.outputs.toolchain_tag }}`).
+            All proof units under `zerocopy/proofs/` passed verification before
+            opening this pull request.
+          branch: roll-pinned-anneal-to-${{ needs.verify_roll.outputs.version }}-for-main
+          push-to-fork: google-pr-creation-bot/zerocopy
+          token: ${{ secrets.GOOGLE_PR_CREATION_BOT_TOKEN }} # zizmor: ignore[secrets-outside-env]
+
+      - name: Add labels
+        if: steps.submit-pr.outputs.pull-request-operation == 'created'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.submit-pr.outputs.pull-request-number }}
+        run: gh pr edit "$PR_NUMBER" --add-label "hide-from-release-notes"

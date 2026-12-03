@@ -31,8 +31,8 @@ those terms. -->
 > reporting remains under active development; see [alpha usage][alpha-doc] and
 > [threat model][threat-doc]).
 
-[alpha-doc]: ../../anneal/docs/alpha.md
-[threat-doc]: ../../anneal/THREAT_MODEL.md
+[alpha-doc]: https://github.com/google/anneal/blob/main/docs/alpha.md
+[threat-doc]: https://github.com/google/anneal/blob/main/THREAT_MODEL.md
 
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
@@ -51,28 +51,30 @@ and, for `&mut`, disjoint, and receipts record these as assumptions. Receipts
 also mark `correspondence_provenance` inapplicable, because the `lean-miri`
 correspondence covers only Profile v1 rules.
 
-[profile-v2-doc]: ../../anneal/docs/alpha.md#experimental-mir-profile-v2-borrowed-slices-and-raw-pointers
+[profile-v2-doc]: https://github.com/google/anneal/blob/main/docs/alpha.md#experimental-mir-profile-v2-borrowed-slices-and-raw-pointers
 
 `../Cargo.toml` excludes `/proofs` from crates.io packages so downstream
 `zerocopy` users incur zero new dependencies, zero MSRV impact, and zero build
-overhead. CI continuously enforces `request.json` schema and source
-completeness (matching non-excluded `../src/**/*.rs` files, cross-unit
-`compilation` parity, Receipt v3 bindings and source SHA-256 digests, and
-verifying `env!`/`option_env!`/`CARGO_PKG*` tokens stay in module/item doc
-attributes across compiled sources) and every proof unit in
-`../../ci/checks.toml` (`anneal-installed-smoke`) via
-`../../anneal/ci/verify_zerocopy.py`.
+overhead. Blocking CI verifies every proof unit under `zerocopy/proofs/`
+against the pinned `google/anneal` release in `ci/pins/anneal-pin.toml` via
+the `zc-anneal` check in `../../ci/checks.toml` (`../../ci/scripts/run_zc_anneal.sh`
+and `../../ci/scripts/anneal_pin.py`).
 
 A unit's specification is either a hand-written `Spec*.lean` or, for
 specifications written inline in `../src/` as
 `#[cfg_attr(anneal, anneal::spec(..))]` attributes, the module
 `Specs/zerocopy/<claim>.lean` that `anneal-spec-lower --format v2-module`
 generates from them. Such a unit also has a `spec_sources.json` naming the
-source files and the claim it lowers, and CI checks that the module is fresh
-(see [`anneal-spec`][anneal-spec-doc]). Either way, the specification module
-and `request.json` are what reviewers read.
+source files and the claim it lowers (see [`anneal-spec`][anneal-spec-doc]).
+Note that neither `zc-anneal` nor the daily head canary re-lowers inline
+`anneal::spec` attributes against generated `Specs/zerocopy/*.lean` modules on
+`zerocopy`'s `main` branch (`google/anneal`'s dogfood suite checks freshness
+only against the `zerocopy` revision pinned in `google/anneal`), so edits to
+inline `anneal::spec` attributes must regenerate the corresponding
+`Specs/zerocopy/*.lean` module in the same PR. Either way, the specification
+module and `request.json` are what reviewers read.
 
-[anneal-spec-doc]: ../../anneal/tools/anneal-spec/README.md
+[anneal-spec-doc]: https://github.com/google/anneal/blob/main/tools/anneal-spec/README.md
 
 ## Verified Units
 
@@ -100,10 +102,12 @@ and `request.json` are what reviewers read.
 
 ## Reproducing Locally
 
-Run the CI driver against unmodified `zerocopy/src/` from the repository root:
+Run the pinned Anneal verification driver against `zerocopy/src/` from the
+repository root (after installing the `cargo-anneal` version pinned in
+`ci/pins/anneal-pin.toml` and running `cargo anneal setup`):
 
 ```sh
-python3 -I -B anneal/ci/verify_zerocopy.py
+python3 -I -B ci/scripts/anneal_pin.py verify --proofs-dir zerocopy/proofs
 ```
 
 Or run `cargo anneal verify` on an individual unit:

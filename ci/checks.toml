@@ -95,6 +95,16 @@ path = "ci/pins/layout-seed.toml"
 [pins.layout-seed.keys]
 seed = '[0-9]+'
 
+[pins.anneal-pin]
+path = "ci/pins/anneal-pin.toml"
+[pins.anneal-pin.keys]
+version = '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'
+release-tag = 'anneal-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'
+crate-sha256 = '[0-9a-f]{64}'
+toolchain-tag = 'anneal-toolchain-[0-9a-f]{12}-[0-9a-f]{16}'
+toolchain-asset = '[A-Za-z0-9._-]+\.tar\.zst'
+toolchain-sha256 = '[0-9a-f]{64}'
+
 # ---------------------------------------------------------------------------
 # Content-Addressed OCI Toolchain Images
 # ---------------------------------------------------------------------------
@@ -137,6 +147,12 @@ runner = "ubuntu-24.04"
 dockerfile = "ci/docker/zc-kani.Dockerfile"
 context = []
 pins = ["rust-toolchains", "kani-pin"]
+runner = "ubuntu-24.04"
+
+[images.zc-anneal]
+dockerfile = "ci/docker/zc-anneal.Dockerfile"
+context = []
+pins = ["rust-toolchains", "anneal-pin"]
 runner = "ubuntu-24.04"
 
 # ---------------------------------------------------------------------------
@@ -513,6 +529,26 @@ env = { KANI_CONFIG = "${matrix.config}" }
 matrix = { config = ["no-features", "stable-shard-1", "stable-shard-2"] }
 
 [[checks]]
+id = "zc-anneal"
+image = "zc-anneal"
+sandbox = "nested_bwrap"
+runner = "ubuntu-24.04"
+pins = ["anneal-pin"]
+inputs = [
+  { kind = "glob", include = [
+    "zerocopy/Cargo.toml",
+    "zerocopy/src/**",
+    "zerocopy/proofs/**",
+    "ci/pins/anneal-pin.toml",
+    "ci/scripts/anneal_pin.py",
+    "ci/scripts/run_zc_anneal.sh",
+  ], exclude = [
+    "zerocopy/proofs/**/*.md",
+  ] },
+]
+command = ["./ci/scripts/run_zc_anneal.sh"]
+
+[[checks]]
 id = "zc-codegen"
 image = "zc-nightly"
 runner = "ubuntu-24.04"
@@ -651,6 +687,7 @@ inputs = [
     "ci/pins/**",
     "ci/docker/*.Dockerfile",
     "ci/checks.toml",
+    "ci/scripts/anneal_pin.py",
     "ci/scripts/check_toolchains_sync.py",
   ] },
 ]

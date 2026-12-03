@@ -17,28 +17,34 @@ those terms. -->
   rules, data pins, content-addressed OCI toolchain images, cache slots, and
   check matrix definitions.
 - `ci/pins/`: Flat TOML data-pin manifests (`rust-toolchains.toml`,
-  `kani-pin.toml`, `semver-baseline.toml`, `layout-seed.toml`) kept in lockstep
-  with `zerocopy/Cargo.toml` and `ci/docker/zc-*.Dockerfile` by
+  `kani-pin.toml`, `semver-baseline.toml`, `layout-seed.toml`,
+  `anneal-pin.toml`) kept in lockstep with `zerocopy/Cargo.toml` and
+  `ci/docker/zc-*.Dockerfile` by
   [`ci/scripts/check_toolchains_sync.py`](scripts/check_toolchains_sync.py).
 - `ci/docker/`: Digest-pinned OCI Dockerfiles (`zc-stable-msrv`, `zc-build-rs`
   for `modern` and `legacy` feature-detection tiers, `zc-nightly`, `zc-kani`,
-  `anneal-tc`, `anneal-arm64`) built into content-addressed GHCR images.
-- `ci/scripts/` and `anneal/ci/run_anneal_check.sh`: Offline check adapters that
-  execute over read-only `/work` mounts with writable `/scratch` and `/outputs`.
+  `zc-anneal`) built into content-addressed GHCR images.
+- `ci/scripts/`: Offline check adapters (including `run_zc_anneal.sh` and
+  `anneal_pin.py` for verifying `zerocopy/proofs/` against the pinned Anneal
+  release) that execute over read-only `/work` mounts with writable `/scratch`
+  and `/outputs`.
 - `.github/workflows/ci-core-pr.yml` and
   `.github/workflows/ci-core-trusted.yml`: Thin, SHA-pinned caller workflows
   that report the required `ci-core / gate` check, paired with
   `.github/workflows/ci-review-signal.yml`,
   `.github/workflows/ci-review-rerun.yml`, and `.github/CODEOWNERS`.
-- `.github/workflows/anneal-pr-hygiene.yml`: Reports the other required
-  check, `PR hygiene`, which runs `anneal/ci/check_pr_hygiene.py` over a pull
-  request's commits and diff. Its findings are soft-blocking: a
-  `Skip-pr-hygiene:` trailer on the PR's `HEAD` commit can waive named checks
-  (see [`anneal/docs/contributing/scaffolding.md`](../anneal/docs/contributing/scaffolding.md)).
+- `.github/workflows/roll-anneal-pin.yml`: Weekly workflow that checks for a
+  newer published `google/anneal` release, verifies `zerocopy/proofs/` against
+  it in a read-only job, and opens a pull request updating
+  `ci/pins/anneal-pin.toml`.
+- `.github/workflows/anneal-head-canary.yml`: Daily non-blocking, strictly
+  read-only canary that verifies `zerocopy/proofs/` against
+  `google/anneal@main` and uploads an `anneal_head_canary.v1` JSON status
+  artifact without writing to the repository.
 
 `[tcb] non_tcb_workflows` is empty, so `ci-core` treats every workflow as
-trusted configuration. `run_anneal_check.sh` and the `ci/scripts/run_*.sh`
-entrypoints cap their checks with `timeout`.
+trusted configuration. All `ci/scripts/run_*.sh` entrypoints cap their checks
+with `timeout`.
 
 ## Rulesets
 
@@ -85,5 +91,5 @@ Reproduce any individual check inside the exact same hermetic `Container` or
 
 ```bash
 ci-core run-local --config ci/checks.toml --check meta-actions
-ci-core run-local --config ci/checks.toml --check anneal-flake-eval
+ci-core run-local --config ci/checks.toml --check zc-anneal
 ```
