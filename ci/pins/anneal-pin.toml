@@ -1,0 +1,18 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Pinned released `google/anneal` version (`cargo-anneal` crate on crates.io
+# plus its paired Linux x86-64 toolchain archive release). Rolled weekly by
+# `.github/workflows/roll-anneal-pin.yml`.
+
+version = "0.2.0-alpha.15"
+release-tag = "anneal-v0.2.0-alpha.15"
+crate-sha256 = "ac146e42249902379c8ec2935f0e216c3d720219a3959d21d6ee90fe4cde5106"
+toolchain-tag = "anneal-toolchain-73de4b1f8979-4f6a2996db53b8dd"
+toolchain-asset = "anneal-toolchain-linux-x86_64.tar.zst"
+toolchain-sha256 = "4f6a2996db53b8dd59b8763a9a60b573a227275b8b5c8832bff22436cc7cd1d2"

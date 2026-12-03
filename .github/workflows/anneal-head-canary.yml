@@ -1,0 +1,215 @@
+# Copyright 2026 The Fuchsia Authors
+#
+# Licensed under a BSD-style license <LICENSE-BSD>, Apache License, Version 2.0
+# <LICENSE-APACHE or https://www.apache.org/licenses/LICENSE-2.0>, or the MIT
+# license <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your option.
+# This file may not be copied, modified, or distributed except according to
+# those terms.
+
+# Daily non-blocking, strictly read-only canary that verifies `zerocopy/proofs/`
+# on `google/zerocopy@main` against `google/anneal@main` and publishes a
+# structured JSON status artifact (`anneal_head_canary.v1`) without pushing any
+# commits, branches, pull requests, or comments to `google/zerocopy`.
+
+name: Anneal Head Canary
+
+on:
+  schedule:
+    - cron: '17 06 * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: anneal-head-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: Verify zerocopy proofs against google/anneal main
+    if: github.repository == 'google/zerocopy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout google/zerocopy main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Checkout google/anneal main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: google/anneal
+          ref: main
+          path: _anneal_head
+          persist-credentials: false
+
+      - name: Record commit SHAs
+        id: shas
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          zerocopy_sha="$(git rev-parse HEAD)"
+          anneal_sha="$(git -C _anneal_head rev-parse HEAD)"
+          [[ "$zerocopy_sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$anneal_sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'zerocopy_sha=%s\nanneal_sha=%s\n' \
+            "$zerocopy_sha" "$anneal_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Install Nix
+        uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        with:
+          github-token: ''
+          diagnostic-endpoint: ''
+
+      - name: Install bubblewrap and zstd
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          pkgs=()
+          if ! command -v bwrap >/dev/null 2>&1; then
+            pkgs+=(bubblewrap)
+          fi
+          if ! command -v zstd >/dev/null 2>&1; then
+            pkgs+=(zstd)
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${pkgs[@]}"
+          fi
+          if [ ! -f /etc/apparmor.d/bwrap ] && command -v apparmor_parser >/dev/null 2>&1; then
+            sudo tee /etc/apparmor.d/bwrap <<'PROFILE' >/dev/null
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+
+      - name: Build google/anneal main and verify zerocopy proofs
+        id: verify
+        timeout-minutes: 50
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ZEROCOPY_SHA: ${{ steps.shas.outputs.zerocopy_sha }}
+          ANNEAL_SHA: ${{ steps.shas.outputs.anneal_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          status_path="$RUNNER_TEMP/anneal_head_canary.json"
+          cache_dir="$RUNNER_TEMP/anneal-head-cache"
+          archive_path="$RUNNER_TEMP/anneal-toolchain-linux-x86_64.tar.zst"
+          cli="$RUNNER_TEMP/cargo-anneal"
+          mkdir -p "$cache_dir"
+
+          emit_error() {
+            python3 -I -B ci/scripts/anneal_pin.py canary-error \
+              --status-out "$status_path" \
+              --zerocopy-sha "$ZEROCOPY_SHA" \
+              --anneal-sha "$ANNEAL_SHA" \
+              --run-url "$RUN_URL" \
+              --error "$1"
+            echo "canary_ok=false" >> "$GITHUB_OUTPUT"
+          }
+
+          if ! (
+            cd _anneal_head \
+              && nix build --max-jobs 4 --cores 4 .#omnibus-archive \
+                --out-link "$RUNNER_TEMP/omnibus-link" \
+              && cp -f "$(readlink -f "$RUNNER_TEMP/omnibus-link")" "$archive_path" \
+              && rm -f "$RUNNER_TEMP/omnibus-link" \
+              && cargo build --locked --release -p cargo-anneal \
+              && cp -f target/release/cargo-anneal "$cli"
+          ); then
+            emit_error "failed to build google/anneal@main omnibus archive or cargo-anneal"
+            exit 0
+          fi
+
+          if ! XDG_CACHE_HOME="$cache_dir" "$cli" setup \
+              --local-archive "$archive_path"; then
+            emit_error "cargo-anneal setup failed for google/anneal@main archive"
+            exit 0
+          fi
+
+          if python3 -I -B ci/scripts/anneal_pin.py verify \
+              --proofs-dir zerocopy/proofs \
+              --cli "$cli" \
+              --cache-dir "$cache_dir" \
+              --jobs 4 \
+              --canary-schema \
+              --zerocopy-sha "$ZEROCOPY_SHA" \
+              --anneal-sha "$ANNEAL_SHA" \
+              --run-url "$RUN_URL" \
+              --status-out "$status_path"; then
+            echo "canary_ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "canary_ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure error status artifact on unexpected failure
+        if: ${{ !cancelled() }}
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+          ZEROCOPY_SHA: ${{ steps.shas.outputs.zerocopy_sha }}
+          ANNEAL_SHA: ${{ steps.shas.outputs.anneal_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          status_path="$RUNNER_TEMP/anneal_head_canary.json"
+          if [ ! -f "$status_path" ]; then
+            zc_sha="${ZEROCOPY_SHA:-0000000000000000000000000000000000000000}"
+            an_sha="${ANNEAL_SHA:-0000000000000000000000000000000000000000}"
+            python3 -I -B ci/scripts/anneal_pin.py canary-error \
+              --status-out "$status_path" \
+              --zerocopy-sha "$zc_sha" \
+              --anneal-sha "$an_sha" \
+              --run-url "$RUN_URL" \
+              --error "canary job failed before verification completed"
+          fi
+
+      - name: Upload head canary status artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anneal_head_canary.v1
+          path: ${{ runner.temp }}/anneal_head_canary.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Reflect canary result in workflow status
+        if: steps.verify.outputs.canary_ok != 'true'
+        env:
+          ACTIONS_CACHE_URL: ''
+          ACTIONS_RESULTS_URL: ''
+          ACTIONS_RUNTIME_TOKEN: ''
+          ACTIONS_RUNTIME_URL: ''
+        run: |
+          set -euo pipefail
+          echo "Anneal head canary failed; see uploaded anneal_head_canary.v1 artifact." >&2
+          exit 1

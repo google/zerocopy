@@ -9,10 +9,24 @@
 
 """Verify bijective alignment of Cargo.toml, ci/pins/, and ci/checks.toml."""
 
+import importlib.util
 from pathlib import Path
 import re
 import sys
 import tomllib
+
+
+def _load_anneal_pin_module():
+    path = Path(__file__).resolve().parent / "anneal_pin.py"
+    spec = importlib.util.spec_from_file_location("_anneal_pin_sync", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_ANNEAL_PIN_MOD = _load_anneal_pin_module()
 
 
 def load_toml(path: Path) -> dict:
@@ -126,6 +140,11 @@ def verify_other_pins(repo_root: Path) -> None:
 
     seed = load_toml(repo_root / "ci/pins/layout-seed.toml")
     require_str_match(seed, "seed", r"[0-9]+", "ci/pins/layout-seed.toml")
+
+    try:
+        _ANNEAL_PIN_MOD.load_pin(repo_root / "ci/pins/anneal-pin.toml")
+    except _ANNEAL_PIN_MOD.PinError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def verify_dockerfile_coverage(

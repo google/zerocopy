@@ -23,6 +23,7 @@ SCRIPTS = REPO_ROOT / "ci" / "scripts"
 LIMITS = {
     "run_fmt_domain.sh": 1800,
     "run_meta_actions.sh": 1800,
+    "run_zc_anneal.sh": 1800,
     "run_zc_build_test.sh": 1800,
     "run_zc_codegen.sh": 1800,
     "run_zc_cross_special.sh": 1800,
