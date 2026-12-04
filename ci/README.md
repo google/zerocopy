@@ -48,34 +48,37 @@ with `timeout`.
 
 ## Rulesets
 
-After the cutover below, two rulesets protect `main`:
+Two rulesets protect `main`:
 
-- **Required checks** (no bypass actors): requires `ci-core / gate` and
-  `PR hygiene` from GitHub Actions, linear history, resolved review threads,
-  and squash merges through the merge queue, which allows checks 240 minutes.
-- **Human review** (repository administrators exempt): requires one
+- **Required checks & merge queue** (`26220845`, no bypass actors): requires
+  `ci-core / gate` from GitHub Actions, linear history, resolved review
+  threads, and squash merges through the merge queue (currently configured with
+  a 240-minute check response timeout).
+- **Human review** (`28148024`, repository administrators exempt): requires one
   approval, including `CODEOWNERS` review, and dismisses stale approvals on
-  push, so an approval never carries over to a later commit, such as one
-  that replaces a caller workflow.
+  push, so an approval never carries over to a later commit, such as one that
+  replaces a caller workflow.
 
-The tag ruleset (`26220859`) protects `refs/tags/v*` from deletion and
-force-pushes; the cutover extends it to `refs/tags/anneal-*`. The maintenance
-ruleset (`26220870`) covers `v*.*.x` branches, which still run the legacy
-`ci.yml` and its `All checks succeeded` check. A `v0.9.x` or later
-maintenance branch cut from a `main` without the legacy `ci.yml` needs its
-own ruleset requiring `ci-core / gate` and `PR hygiene` instead.
+The tag ruleset (`26220859`) protects `refs/tags/v*` and `refs/tags/anneal-*`
+from deletion and force-pushes, preserving historical release tag provenance.
+The maintenance ruleset (`26220870`) covers `v*.*.x` branches (`v0.2.x` through
+`v0.8.x`, excluding `*-archived`), where `v0.7.x` and `v0.8.x` emit the legacy
+`All checks succeeded` status check from their own trees. A `v0.9.x` or later
+maintenance branch cut from a `main` without the legacy `ci.yml` needs its own
+ruleset requiring `ci-core / gate` instead.
 
-The cutover from ruleset `26220845` to the two `main` rulesets runs in this
-order, so that no queued PR waits on a check that `main` cannot yet produce:
+## Anneal Post-Split Boundary
 
-1. Get a co-owner's GitHub approval on the cutover PR's final head SHA, so
-   that both of its checks pass. `ci-core` reads `allow_owner_self_approval`
-   from `main`, so the PR that enables it cannot rely on it.
-2. Replace `26220845` with both rulesets, requiring only `ci-core / gate`,
-   expand the tag ruleset, and enqueue the cutover PR.
-3. Once it lands, add `PR hygiene` to the required checks.
-4. Use the next owner-authored TCB PR to confirm that `/ci-core approve`
-   reruns the gate and the PR merges.
+Anneal's compiler, CLI, and toolchain sources now live in
+[google/anneal](https://github.com/google/anneal), while zerocopy's inline
+annotations (`zerocopy/src/`) and proof units (`zerocopy/proofs/`) remain in
+this repository and are verified by the `zc-anneal` check in
+[`checks.toml`](checks.toml) plus `.github/workflows/roll-anneal-pin.yml` and
+`.github/workflows/anneal-head-canary.yml`.
+
+[`anneal/README.md`](../anneal/README.md) is retained as a minimal redirect
+tombstone pointing external bookmarks to `https://github.com/google/anneal`
+(re-evaluate retention after 2027-06-01).
 
 ## Local verification and reproduction
 

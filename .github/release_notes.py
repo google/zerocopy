@@ -187,7 +187,7 @@ def parse_tag(tag: str) -> tuple[str, SemVer]:
     if not match:
         raise ValueError(
             f"Tag {tag!r} does not match `<prefix><semver>` "
-            "(e.g. `v0.8.64`, `anneal-v0.1.0-alpha.24`)"
+            "(e.g. `v0.8.64`, `zerocopy-derive-v0.8.64`)"
         )
     pre_raw = match.group("prerelease")
     pre = tuple(pre_raw.split(".")) if pre_raw else ()
@@ -1205,7 +1205,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tag",
         required=True,
-        help="Release tag (e.g. v0.8.64 or anneal-v0.1.0-alpha.24).",
+        help="Release tag (e.g. v0.8.64 or zerocopy-derive-v0.8.64).",
     )
     parser.add_argument(
         "--path",
