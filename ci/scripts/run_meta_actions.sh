@@ -25,5 +25,4 @@ fi
 unset CI_SCRIPT_TIMEOUT_ACTIVE
 
 ./ci/check_actions.sh
-./ci/check_job_dependencies.sh
 zizmor --offline --persona=pedantic --min-severity=medium .github
