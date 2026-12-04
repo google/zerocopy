@@ -1,0 +1,342 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<()>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<i8>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<i16>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<i64>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<i128>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<isize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<u64>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<u128>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<byteorder::Order>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<layout::CastType>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<core::cmp::Ordering>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<error::AllocError>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<pointer::cast::IdCast>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<&u8>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<&mut u8>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&str]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&[u16]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&mut [u32]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*const [u8]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*mut [u8]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*mut u32]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::num::NonZero<u8>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::num::NonZero<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::ops::Range<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::ops::RangeFrom<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::ops::RangeTo<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::ops::RangeInclusive<usize>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(u8, u8)]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(u8, u16)]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(bool, char, u32)]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[u16; 2]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[u32; 4]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[(); 4]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "*mut [u8]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "*const [u32]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "&u8"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "u8"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<error::AllocError>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<pointer::cast::IdCast>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<[u8; 2]>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<i8>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<i16>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<i64>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<i128>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<isize>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<u128>"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
