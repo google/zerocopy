@@ -101,8 +101,18 @@ while IFS= read -r -d '' file; do
     files_to_check+=("$file")
 done < <(find ./.github -type f \( -iname '*.yml' -o -iname '*.yaml' \) -print0 | sort -z)
 
-if [[ ${#files_to_check[@]} -gt 0 ]]; then
-    if ! python3 -I -B - "$script_name" "${files_to_check[@]}" <<'PY_EOF'; then
+# Non-workflow YAML (dependabot, issue templates) skips action validation but
+# must still parse as strict YAML mappings.
+CHECK_ACTIONS_SYNTAX_ONLY=""
+for exclude in "${EXCLUDE_FILES[@]}"; do
+    if [[ -e "$exclude" || -L "$exclude" ]]; then
+        CHECK_ACTIONS_SYNTAX_ONLY+="$exclude"$'\n'
+    fi
+done
+export CHECK_ACTIONS_SYNTAX_ONLY
+
+if [[ ${#files_to_check[@]} -gt 0 || -n "$CHECK_ACTIONS_SYNTAX_ONLY" ]]; then
+    if ! python3 -I -B - "$script_name" ${files_to_check[@]+"${files_to_check[@]}"} <<'PY_EOF'; then
 import json
 import os
 from pathlib import Path
@@ -727,6 +737,14 @@ for raw_file in FILES:
                 f"Unrecognized non-excluded YAML file under .github "
                 f"(expected workflow or action): {raw_file}"
             )
+
+for raw_file in filter(
+    None, os.environ.get("CHECK_ACTIONS_SYNTAX_ONLY", "").split("\n")
+):
+    try:
+        load_yaml_mapping(Path(raw_file), raw_file)
+    except ValueError as exc:
+        err(f"Invalid YAML file {raw_file}: {exc}")
 
 if errors:
     for message in errors:
