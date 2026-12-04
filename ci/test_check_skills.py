@@ -27,12 +27,6 @@ import check_skills  # noqa: E402
 
 
 COMMIT_SHA = "b563468a8148df117283494915cee5b6561cc47f"
-CRR_BLOCK = (
-    "<!-- code-review-rules:begin -->\n"
-    "## Code Review Rules\n\n"
-    "Rule one.\n"
-    "<!-- code-review-rules:end -->\n"
-)
 
 
 def write_skill_md(
@@ -64,28 +58,13 @@ def lock_entry(file_path: Path, rel_posix: str, mode: str = "100644") -> dict:
 class CheckSkillsTests(unittest.TestCase):
     def build_fixture(self, root: Path, *, init_git: bool = False) -> Path:
         skills_dir = root / "skills"
-        anneal_skills = root / "anneal" / "skills"
-        cargo_anneal_skills = (
-            root / "anneal" / "trusted" / "cargo-anneal" / "skills"
-        )
-        agents_dir = root / "anneal" / ".agents"
         skills_dir.mkdir(parents=True)
-        anneal_skills.mkdir(parents=True)
-        cargo_anneal_skills.mkdir(parents=True)
-        agents_dir.mkdir(parents=True)
 
         (skills_dir / "README.md").write_text(
             "# Skills\n\nSee [`vendored-pkg`](vendored-pkg/SKILL.md#heading) "
             "and [`unsafe-rust`](unsafe-rust/SKILL.md).\n",
             encoding="utf-8",
         )
-        (anneal_skills / "README.md").write_text(
-            "# Anneal skills\n\nSee "
-            "[`policy-review`](policy-review/SKILL.md#heading) and "
-            "[shared skills](../../skills/README.md#skills).\n",
-            encoding="utf-8",
-        )
-
         # Vendored package with a Markdown reference.
         vendored_dir = skills_dir / "vendored-pkg"
         vendored_md = write_skill_md(
@@ -113,23 +92,8 @@ class CheckSkillsTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Anneal pure-Markdown policy skill.
-        write_skill_md(
-            anneal_skills / "policy-review",
-            "policy-review",
-            body=(
-                "# Heading\n\nCompose with "
-                "[`vendored-pkg`]("
-                "../../../skills/vendored-pkg/SKILL.md#heading).\n"
-            ),
-        )
-
-        # CLI-bundled cargo-anneal skill.
-        write_skill_md(
-            cargo_anneal_skills / "cargo-anneal",
-            "cargo-anneal",
-            description="Verify Rust code with cargo-anneal.",
-        )
+        # Repo-owned, non-grandfathered root skill.
+        write_skill_md(skills_dir / "zerocopy-review", "zerocopy-review")
 
         lock_data = {
             "schema": 1,
@@ -152,29 +116,6 @@ class CheckSkillsTests(unittest.TestCase):
         lock_path = skills_dir / "vendor-lock.json"
         lock_path.write_text(
             json.dumps(lock_data, indent=2) + "\n", encoding="utf-8"
-        )
-
-        (root / "anneal" / "AGENTS.md").write_text(
-            "# Anneal\n\n" + CRR_BLOCK, encoding="utf-8"
-        )
-        (root / "anneal" / ".gemini").mkdir()
-        (root / "anneal" / ".gemini" / "styleguide.md").write_text(
-            "# Styleguide\n\n" + CRR_BLOCK, encoding="utf-8"
-        )
-
-        (agents_dir / "skills.json").write_text(
-            json.dumps(
-                {
-                    "entries": [
-                        {"path": "../skills"},
-                        {"path": "../trusted/cargo-anneal/skills"},
-                        {"path": "../../skills"},
-                    ]
-                },
-                indent=2,
-            )
-            + "\n",
-            encoding="utf-8",
         )
 
         if init_git:
@@ -363,16 +304,6 @@ class CheckSkillsTests(unittest.TestCase):
             )
             self.assert_fails_with(repo, "duplicate frontmatter key")
 
-            # Restore unsafe-rust, then add a colliding skill in anneal/skills.
-            bad_md.write_text(
-                "---\nname: unsafe-rust\ndescription: ok\n---\n# H\n",
-                encoding="utf-8",
-            )
-            write_skill_md(
-                repo / "anneal" / "skills" / "unsafe-rust", "unsafe-rust"
-            )
-            self.assert_fails_with(repo, "duplicate skill name(s)")
-
     def test_broken_links_and_anchors_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.build_fixture(Path(tmp))
@@ -401,12 +332,8 @@ class CheckSkillsTests(unittest.TestCase):
                 repo, "undefined Markdown link reference 'missing-ref'"
             )
 
-    def test_both_skill_roots_reject_scripts_and_executables(self) -> None:
-        for skill in (
-            "skills/unsafe-rust",
-            "anneal/skills/policy-review",
-            "anneal/trusted/cargo-anneal/skills/cargo-anneal",
-        ):
+    def test_skill_root_rejects_scripts_and_executables(self) -> None:
+        for skill in ("skills/unsafe-rust",):
             for filename, content, make_exec in (
                 ("helper.py", "print(1)\n", False),
                 ("run.sh", "echo hi\n", False),
@@ -423,12 +350,8 @@ class CheckSkillsTests(unittest.TestCase):
                         repo, "only non-executable documentation and data"
                     )
 
-    def test_both_skill_roots_reject_forbidden_config_paths(self) -> None:
-        for skill in (
-            "skills/unsafe-rust",
-            "anneal/skills/policy-review",
-            "anneal/trusted/cargo-anneal/skills/cargo-anneal",
-        ):
+    def test_skill_root_rejects_forbidden_config_paths(self) -> None:
+        for skill in ("skills/unsafe-rust",):
             for name in (
                 "AGENTS.override.md", "nested/.cargo/config.toml",
                 "nested/.agents/skills.json", "nested/rust-toolchain.toml",
@@ -495,89 +418,27 @@ class CheckSkillsTests(unittest.TestCase):
                     )
                     self.assert_fails_with(repo, f"broken heading anchor #{missing}")
 
-    def test_strict_json_and_skills_json_discovery_checks(self) -> None:
+    def test_strict_json_vendor_lock_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.build_fixture(Path(tmp))
-            cfg = repo / "anneal" / ".agents" / "skills.json"
-
-            cfg.write_text(
-                '{"entries": [{"path": "../skills"}], "entries": []}\n',
-                encoding="utf-8",
-            )
-            self.assert_fails_with(repo, "duplicate JSON key 'entries'")
-
-            cfg.write_text(
-                '{"entries": [{"path": "../skills"}]}\n', encoding="utf-8"
-            )
-            self.assert_fails_with(
-                repo, "expected resolved skill directories"
-            )
-
-            # Restore skills.json and test non-canonical vendor-lock.json.
-            cfg.write_text(
-                json.dumps(
-                    {
-                        "entries": [
-                            {"path": "../skills"},
-                            {"path": "../trusted/cargo-anneal/skills"},
-                            {"path": "../../skills"},
-                        ]
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
             lock = repo / "skills" / "vendor-lock.json"
+            good = lock.read_text(encoding="utf-8")
             lock.write_text(
-                lock.read_text(encoding="utf-8").rstrip("\n"),
+                good.rstrip("\n").rstrip("}") + ', "schema": 1}\n',
                 encoding="utf-8",
             )
+            self.assert_fails_with(repo, "duplicate JSON key 'schema'")
+            lock.write_text(good.rstrip("\n"), encoding="utf-8")
             self.assert_fails_with(repo, "non-canonical JSON formatting")
 
     def test_symlink_dotdot_and_parent_bounce_escapes_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             outside = Path(tmp) / "outside_evil" / "sub1" / "sub2"
             outside.mkdir(parents=True)
-            (Path(tmp) / "outside_evil" / "anneal" / "skills").mkdir(
-                parents=True
-            )
 
             repo = self.build_fixture(Path(tmp) / "zerocopy")
-            cfg = repo / "anneal" / ".agents" / "skills.json"
 
-            # Probe A: `<symlink>/..` in anneal/.agents/skills.json.
-            escape_link = repo / "anneal" / "escape"
-            escape_link.symlink_to(outside)
-            cfg.write_text(
-                json.dumps(
-                    {
-                        "entries": [
-                            {"path": "../escape/../../anneal/skills"},
-                            {"path": "../trusted/cargo-anneal/skills"},
-                            {"path": "../../skills"},
-                        ]
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            self.assert_fails_with(repo, "symlink forbidden: anneal/escape")
-            escape_link.unlink()
-            cfg.write_text(
-                json.dumps(
-                    {
-                        "entries": [
-                            {"path": "../skills"},
-                            {"path": "../trusted/cargo-anneal/skills"},
-                            {"path": "../../skills"},
-                        ]
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            # Probe B: `../../../<repo_name>/...` parent-directory bounce.
+            # Probe A: `../../../<repo_name>/...` parent-directory bounce.
             md = repo / "skills" / "unsafe-rust" / "SKILL.md"
             base = "---\nname: unsafe-rust\ndescription: ok\n---\n\n# H\n\n"
             md.write_text(
@@ -586,7 +447,7 @@ class CheckSkillsTests(unittest.TestCase):
             )
             self.assert_fails_with(repo, "path escapes repository root")
 
-            # Probe C: `<symlink>/..` inside a Markdown relative link.
+            # Probe B: `<symlink>/..` inside a Markdown relative link.
             bridge = repo / "bridge"
             bridge.symlink_to(outside)
             md.write_text(
@@ -639,29 +500,13 @@ class CheckSkillsTests(unittest.TestCase):
             )
             self.assert_fails_with(repo, "target does not exist")
 
-    def test_cargo_anneal_skill_root_and_cross_root_collisions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = self.build_fixture(Path(tmp))
-            cargo_skills = (
-                repo / "anneal" / "trusted" / "cargo-anneal" / "skills"
-            )
-            extra_top = cargo_skills / "NOTES.md"
-            extra_top.write_text("# Stray\n", encoding="utf-8")
-            self.assert_fails_with(repo, "unexpected top-level file")
-            extra_top.unlink()
-
-            write_skill_md(
-                repo / "anneal" / "skills" / "cargo-anneal", "cargo-anneal"
-            )
-            self.assert_fails_with(repo, "duplicate skill name(s)")
-
     def test_skill_line_limit_and_grandfathered_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.build_fixture(Path(tmp))
             # Non-grandfathered skill at 300 lines passes; at 301 fails.
-            md = repo / "anneal" / "skills" / "policy-review" / "SKILL.md"
+            md = repo / "skills" / "zerocopy-review" / "SKILL.md"
             header = (
-                "---\nname: policy-review\ndescription: ok\n---\n\n# Heading\n"
+                "---\nname: zerocopy-review\ndescription: ok\n---\n\n# Heading\n"
             )
             pad_300 = header + ("line\n" * (300 - len(header.splitlines())))
             self.assertEqual(len(pad_300.splitlines()), 300)
@@ -689,299 +534,94 @@ class CheckSkillsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.build_fixture(Path(tmp))
             root_agents = repo / "AGENTS.md"
-            anneal_agents = repo / "anneal" / "AGENTS.md"
+            (repo / "zerocopy").mkdir()
+            sub_agents = repo / "zerocopy" / "AGENTS.md"
 
-            # Broken link in root `AGENTS.md` fails closed.
+            # Broken links in `AGENTS.md` and `zerocopy/AGENTS.md` fail closed.
             root_agents.write_text(
                 "# Root\n\nSee [broken](does-not-exist.md).\n",
                 encoding="utf-8",
             )
             self.assert_fails_with(repo, "target does not exist")
-
             root_agents.write_text("# Root\n", encoding="utf-8")
+
+            sub_agents.write_text(
+                "# Sub\n\nSee [broken](nope.md).\n", encoding="utf-8"
+            )
+            self.assert_fails_with(repo, "target does not exist")
+            sub_agents.write_text("# Sub\n", encoding="utf-8")
             check_skills.check_repository(repo)
 
-            # `AGENTS.override.md` rejected at root and under `anneal/`.
-            root_override = repo / "AGENTS.override.md"
-            root_override.write_text("# Override\n", encoding="utf-8")
-            self.assert_fails_with(repo, "repository-root override is forbidden")
-            root_override.unlink()
+            # `AGENTS.override.md` rejected at root and under `zerocopy/`.
+            for rel in ("AGENTS.override.md", "zerocopy/AGENTS.override.md"):
+                ov = repo / rel
+                ov.write_text("# Override\n", encoding="utf-8")
+                self.assert_fails_with(repo, "override is forbidden")
+                ov.unlink()
 
-            sub_dir = repo / "anneal" / "sub"
-            sub_dir.mkdir(parents=True)
-            sub_override = sub_dir / "AGENTS.override.md"
-            sub_override.write_text("# Override\n", encoding="utf-8")
-            self.assert_fails_with(repo, "AGENTS.override.md is forbidden")
-            sub_override.unlink()
-
-            # Symlinked pruned directory under `anneal/` fails closed.
-            outside_target = Path(tmp) / "outside_target"
-            outside_target.mkdir()
-            symlink_target = repo / "anneal" / "target"
-            symlink_target.symlink_to(outside_target)
-            self.assert_fails_with(repo, "symlink forbidden: anneal/target")
-            symlink_target.unlink()
-
-            # Budget `< 31744`: exact `31743` passes, `31744` fails.
+            # Budget `< 31744` over `AGENTS.md` + `zerocopy/AGENTS.md`.
             root_len = root_agents.lstat().st_size
             budget = check_skills.CODEX_AGENTS_MD_BUDGET_BYTES
-            block = CRR_BLOCK.encode("utf-8")
-            pad = budget - 1 - root_len - len(block)
-            anneal_agents.write_bytes(block + b"a" * pad)
+            pad = budget - 1 - root_len
+            sub_agents.write_bytes(b"#" + b"a" * (pad - 1))
             check_skills.check_repository(repo)
 
-            anneal_agents.write_bytes(block + b"a" * (pad + 1))
+            sub_agents.write_bytes(b"#" + b"a" * pad)
             self.assert_fails_with(repo, f"Codex budget of {budget} B")
 
-    def test_code_review_rules_parity(self) -> None:
+    def test_only_anneal_readme_tombstone_allowed(self) -> None:
+        # Non-Git (hermetic CI) tree: only `anneal/README.md` regular file is allowed.
         with tempfile.TemporaryDirectory() as tmp:
             repo = self.build_fixture(Path(tmp))
-            agents = repo / "anneal" / "AGENTS.md"
-            style = repo / "anneal" / ".gemini" / "styleguide.md"
-
-            # Matching blocks pass even when surrounding text differs.
-            style.write_text(
-                "# Other preamble\n\n" + CRR_BLOCK + "\nTrailer.\n",
-                encoding="utf-8",
-            )
             check_skills.check_repository(repo)
 
-            # Drift inside the block fails and names the first bad line.
-            style.write_text(
-                CRR_BLOCK.replace("Rule one.", "Rule one!"), encoding="utf-8"
-            )
-            self.assert_fails_with(repo, "differs from `anneal/AGENTS.md`")
-            self.assert_fails_with(repo, "at block line 4")
+            tomb = repo / "anneal" / "README.md"
+            tomb.parent.mkdir()
+            tomb.write_text("# Moved to google/anneal\n", encoding="utf-8")
+            check_skills.check_repository(repo)
 
-            # Missing, duplicated, or reordered markers fail closed.
-            style.write_text("# Styleguide\n", encoding="utf-8")
-            self.assert_fails_with(repo, "code-review-rules-parity: expected one")
-            style.write_text(CRR_BLOCK + CRR_BLOCK, encoding="utf-8")
-            self.assert_fails_with(repo, "code-review-rules-parity: expected one")
-            style.write_text(
-                "<!-- code-review-rules:end -->\n"
-                "<!-- code-review-rules:begin -->\n",
-                encoding="utf-8",
-            )
-            self.assert_fails_with(repo, "code-review-rules-parity: expected one")
+            for rel in (
+                "anneal/skills/foo/SKILL.md",
+                "anneal/AGENTS.md",
+                "anneal/.hidden",
+            ):
+                extra = repo / rel
+                extra.parent.mkdir(parents=True, exist_ok=True)
+                extra.write_text("x\n", encoding="utf-8")
+                self.assert_fails_with(repo, "anneal/ may only contain")
+                extra.unlink()
+            check_skills.check_repository(repo)
 
-            # Deleting either mirror, or replacing it with a symlink, fails.
-            style.unlink()
-            self.assert_fails_with(
-                repo, "target does not exist: anneal/.gemini/styleguide.md"
-            )
-            style.symlink_to("../AGENTS.md")
-            self.assert_fails_with(
-                repo, "symlink forbidden: anneal/.gemini/styleguide.md"
-            )
-            style.unlink()
-            style.write_text(CRR_BLOCK, encoding="utf-8")
-            agents.unlink()
-            self.assert_fails_with(
-                repo, "target does not exist: anneal/AGENTS.md"
-            )
+            tomb.unlink()
+            tomb.symlink_to("../skills/README.md")
+            self.assert_fails_with(repo, "anneal/ may only contain")
 
-    def test_proof_scaling_and_cargo_anneal_boundary_sync(self) -> None:
+        # Git worktree: untracked/ignored local leftovers (e.g. `anneal/target/`)
+        # are allowed, while Git-tracked non-tombstone files or symlinks fail closed.
         with tempfile.TemporaryDirectory() as tmp:
-            repo = self.build_fixture(Path(tmp))
-            tb_path = repo / "anneal" / "trusted" / "audit" / "TrustedBoundary.lean"
-            tb_path.parent.mkdir(parents=True)
-            tb_base = (
-                "def allowedTheoryTacticKinds : List Name := [\n"
-                "  ``Parser.Term.byTactic,\n"
-                "  `Lean.Parser.Tactic.apply,\n"
-                "  `Lean.Parser.Tactic.exact,\n"
-                "  `Lean.Parser.Tactic.«tactic_<;>_»,\n"
-                "  `Lean.Parser.Tactic.«tacticNomatch_,,»,\n"
-                "  `tacticFunext___\n"
-                "]\n"
-            )
-            tb_path.write_text(tb_base, encoding="utf-8")
-
-            theory_dir = repo / "anneal" / "theory" / "Anneal"
-            theory_dir.mkdir(parents=True)
-            (theory_dir / "LinearArith.lean").write_text("-- ok\n", encoding="utf-8")
-            (theory_dir / "PureLift.lean").write_text("-- ok\n", encoding="utf-8")
-            manifest = repo / "anneal" / "theory" / "bundle-manifest.json"
-            manifest.write_text(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "modules": [
-                            {"path": "theory/Anneal/LinearArith.lean", "sha256": "0" * 64}
-                        ],
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-
-            ps_body = (
-                "# Proof Scaling\n\n"
-                "<!-- pass1-bundled-modules:begin -->\n"
-                "`Anneal.LinearArith`\n"
-                "<!-- pass1-bundled-modules:end -->\n\n"
-                "Also `Anneal.PureLift` in-tree.\n\n"
-                "<!-- pass1-tactic-allowlist:begin -->\n"
-                "`apply`, `exact`, `<;>`, `nomatch`, `funext`\n"
-                "<!-- pass1-tactic-allowlist:end -->\n"
-            )
-            ps_md = write_skill_md(
-                repo / "anneal" / "skills" / "proof-scaling",
-                "proof-scaling",
-                body=ps_body,
-            )
-            full_ps = ps_md.read_text(encoding="utf-8")
-            (repo / "anneal" / "skills" / "README.md").write_text(
-                "# Anneal skills\n\nSee "
-                "[`policy-review`](policy-review/SKILL.md#heading), "
-                "[`proof-scaling`](proof-scaling/SKILL.md#proof-scaling), and "
-                "[shared skills](../../skills/README.md#skills).\n",
-                encoding="utf-8",
-            )
-            ca_md = (
-                repo
-                / "anneal"
-                / "trusted"
-                / "cargo-anneal"
-                / "skills"
-                / "cargo-anneal"
-                / "SKILL.md"
-            )
-            ca_base = (
-                "---\nname: cargo-anneal\ndescription: ok\n---\n\n"
-                "# CA\n\nUse `Anneal.LinearArith`.\n"
-            )
-            ca_md.write_text(ca_base, encoding="utf-8")
+            repo = self.build_fixture(Path(tmp), init_git=True)
+            tomb = repo / "anneal" / "README.md"
+            tomb.parent.mkdir()
+            tomb.write_text("# Moved to google/anneal\n", encoding="utf-8")
+            self.git(repo, "add", "anneal/README.md")
             check_skills.check_repository(repo)
 
-            # Missing tactic in `proof-scaling` fails closed.
-            ps_md.write_text(
-                full_ps.replace(", `funext`", ""), encoding="utf-8"
-            )
-            self.assert_fails_with(repo, "Pass-1 tactic allowlist out of sync")
-            ps_md.write_text(full_ps, encoding="utf-8")
-
-            # Unmapped parser kind in `TrustedBoundary.lean` fails closed.
-            tb_path.write_text(
-                tb_base.replace("`tacticFunext___", "`tacticFunext___, `Lean.Parser.Tactic.omega"),
-                encoding="utf-8",
-            )
-            self.assert_fails_with(repo, "unmapped allowedTheoryTacticKinds entry")
-
-            # Comment containing `def allowedTheoryTacticKinds` or `]` must not
-            # mis-anchor or prematurely terminate parsing.
-            tb_with_comments = (
-                "/-- Docstring mentioning def allowedTheoryTacticKinds : List Name := [ -/\n"
-                + tb_base.replace(
-                    "`Lean.Parser.Tactic.exact,",
-                    "-- comment with closing ]\n  `Lean.Parser.Tactic.exact,",
-                )
-            )
-            tb_path.write_text(tb_with_comments, encoding="utf-8")
-            check_skills.check_repository(repo)
-            tb_path.write_text(tb_base, encoding="utf-8")
-
-            # Missing or symlinked bundled module file in `bundle-manifest.json`
-            # fails closed even before checking non-bundled modules.
-            (theory_dir / "LinearArith.lean").unlink()
-            self.assert_fails_with(repo, "bundled module file missing")
-            outside_b = Path(tmp) / "outside_bundled.lean"
-            outside_b.write_text("-- bad\n", encoding="utf-8")
-            (theory_dir / "LinearArith.lean").symlink_to(outside_b)
-            self.assert_fails_with(repo, "symlink forbidden")
-            (theory_dir / "LinearArith.lean").unlink()
-            (theory_dir / "LinearArith.lean").write_text("-- ok\n", encoding="utf-8")
+            leftover = repo / "anneal" / "target" / "debug" / "stamp"
+            leftover.parent.mkdir(parents=True)
+            leftover.write_text("stale build output\n", encoding="utf-8")
             check_skills.check_repository(repo)
 
-            # Unbundled module listed in `pass1-bundled-modules` fails closed.
-            ps_md.write_text(
-                full_ps.replace(
-                    "`Anneal.LinearArith`", "`Anneal.LinearArith`, `Anneal.PureLift`"
-                ),
-                encoding="utf-8",
-            )
-            self.assert_fails_with(repo, "bundled modules missing")
-            ps_md.write_text(full_ps, encoding="utf-8")
-
-            # Nonexistent `Anneal.Phantom` cited in `proof-scaling` or `cargo-anneal` fails.
-            ps_md.write_text(full_ps + "Use `Anneal.Phantom`.\n", encoding="utf-8")
-            self.assert_fails_with(repo, "missing at anneal/theory/Anneal/Phantom.lean")
-            ps_md.write_text(full_ps, encoding="utf-8")
-
-            ca_md.write_text(ca_base + "Use `Anneal.Phantom`.\n", encoding="utf-8")
-            self.assert_fails_with(repo, "missing from anneal/theory/bundle-manifest.json")
-            ca_md.write_text(ca_base, encoding="utf-8")
-
-            # Ancestor directory symlink under `anneal/theory/` fails closed.
-            outside_lean = Path(tmp) / "outside_lean"
-            outside_lean.mkdir()
-            (outside_lean / "PureLift.lean").write_text("-- ok\n", encoding="utf-8")
-            (theory_dir / "PureLift.lean").unlink()
-            (theory_dir / "LinearArith.lean").unlink()
-            theory_dir.rmdir()
-            theory_dir.symlink_to(outside_lean)
-            self.assert_fails_with(repo, "symlink forbidden: anneal/theory/Anneal")
-
-
-    def test_cargo_anneal_companion_assets_match_anneal_skills(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-            check_skills, "CARGO_ANNEAL_COMPANION_SKILLS", ("policy-review",)
-        ):
-            repo = self.build_fixture(Path(tmp))
-            crate = repo / "anneal" / "trusted" / "cargo-anneal"
-            assets = crate / "assets" / "skills"
-            canonical = repo / "anneal" / "skills" / "policy-review" / "SKILL.md"
-            asset = assets / "policy-review" / "SKILL.md"
-
-            # The packaged copies are required only alongside the crate.
-            check_skills.check_repository(repo)
-            (crate / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
-            self.assert_fails_with(
-                repo,
-                "anneal/trusted/cargo-anneal/assets/skills: target does not exist",
-            )
-
-            asset.parent.mkdir(parents=True)
-            asset.write_bytes(canonical.read_bytes())
+            extra = repo / "anneal" / "skills" / "foo" / "SKILL.md"
+            extra.parent.mkdir(parents=True)
+            extra.write_text("x\n", encoding="utf-8")
+            self.git(repo, "add", "anneal/skills/foo/SKILL.md")
+            self.assert_fails_with(repo, "anneal/ may only contain")
+            self.git(repo, "rm", "-f", "-q", "anneal/skills/foo/SKILL.md")
             check_skills.check_repository(repo)
 
-            # Drift in either direction fails closed.
-            asset.write_bytes(canonical.read_bytes() + b"\nExtra.\n")
-            self.assert_fails_with(repo, "stale packaged copy")
-            asset.write_bytes(canonical.read_bytes())
-
-            # Unlisted files and directories are rejected.
-            stray = assets / "policy-review" / "NOTES.md"
-            stray.write_text("# Notes\n", encoding="utf-8")
-            self.assert_fails_with(repo, "unexpected entries")
-            stray.unlink()
-            (assets / "other").mkdir()
-            self.assert_fails_with(repo, "unexpected entries")
-            (assets / "other").rmdir()
-
-            # A symlinked copy or a missing copy fails closed.
-            asset.unlink()
-            asset.symlink_to(canonical)
-            self.assert_fails_with(repo, "symlink is forbidden")
-            asset.unlink()
-            asset.parent.rmdir()
-            self.assert_fails_with(repo, "missing packaged copy")
-            asset.parent.mkdir()
-            asset.write_bytes(canonical.read_bytes())
-            check_skills.check_repository(repo)
-
-        # A packaged copy whose canonical source is gone fails closed.
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-            check_skills, "CARGO_ANNEAL_COMPANION_SKILLS", ("absent",)
-        ):
-            repo = self.build_fixture(Path(tmp))
-            crate = repo / "anneal" / "trusted" / "cargo-anneal"
-            (crate / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
-            write_skill_md(crate / "assets" / "skills" / "absent", "absent")
-            self.assert_fails_with(
-                repo, "anneal/skills/absent/SKILL.md: target does not exist"
-            )
+            tomb.unlink()
+            tomb.symlink_to("../skills/README.md")
+            self.assert_fails_with(repo, "anneal/ may only contain")
 
 
 if __name__ == "__main__":
