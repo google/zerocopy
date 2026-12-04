@@ -109,9 +109,9 @@ class TestTagAndSemVer(unittest.TestCase):
             ("v0.8.64", "v", rn.SemVer(0, 8, 64)),
             ("0.2.189", "", rn.SemVer(0, 2, 189)),
             (
-                "anneal-v0.1.0-alpha.24",
-                "anneal-v",
-                rn.SemVer(0, 1, 0, ("alpha", "24")),
+                "zerocopy-derive-v0.8.64-alpha.24",
+                "zerocopy-derive-v",
+                rn.SemVer(0, 8, 64, ("alpha", "24")),
             ),
             (
                 "derive-v0.7.0-alpha.1",
@@ -147,7 +147,7 @@ class TestTagAndSemVer(unittest.TestCase):
             "v01.2.3",
             "v1.02.3",
             "v1.2.03",
-            "anneal-v0.1.0-01",
+            "zerocopy-derive-v0.8.64-01",
             "foo.bar-v1.0.0",
             "-v1.0.0",
             "/v1.0.0",
@@ -195,8 +195,8 @@ class TestTagAndSemVer(unittest.TestCase):
 class TestValidationHelpers(unittest.TestCase):
     def test_normalize_paths(self) -> None:
         self.assertEqual(
-            rn.normalize_paths(["zerocopy/", "anneal/v1/", "zerocopy"]),
-            ("zerocopy", "anneal/v1"),
+            rn.normalize_paths(["zerocopy/", "zerocopy-derive/src/", "zerocopy"]),
+            ("zerocopy", "zerocopy-derive/src"),
         )
         for bad in [
             [],
@@ -207,7 +207,7 @@ class TestValidationHelpers(unittest.TestCase):
             ["."],
             [".."],
             ["./zerocopy"],
-            ["zerocopy/../anneal"],
+            ["zerocopy/../zerocopy-derive"],
             ["zerocopy//src"],
             ["zerocopy\n"],
         ]:
@@ -251,9 +251,9 @@ class TestValidationHelpers(unittest.TestCase):
                 rn.validate_git_ref_arg(bad_ref, flag_name="--target")
         self.assertEqual(
             rn.validate_tag_name(
-                "anneal-v0.1.0-alpha.23", flag_name="--previous-tag"
+                "zerocopy-derive-v0.8.64-alpha.23", flag_name="--previous-tag"
             ),
-            "anneal-v0.1.0-alpha.23",
+            "zerocopy-derive-v0.8.64-alpha.23",
         )
         for bad_tag in ["", "-v1.0.0", "v1..2", "a//b", "a/", "v1.0.0?x=1"]:
             with self.assertRaises(ValueError):
@@ -284,27 +284,31 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
             c1 = _commit_file(repo, "zerocopy/lib.rs", "1\n", "Initial zc (#1)")
             _git(repo, "tag", "-a", "v0.8.62", "-m", "Release v0.8.62")
 
-            _commit_file(repo, "anneal/v1/lib.rs", "1\n", "Initial anneal (#2)")
-            _git(repo, "tag", "anneal-v0.1.0-alpha.22")
+            _commit_file(
+                repo, "zerocopy-derive/lib.rs", "1\n", "Initial derive (#2)"
+            )
+            _git(repo, "tag", "zerocopy-derive-v0.8.64-alpha.22")
 
             c3 = _commit_file(
                 repo, "zerocopy/lib.rs", "2\n", "Prerelease zc (#3)"
             )
             _git(repo, "tag", "v0.8.63-alpha.1")
 
-            _commit_file(repo, "anneal/v1/lib.rs", "2\n", "Anneal update (#4)")
-            _git(
-                repo,
-                "tag",
-                "-a",
-                "anneal-v0.1.0-alpha.23",
-                "-m",
-                "Release anneal-v0.1.0-alpha.23",
+            _commit_file(
+                repo, "zerocopy-derive/lib.rs", "2\n", "Derive update (#4)"
             )
             _git(
                 repo,
                 "tag",
-                "anneal-toolchains-v0.1.0-alpha.24-999-abcdef012345",
+                "-a",
+                "zerocopy-derive-v0.8.64-alpha.23",
+                "-m",
+                "Release zerocopy-derive-v0.8.64-alpha.23",
+            )
+            _git(
+                repo,
+                "tag",
+                "zerocopy-derive-extra-v0.8.64-alpha.24-999-abcdef012345",
             )
             _git(repo, "tag", "gherrit/G123456/v1")
 
@@ -313,7 +317,7 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
             # `v0.8.62` tag (`%(refname:lstrip=2)` vs `%(refname:short)`).
             _git(repo, "branch", "v0.8.62", c5)
 
-            # Stable v0.8.63 skips v0.8.63-alpha.1 and anneal tags -> v0.8.62.
+            # Stable v0.8.63 skips v0.8.63-alpha.1 and derive tags -> v0.8.62.
             _, sv_stable = rn.parse_tag("v0.8.63")
             self.assertEqual(
                 rn.find_previous_tag(repo, c5, "v", sv_stable), ("v0.8.62", c1)
@@ -332,17 +336,21 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
                 rn.find_previous_tag(repo, c3, "v", sv_pre1), ("v0.8.62", c1)
             )
 
-            # Anneal alpha.24 skips toolchains and zerocopy tags -> alpha.23.
-            _, sv_an = rn.parse_tag("anneal-v0.1.0-alpha.24")
-            prev_an = rn.find_previous_tag(repo, c5, "anneal-v", sv_an)
-            if prev_an is None:
-                self.fail("Expected previous tag anneal-v0.1.0-alpha.23")
-            self.assertEqual(prev_an[0], "anneal-v0.1.0-alpha.23")
+            # Derive alpha.24 skips other-prefix and zerocopy tags -> alpha.23.
+            _, sv_der = rn.parse_tag("zerocopy-derive-v0.8.64-alpha.24")
+            prev_der = rn.find_previous_tag(
+                repo, c5, "zerocopy-derive-v", sv_der
+            )
+            if prev_der is None:
+                self.fail(
+                    "Expected previous tag zerocopy-derive-v0.8.64-alpha.23"
+                )
+            self.assertEqual(prev_der[0], "zerocopy-derive-v0.8.64-alpha.23")
 
             # Unreleased crate prefix -> None (initial release).
-            _, sv_exo = rn.parse_tag("exocrate-v0.1.0")
+            _, sv_extra = rn.parse_tag("zerocopy-extra-v0.1.0")
             self.assertIsNone(
-                rn.find_previous_tag(repo, c5, "exocrate-v", sv_exo)
+                rn.find_previous_tag(repo, c5, "zerocopy-extra-v", sv_extra)
             )
 
     def test_same_commit_multiple_tags_and_target_resolution(self) -> None:
@@ -391,12 +399,14 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
             _init_repo(repo)
 
             _commit_file(repo, "zerocopy/a.rs", "1\n", "init zc")
-            _commit_file(repo, "anneal/b.rs", "1\n", "init anneal")
+            _commit_file(repo, "zerocopy-derive/b.rs", "1\n", "init derive")
             _commit_file(repo, "other/c.rs", "1\n", "init other")
             _git(repo, "tag", "v0.1.0")
 
             # 1. Unrelated crate commit -> excluded.
-            _commit_file(repo, "anneal/b.rs", "2\n", "anneal change (#10)")
+            _commit_file(
+                repo, "zerocopy-derive/b.rs", "2\n", "derive change (#10)"
+            )
             # 2. Root chore -> excluded.
             _commit_file(repo, "README.md", "hi\n", "root chore (#11)")
             # 3. Empty commit -> excluded.
@@ -407,14 +417,25 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
             _git(repo, "checkout", "-b", "feat-zc")
             _commit_file(repo, "zerocopy/a.rs", "3\n", "branch zc commit")
             _git(repo, "checkout", "main")
-            _commit_file(repo, "anneal/b.rs", "3\n", "main anneal (#14)")
+            _commit_file(
+                repo, "zerocopy-derive/b.rs", "3\n", "main derive (#14)"
+            )
             _git(repo, "merge", "--no-ff", "feat-zc", "-m", "Merge zc (#15)")
             zc_merge = _git(repo, "rev-parse", "HEAD")
-            # 6. --no-ff merge touching only anneal -> excluded.
-            _git(repo, "checkout", "-b", "feat-an")
-            _commit_file(repo, "anneal/b.rs", "4\n", "branch anneal commit")
+            # 6. --no-ff merge touching only zerocopy-derive -> excluded.
+            _git(repo, "checkout", "-b", "feat-derive")
+            _commit_file(
+                repo, "zerocopy-derive/b.rs", "4\n", "branch derive commit"
+            )
             _git(repo, "checkout", "main")
-            _git(repo, "merge", "--no-ff", "feat-an", "-m", "Merge an (#16)")
+            _git(
+                repo,
+                "merge",
+                "--no-ff",
+                "feat-derive",
+                "-m",
+                "Merge derive (#16)",
+            )
             # 7. Cross-boundary rename into zerocopy -> included.
             _git(repo, "mv", "other/c.rs", "zerocopy/c.rs")
             _git(repo, "commit", "-m", "Move file into zerocopy (#17)")
@@ -495,7 +516,9 @@ class TestGitHistoryAndTagDiscovery(unittest.TestCase):
             _init_repo(repo)
             _commit_file(repo, "zerocopy/a.rs", "1\n", "init")
             _git(repo, "tag", "v0.8.62")
-            _commit_file(repo, "anneal/b.rs", "1\n", "only anneal (#99)")
+            _commit_file(
+                repo, "zerocopy-derive/b.rs", "1\n", "only derive (#99)"
+            )
 
             called = False
 
@@ -853,7 +876,7 @@ class TestGraphQLAndRendering(unittest.TestCase):
         empty_init = rn.render_release_notes(
             owner="google",
             repo="zerocopy",
-            tag="exocrate-v0.1.0",
+            tag="zerocopy-derive-v0.8.64",
             prev_tag=None,
             entries=(),
             new_contributors=(),
@@ -861,22 +884,24 @@ class TestGraphQLAndRendering(unittest.TestCase):
         self.assertEqual(
             empty_init,
             "Initial release.\n\n"
-            f"**Full Changelog**: {base}/commits/exocrate-v0.1.0\n",
+            f"**Full Changelog**: {base}/commits/zerocopy-derive-v0.8.64\n",
         )
 
         nonempty_init = rn.render_release_notes(
             owner="google",
             repo="zerocopy",
-            tag="exocrate-v0.1.0",
+            tag="zerocopy-derive-v0.8.64",
             prev_tag=None,
-            entries=(rn.ChangelogEntry(bullet="* Add exocrate (abcdef1)"),),
+            entries=(
+                rn.ChangelogEntry(bullet="* Add zerocopy-derive (abcdef1)"),
+            ),
             new_contributors=(),
         )
         self.assertEqual(
             nonempty_init,
             "## What's Changed\n"
-            "* Add exocrate (abcdef1)\n\n"
-            f"**Full Changelog**: {base}/commits/exocrate-v0.1.0\n",
+            "* Add zerocopy-derive (abcdef1)\n\n"
+            f"**Full Changelog**: {base}/commits/zerocopy-derive-v0.8.64\n",
         )
 
     def test_resolve_repo_slug_precedence_and_cli_errors(self) -> None:
