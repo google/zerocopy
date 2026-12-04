@@ -32,7 +32,6 @@ SHELL_FILES=(
   ci/scripts/*.sh
   zerocopy/cargo.sh
   zerocopy/ci/*.sh
-  .github/scripts/*.sh
   tools/*.sh
 )
 shopt -u nullglob

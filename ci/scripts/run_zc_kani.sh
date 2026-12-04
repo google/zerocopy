@@ -63,7 +63,7 @@ case "$KANI_CONFIG" in
     ;;
 esac
 
-./.github/scripts/run_kani_sharded.sh \
+./ci/scripts/kani_sharded_impl.sh \
   --manifest-path zerocopy/Cargo.toml \
   --package zerocopy \
   "${EXTRA_ARGS[@]}" \
