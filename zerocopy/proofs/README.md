@@ -12,7 +12,7 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
 > completed an independent TCB audit. The units below verify **530 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **293
+> functions/monomorphizations** in `../src/` under Profile v1 and **441
 > byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
 > `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
 > generic array, slice, reference, `Option`, and tuple
@@ -38,13 +38,14 @@ those terms. -->
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
 those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 293 verbatim Profile v2
+marker-sentinel functions and monomorphizations) and 441 verbatim Profile v2
 byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
 `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
 generic array, slice, reference, `Option`, and tuple items in `../src/`.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
-`30_*`, `31_*`, `32_*`, `33_*`, `34_*`, `35_*`, `36_*`, and `37_*`) rest on
+`30_*`, `31_*`, `32_*`, `33_*`, `34_*`, `35_*`, `36_*`, `37_*`, `38_*`,
+`39_*`, `40_*`, `41_*`, and `42_*`) rest on
 additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
@@ -108,6 +109,11 @@ module and `request.json` are what reviewers read.
 | `35_known_layout_option_and_extended_bounds_v2` | `39` concrete `--instantiate` monomorphizations: `13` `<Option<T> as KnownLayout>::pointer_to_metadata` primitive instances, `15` `maximum_trailing_slice_len::<T>` instances (pointers, references, slices, nested arrays, `Option`), and `11` `util::macro_util::__size_of::size_of::<T>` instances | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()`, and each `maximum_trailing_slice_len` and `size_of` returns its exact 64-bit `usize` constant with caller memory unchanged | `["propext"]` |
 | `36_tuple_markers_and_extended_must_use_v2` | `40` concrete `--instantiate` monomorphizations: `20` 3- and 4-tuple sealing markers (`Immutable`, `TryFromBytes`, `FromZeros`, `FromBytes`, `IntoBytes`, `Unaligned`) plus `20` `util::macro_util::must_use::<T>` instances (references, slices, 2-/3-tuples, arrays, `Option`, `Range`) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each sealing marker returns `()` and each `must_use` (via `Anneal.MirSymExec.V2`) returns its input argument unchanged with caller memory unchanged | `["propext"]` |
 | `37_swap_refs_and_aggregates_v2` | `16` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`) across shared/mutable references (`&T`, `&mut T`), slice/str references (`&[T]`, `&mut [T]`, `&str`), and `Option<T>` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
+| `38_known_layout_arrays_and_size_of_extended_v2` | `50` concrete `--instantiate` monomorphizations: `1` `<core::option::Option<()> as KnownLayout>::pointer_to_metadata` plus `26` `<[T; N] as KnownLayout>::pointer_to_metadata` array instances and `23` `util::macro_util::__size_of::size_of::<T>` instances (wide raw pointers, slice/enum/ZST references, `RangeFrom`/`RangeTo`, and compound arrays) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()` and each `size_of` returns its exact 64-bit `usize` byte size via `CoreCallOp.memSizeOf` with caller memory unchanged | `["propext"]` |
+| `39_trailing_slice_bounds_and_option_size_of_v2` | `47` concrete `--instantiate` monomorphizations: `38` `maximum_trailing_slice_len::<T>` instances (`Option<T>` slices, `NonZero`, `Range*`, tuple, ref/raw-ptr, and nested array slices, plus `0`-bounded scalar/ref/fat-ptr instantiations) and `9` `util::macro_util::__size_of::size_of::<Option<T>>` instances | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `maximum_trailing_slice_len` and `size_of` returns its exact 64-bit `usize` constant (`0`, `usize::MAX`, `isize::MAX / elem_size`, or byte size via `CoreCallOp.memSizeOf`) with caller memory unchanged | `["propext"]` |
+| `40_must_use_extended_v2` | `30` concrete `--instantiate` monomorphizations of `util::macro_util::must_use::<T>` (`util/macro_util.rs`) across references/slices, `Option<T>`, arrays, 3-tuples, and `6` thin/wide raw pointers (`*const`/`*mut`) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory (via `Anneal.MirSymExec.V2` for reference/aggregate/`Option` items and explicit step execution for raw pointers): each safe body returns its input argument unchanged with caller memory unchanged | `["propext"]` |
+| `41_swap_extended_v2` | `15` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`) across tuple, array, nested array, enum, ZST, `Range*`, `Option<T>`, and `&mut [T]` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
+| `42_swap_raw_and_extended_v2` | `6` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`): `3` reference/slice/array-ref pairs plus `3` thin/wide raw-pointer pairs (`*const u8`/`*mut u32`, `*const [u8]`/`*mut [u16]`, `*mut byteorder::Order`/`*const ()`) | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` for reference pairs and explicit 14-step MIR execution for raw-pointer pairs: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
 
 ## Reproducing Locally
 
