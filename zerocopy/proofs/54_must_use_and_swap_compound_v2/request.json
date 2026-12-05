@@ -1,0 +1,320 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&mut core::cmp::Ordering>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&layout::CastType>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&mut layout::CastType>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&error::AllocError>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&mut error::AllocError>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&pointer::cast::IdCast>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&mut pointer::cast::IdCast>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&[bool]>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "core::option::Option<&mut [bool]>"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[pointer::cast::IdCast; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[core::ops::range::Range<u8>; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[core::ops::range::RangeFrom<u16>; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[core::ops::range::RangeTo<u16>; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(core::cmp::Ordering, layout::CastType)"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(byteorder::Order, error::AllocError)"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(error::AllocError, [u8; 2])"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(&[u8], &[u16])"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(&mut [u8], &[bool])"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&[byteorder::Order]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&mut core::ops::range::Range<u8>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&[core::cmp::Ordering; 2]",
+          "&mut [error::AllocError; 2]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&mut [error::AllocError]",
+          "&mut [core::cmp::Ordering]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&[error::AllocError; 2]",
+          "&mut [pointer::cast::IdCast; 2]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&error::AllocError",
+          "&pointer::cast::IdCast"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&mut error::AllocError",
+          "&mut pointer::cast::IdCast"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&mut [byteorder::Order]",
+          "&mut [layout::CastType]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&[error::AllocError]",
+          "&[pointer::cast::IdCast]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&[core::ops::range::Range<u8>]",
+          "&mut [core::ops::range::RangeTo<u8>]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&core::ops::range::Range<u8>",
+          "&mut core::ops::range::RangeFrom<u16>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&[byteorder::Order; 2]",
+          "&mut [layout::CastType; 2]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<&byteorder::Order>",
+          "core::option::Option<&mut layout::CastType>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<&error::AllocError>",
+          "core::option::Option<&mut pointer::cast::IdCast>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<&[byteorder::Order]>",
+          "core::option::Option<&mut [layout::CastType]>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&[bool], &str)",
+          "(&mut [u8], u8)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&str, bool)",
+          "(&[char], usize)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&error::AllocError, &pointer::cast::IdCast)",
+          "(&mut error::AllocError, &mut pointer::cast::IdCast)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&byteorder::Order, u16)",
+          "(&mut layout::CastType, bool)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&[u16], char)",
+          "(&mut [bool], i32)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&str, core::ops::range::Range<u8>)",
+          "(&[u8], core::ops::range::RangeTo<u16>)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&mut [char], u8)",
+          "(&[bool], core::ops::range::RangeFrom<u8>)"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
