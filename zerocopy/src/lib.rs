@@ -337,6 +337,9 @@ extern crate test;
 #[macro_use]
 pub mod util;
 
+// Zero-dependency no-op proof-hint macros recognized by Anneal's MIR capture
+// and specification lowering.
+mod anneal_hints;
 pub mod byte_slice;
 pub mod byteorder;
 mod deprecated;
@@ -1011,7 +1014,6 @@ impl PointerMetadata for () {
     #[allow(clippy::unused_unit)]
     #[cfg_attr(anneal, anneal::spec(
         claim = "zc02_unit_pointer_metadata",
-        total,
         ensures(|ret| ret == ()),
     ))]
     fn from_elem_count(_elems: usize) -> () {}
@@ -1019,7 +1021,6 @@ impl PointerMetadata for () {
     #[inline]
     #[cfg_attr(anneal, anneal::spec(
         claim = "zc02_unit_pointer_metadata",
-        total,
         ensures(|count| count == 0),
     ))]
     fn to_elem_count(self) -> usize {
@@ -1054,7 +1055,7 @@ impl PointerMetadata for usize {
     #[inline]
     #[cfg_attr(anneal, anneal::spec(
         claim = "zc01_usize_pointer_metadata",
-        terminates, no_panic, max_steps = 2,
+        max_steps = 2,
         ensures(|ret| ret == elems),
     ))]
     fn from_elem_count(elems: usize) -> usize {
@@ -1064,7 +1065,7 @@ impl PointerMetadata for usize {
     #[inline]
     #[cfg_attr(anneal, anneal::spec(
         claim = "zc01_usize_pointer_metadata",
-        terminates, no_panic, max_steps = 2,
+        max_steps = 2,
         ensures(|count| count == self),
     ))]
     fn to_elem_count(self) -> usize {

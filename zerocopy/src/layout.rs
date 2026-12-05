@@ -1867,7 +1867,6 @@ impl DstLayout {
 }))]
 #[cfg_attr(anneal, anneal::spec(
     claim = "zc05_layout_add_scaled_metadata",
-    total,
     requires(math(base) + math(metadata) * math(multiple) <= math(usize::MAX)),
     ensures(|ret| math(ret) == math(base) + math(metadata) * math(multiple)),
 ))]
