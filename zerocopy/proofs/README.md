@@ -12,11 +12,12 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
 > completed an independent TCB audit. The units below verify **530 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **179
-> byte-slice, fieldless-enum, raw-pointer, checked-arithmetic `unsafe`,
-> trailing-slice-bound, `size_of`, generic `must_use`, and generic array,
-> slice, reference, and tuple functions/monomorphizations** under the
-> experimental Profile v2 (`x86_64-unknown-linux-gnu`, `-C opt-level=0`,
+> functions/monomorphizations** in `../src/` under Profile v1 and **293
+> byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
+> `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
+> generic array, slice, reference, `Option`, and tuple
+> functions/monomorphizations** under the experimental Profile v2
+> (`x86_64-unknown-linux-gnu`, `-C opt-level=0`,
 > `no_zerocopy_allocator_api_1_100_0` only). Passing CI here **does not** verify
 > other pointer or slice operations (`Ref`, `Ptr`, `transmute!`), Cargo features
 > (`alloc`, `simd`, `derive`), or the `unsafe impl` safety contracts of marker
@@ -37,13 +38,14 @@ those terms. -->
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
 those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 179 verbatim Profile v2
-byte-slice, fieldless-enum, raw-pointer, checked-arithmetic `unsafe`,
-trailing-slice-bound, `size_of`, generic `must_use`, and generic array, slice,
-reference, and tuple items in `../src/`.
+marker-sentinel functions and monomorphizations) and 293 verbatim Profile v2
+byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
+`unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
+generic array, slice, reference, `Option`, and tuple items in `../src/`.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
-`30_*`, `31_*`, `32_*`, and `33_*`) rest on additional assumptions, described in
+`30_*`, `31_*`, `32_*`, `33_*`, `34_*`, `35_*`, `36_*`, and `37_*`) rest on
+additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
 and, for `&mut`, disjoint, and receipts record these as assumptions. Receipts
@@ -102,6 +104,10 @@ module and `request.json` are what reviewers read.
 | `31_macro_util_size_of_v2` | `36` concrete `--instantiate` monomorphizations of `util::macro_util::__size_of::size_of::<T>` across primitives, pointers, references, slices, arrays, enums, ZST structs, and `Option<T>` | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each body returns its exact 64-bit `usize` byte size via `CoreCallOp.memSizeOf` with caller memory unchanged | `["propext"]` |
 | `32_must_use_structs_enums_and_options_v2` | `18` concrete `--instantiate` monomorphizations of `util::macro_util::must_use::<T>` across wider integers, slices, tuples, arrays, enums (`Order`, `CastType`), ZST structs (`AllocError`, `IdCast`), and `Option<T>` | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2`: each safe body returns its input argument unchanged with caller memory unchanged | `["propext"]` |
 | `33_known_layout_arrays_and_slice_bounds_v2` | `22` concrete `--instantiate` monomorphizations: `10` `<[T; N] as KnownLayout>::pointer_to_metadata` array instances plus `12` `maximum_trailing_slice_len::<T>` instances | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()` and each `maximum_trailing_slice_len` returns its exact `usize` bound (`0`, `usize::MAX`, or `isize::MAX / elem_size`) with caller memory unchanged | `["propext"]` |
+| `34_zst_trait_impls_and_swap_scalars_v2` | `3` non-generic ZST trait impls (`<error::AllocError as PartialEq>::eq`, `<error::AllocError as Eq>::assert_fields_are_eq`, `<pointer::cast::IdCast as Default>::default`) plus `16` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`) across scalar, `bool`, `char`, `Ordering`, and `()` pairs | Profile v2 (`UnitTheoremV2`): proves `eq` returns `true`, `assert_fields_are_eq` returns `()`, `default` returns `IdCast` (`.tuple []`), and each `swap::<T, U>` (via `Anneal.MirSymExec.V2`) returns `(b, a)` for any valid `(a, b)` with caller memory unchanged | `["propext"]` |
+| `35_known_layout_option_and_extended_bounds_v2` | `39` concrete `--instantiate` monomorphizations: `13` `<Option<T> as KnownLayout>::pointer_to_metadata` primitive instances, `15` `maximum_trailing_slice_len::<T>` instances (pointers, references, slices, nested arrays, `Option`), and `11` `util::macro_util::__size_of::size_of::<T>` instances | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()`, and each `maximum_trailing_slice_len` and `size_of` returns its exact 64-bit `usize` constant with caller memory unchanged | `["propext"]` |
+| `36_tuple_markers_and_extended_must_use_v2` | `40` concrete `--instantiate` monomorphizations: `20` 3- and 4-tuple sealing markers (`Immutable`, `TryFromBytes`, `FromZeros`, `FromBytes`, `IntoBytes`, `Unaligned`) plus `20` `util::macro_util::must_use::<T>` instances (references, slices, 2-/3-tuples, arrays, `Option`, `Range`) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each sealing marker returns `()` and each `must_use` (via `Anneal.MirSymExec.V2`) returns its input argument unchanged with caller memory unchanged | `["propext"]` |
+| `37_swap_refs_and_aggregates_v2` | `16` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`) across shared/mutable references (`&T`, `&mut T`), slice/str references (`&[T]`, `&mut [T]`, `&str`), and `Option<T>` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
 
 ## Reproducing Locally
 
