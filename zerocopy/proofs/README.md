@@ -10,9 +10,9 @@ those terms. -->
 
 > [!WARNING]
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
-> completed an independent TCB audit. The units below verify **530 distinct
+> completed an independent TCB audit. The units below verify **901 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **441
+> functions/monomorphizations** in `../src/` under Profile v1 and **548
 > byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
 > `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
 > generic array, slice, reference, `Option`, and tuple
@@ -37,15 +37,15 @@ those terms. -->
 
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
-those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 441 verbatim Profile v2
+those 901 distinct Profile v1 items (scalar, unit, layout, generic, and
+marker-sentinel functions and monomorphizations) and 548 verbatim Profile v2
 byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
 `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
 generic array, slice, reference, `Option`, and tuple items in `../src/`.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
 `30_*`, `31_*`, `32_*`, `33_*`, `34_*`, `35_*`, `36_*`, `37_*`, `38_*`,
-`39_*`, `40_*`, `41_*`, and `42_*`) rest on
+`39_*`, `40_*`, `41_*`, `42_*`, `46_*`, and `47_*`) rest on
 additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
@@ -114,6 +114,11 @@ module and `request.json` are what reviewers read.
 | `40_must_use_extended_v2` | `30` concrete `--instantiate` monomorphizations of `util::macro_util::must_use::<T>` (`util/macro_util.rs`) across references/slices, `Option<T>`, arrays, 3-tuples, and `6` thin/wide raw pointers (`*const`/`*mut`) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory (via `Anneal.MirSymExec.V2` for reference/aggregate/`Option` items and explicit step execution for raw pointers): each safe body returns its input argument unchanged with caller memory unchanged | `["propext"]` |
 | `41_swap_extended_v2` | `15` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`) across tuple, array, nested array, enum, ZST, `Range*`, `Option<T>`, and `&mut [T]` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
 | `42_swap_raw_and_extended_v2` | `6` concrete `--instantiate` monomorphizations of `swap::<T, U>` (`lib.rs`): `3` reference/slice/array-ref pairs plus `3` thin/wide raw-pointer pairs (`*const u8`/`*mut u32`, `*const [u8]`/`*mut [u16]`, `*mut byteorder::Order`/`*const ()`) | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` for reference pairs and explicit 14-step MIR execution for raw-pointer pairs: each safe body returns `(b, a)` for any valid, disjoint entry tuple `(a, b)` with caller memory unchanged | `["propext"]` |
+| `43_tuple_sealing_and_hastag_markers` | `121` concrete `--instantiate` trait sealing markers (`impls.rs`, `impls::tuples`): `88` `5..26`-tuple markers (`Immutable`, `TryFromBytes`, `FromZeros`, `FromBytes`), all `26` `1..26`-tuple `HasTag<Client>` markers, `2` `ManuallyDrop<u8>` (`HasTag`, `HasField`), and `5` `ReadOnly<(u8,)>` (`HasTag`, `HasField`, `ProjectField` across `Uninit`, `Initialized`, `Safe`) | Selected 121-body Profile v1 (`UnitTheorem`, 21-shard `MarkerCrate` `shapesplit_v2`) sealing-marker contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `44_fn_ptr_option_markers` | `156` concrete `--instantiate` trait sealing markers (`impls.rs`) across all `Option<[unsafe] [extern "C"] fn(...) -> M>` × `{Immutable, TryFromBytes, FromZeros}` × arities `0..12` | Selected 156-body Profile v1 (`UnitTheorem`, 24-shard `MarkerCrate` `shapesplit_v2`) sealing-marker contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `45_trailing_slice_bounds_wrappers_and_byteorder` | `94` concrete `--instantiate` monomorphizations of `maximum_trailing_slice_len::<T>` (`lib.rs`) across `byteorder::{U16..Isize,F32,F64}<O>` slices, `wrappers::{Unalign,ReadOnly,MaybeUninit}`, `Cell`/`UnsafeCell`, `ManuallyDrop`, `mem::MaybeUninit`, `Wrapping`, `PhantomData`, `Atomic<*>`, `NonZero<*>`, `Option<NonZero<*>>`, `Option<ref/ptr>`, and `4` zero-bound scalar instantiations | Selected 94-body Profile v1 (`UnitTheorem`, 7-shard `BinChunkTree`) contracts verifying safe total execution returning each exact CTFE `usize` bound | `["propext"]` |
+| `46_size_of_ranges_and_ptm_arrays_v2` | `72` concrete `--instantiate` monomorphizations: `12` `<[Range*; 2] as KnownLayout>::pointer_to_metadata` (`Range`, `RangeFrom`, `RangeTo` × `{u8, u16, u32, Order}`) plus `60` `util::macro_util::__size_of::size_of::<T>` instances across `Range*`, `Option<Range*>`, `[Range*; 2]`, and enum/ZST references and mutable raw pointers | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()` and each `size_of` returns its exact 64-bit `usize` byte size via `CoreCallOp.memSizeOf` with caller memory unchanged | `["propext"]` |
+| `47_must_use_and_swap_extended_v2` | `35` concrete `--instantiate` monomorphizations: `20` `util::macro_util::must_use::<T>` instances across enum/ZST/slice/`Option` references, slices, tuples, arrays, and `Option<&mut [u8]>`, plus `15` tuple-lowering `swap::<T, U>` (`lib.rs`) instances across `&`/`&mut`, slice, array-ref, `Option`, and `(T, U)`/`Range*` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each `must_use` returns its argument unchanged and each `swap` returns `(b, a)` with caller memory unchanged | `["propext"]` |
 
 ## Reproducing Locally
 
