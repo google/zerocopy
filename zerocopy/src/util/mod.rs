@@ -1001,6 +1001,13 @@ pub(crate) mod polyfills {
             coverage(off)
         )]
         #[inline(always)]
+        #[cfg_attr(anneal, anneal::spec(
+            claim = "zc30_num_ext_unchecked",
+            target = "<usize as util::polyfills::NumExt>::unchecked_add",
+            no_panic,
+            requires(math(self) + math(rhs) <= math(usize::MAX)),
+            ensures(|ret| math(ret) == math(self) + math(rhs)),
+        ))]
         unsafe fn unchecked_add(self, rhs: usize) -> usize {
             match self.checked_add(rhs) {
                 Some(x) => x,
@@ -1017,6 +1024,13 @@ pub(crate) mod polyfills {
             coverage(off)
         )]
         #[inline(always)]
+        #[cfg_attr(anneal, anneal::spec(
+            claim = "zc30_num_ext_unchecked",
+            target = "<usize as util::polyfills::NumExt>::unchecked_sub",
+            no_panic,
+            requires(rhs <= self),
+            ensures(|ret| math(ret) == math(self) - math(rhs)),
+        ))]
         unsafe fn unchecked_sub(self, rhs: usize) -> usize {
             match self.checked_sub(rhs) {
                 Some(x) => x,
@@ -1033,6 +1047,13 @@ pub(crate) mod polyfills {
             coverage(off)
         )]
         #[inline(always)]
+        #[cfg_attr(anneal, anneal::spec(
+            claim = "zc30_num_ext_unchecked",
+            target = "<usize as util::polyfills::NumExt>::unchecked_mul",
+            no_panic,
+            requires(math(self) * math(rhs) <= math(usize::MAX)),
+            ensures(|ret| math(ret) == math(self) * math(rhs)),
+        ))]
         unsafe fn unchecked_mul(self, rhs: usize) -> usize {
             match self.checked_mul(rhs) {
                 Some(x) => x,
