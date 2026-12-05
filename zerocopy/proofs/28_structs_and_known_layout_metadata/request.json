@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "<error::AllocError as core::cmp::Eq>::assert_fields_are_eq",
+      "<error::AllocError as core::cmp::PartialEq>::eq",
+      "<pointer::cast::IdCast as core::default::Default>::default"
+    ],
+    "instantiations": [
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "error::AllocError",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "error::AllocError",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::AsBytesCast",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::AsBytesCast",
+          "3usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::CastToUnit",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::CastToUnit",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::IdCast",
+          "3usize"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "error::AllocError",
+          "pointer::cast::IdCast"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "error::AllocError",
+          "u32"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "pointer::cast::IdCast",
+          "byteorder::Order"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&error::AllocError"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&mut error::AllocError"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&mut pointer::cast::IdCast"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "&pointer::cast::IdCast"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(error::AllocError, u8)"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "(pointer::cast::IdCast, bool)"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[error::AllocError; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "[pointer::cast::IdCast; 3]"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "error::AllocError"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "pointer::cast::AsBytesCast"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "pointer::cast::CastToUnit"
+        ]
+      },
+      {
+        "path": "util::macro_util::must_use",
+        "args": [
+          "pointer::cast::IdCast"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
