@@ -78,6 +78,13 @@ module and `request.json` are what reviewers read.
 
 ## Verified Units
 
+Verification enforces a constructive axiom ceiling of `{"propext", "Quot.sound"}`
+in `verify_zerocopy.py` (matching the constructive subset of `cargo-anneal`'s
+axiom ceiling, while continuing to reject `Classical.choice`,
+compiler-reflection axioms such as `Lean.ofReduceBool` and
+`Lean.trustCompiler`, `sorryAx`, and custom axioms). The **Axioms** column below
+records each unit's currently observed receipt axiom set.
+
 | Unit | Verbatim `zerocopy/src/` Targets | Properties Proved | Axioms |
 | --- | --- | --- | --- |
 | `01_usize_pointer_metadata` | `<usize as PointerMetadata>::{from,to}_elem_count` (specified inline, claim `zc01_usize_pointer_metadata`) | Identity on all `2^64` `usize` inputs (so each round-trips through the other), terminating without panicking within at most 2 MIR steps; exact identities and safe signatures (`isUnsafe = false`) | `["propext"]` |
