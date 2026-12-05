@@ -13,6 +13,7 @@
       "CARGO_PKG_VERSION": "0.8.64"
     },
     "source_files": [
+      "anneal_hints.rs",
       "byte_slice.rs",
       "byteorder.rs",
       "deprecated.rs",
