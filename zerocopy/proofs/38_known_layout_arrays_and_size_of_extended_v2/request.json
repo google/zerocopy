@@ -1,0 +1,386 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "()"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "()",
+          "0usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "()",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "bool",
+          "0usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "bool",
+          "1usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "char",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i8",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i16",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i32",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i64",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i128",
+          "1usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "isize",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "isize",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "i8",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "u64",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "u128",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "byteorder::Order",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "layout::CastType",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "core::cmp::Ordering",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "error::AllocError",
+          "0usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "pointer::cast::IdCast",
+          "4usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[u8; 4]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[u16; 2]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[u32; 2]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[bool; 4]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[error::AllocError; 3]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for [T; N]>::pointer_to_metadata",
+        "args": [
+          "[pointer::cast::IdCast; 2]",
+          "2usize"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "*mut [u8]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "*const [u32]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "*mut [u16]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "*mut [byteorder::Order]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "*mut [layout::CastType]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&byteorder::Order"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&mut layout::CastType"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&error::AllocError"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&[error::AllocError]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&mut [byteorder::Order]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeFrom<usize>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeTo<usize>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeFrom<u8>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeFrom<u16>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeTo<u8>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::ops::RangeTo<u16>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[byteorder::Order; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[layout::CastType; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[core::cmp::Ordering; 3]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[error::AllocError; 3]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[pointer::cast::IdCast; 4]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[core::option::Option<u8>; 2]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[[u16; 2]; 2]"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}

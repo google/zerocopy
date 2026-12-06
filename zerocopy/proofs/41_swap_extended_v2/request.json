@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "swap",
+        "args": [
+          "(u8, u16)",
+          "[u8; 4]"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "byteorder::Order",
+          "(u8, u16)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "error::AllocError",
+          "core::ops::RangeTo<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "pointer::cast::IdCast",
+          "core::ops::RangeFrom<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::cmp::Ordering",
+          "core::ops::RangeTo<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "layout::CastType",
+          "core::ops::Range<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::ops::Range<usize>",
+          "byteorder::Order"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::ops::RangeFrom<usize>",
+          "core::ops::RangeTo<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "[u16; 2]",
+          "(usize, u8)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "[[u8; 2]; 2]",
+          "core::ops::Range<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<byteorder::Order>",
+          "core::ops::RangeTo<usize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<error::AllocError>",
+          "core::option::Option<&[u8]>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "core::option::Option<u16>",
+          "core::option::Option<isize>"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "(&byteorder::Order, &[error::AllocError])",
+          "(usize, bool)"
+        ]
+      },
+      {
+        "path": "swap",
+        "args": [
+          "&mut [u32]",
+          "&mut [u16]"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
