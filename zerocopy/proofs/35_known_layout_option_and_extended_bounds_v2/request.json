@@ -1,0 +1,294 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src",
+    "crate_root": "lib.rs",
+    "crate_name": "zerocopy",
+    "edition": "2021",
+    "target": "x86_64-unknown-linux-gnu",
+    "cfg": [
+      "no_zerocopy_allocator_api_1_100_0"
+    ],
+    "env": {
+      "CARGO_PKG_VERSION": "0.8.64"
+    },
+    "source_files": [
+      "byte_slice.rs",
+      "byteorder.rs",
+      "deprecated.rs",
+      "error.rs",
+      "impls.rs",
+      "layout.rs",
+      "lib.rs",
+      "macros.rs",
+      "pointer/inner.rs",
+      "pointer/invariant.rs",
+      "pointer/mod.rs",
+      "pointer/ptr.rs",
+      "pointer/transmute.rs",
+      "ref.rs",
+      "split_at.rs",
+      "util/macro_util.rs",
+      "util/macros.rs",
+      "util/mod.rs",
+      "wrappers.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [],
+    "instantiations": [
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "bool"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "i128"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "i16"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "i32"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "i64"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "i8"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "isize"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "u128"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "u16"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "u32"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "u64"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "u8"
+        ]
+      },
+      {
+        "path": "_::<impl KnownLayout for core::option::Option<T>>::pointer_to_metadata",
+        "args": [
+          "usize"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&[u8]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&mut [u8]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&mut u8]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[&u8]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*const u32]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*const u8]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[*mut u8]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[u32; 2]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[u8; 2]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[[u8; 4]]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<bool>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<i32>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<u16>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<u32>]"
+        ]
+      },
+      {
+        "path": "maximum_trailing_slice_len",
+        "args": [
+          "[core::option::Option<u8>]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "&str"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[byteorder::Order; 4]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "[layout::CastType; 4]"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<()>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<byteorder::Order>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<char>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<core::cmp::Ordering>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<i32>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<layout::CastType>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<u64>"
+        ]
+      },
+      {
+        "path": "util::macro_util::__size_of::size_of",
+        "args": [
+          "core::option::Option<usize>"
+        ]
+      }
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
