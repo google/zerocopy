@@ -12,8 +12,7 @@
 
 Tier 1 (`--fix-deterministic`) applies only sound, deterministic closure rules
 derived from structured GitHub metadata:
-  - Sub-crate -> primary-scope label closure (`zerocopy-derive` -> `zerocopy`,
-    `exocrate` -> `anneal`).
+  - Sub-crate -> primary-scope label closure (`zerocopy-derive` -> `zerocopy`).
   - Unscoped child -> single-project ancestor primary-scope propagation.
   - Legacy kind-label migration (`bug` -> Type `Bug`, `enhancement` -> Type
     `Feature`) only when unambiguous and non-conflicting.
@@ -40,11 +39,9 @@ from typing import Iterable, Mapping, Sequence, Union
 PRIMARY_SCOPES = frozenset({"zerocopy", "anneal", "reference", "repo"})
 SUBCRATE_IMPLIES: Mapping[str, str] = {
     "zerocopy-derive": "zerocopy",
-    "exocrate": "anneal",
 }
 TITLE_TAG_IMPLIES_LABEL: Mapping[str, str] = {
     "anneal": "anneal",
-    "exocrate": "exocrate",
     "derive": "zerocopy-derive",
     "ci": "ci",
     "reference": "reference",
