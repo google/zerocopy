@@ -91,21 +91,21 @@ private theorem body6_verified :
     BodyVerifiedV2 Captured.program 6 Captured.body_6
       (Spec.specs.safety Captured.body_6.identity) ∧
     Spec.identityBodyPost Captured.program 6 (Spec.mustUseId "(bool,)") :=
-  mustUse_verified (t := .tuple [.bool])
+  mustUse_verified
     rfl (by decide) rfl (by decide) rfl rfl rfl rfl (Or.inl rfl)
 
 private theorem body7_verified :
     BodyVerifiedV2 Captured.program 7 Captured.body_7
       (Spec.specs.safety Captured.body_7.identity) ∧
     Spec.identityBodyPost Captured.program 7 (Spec.mustUseId "(char, ())") :=
-  mustUse_verified (t := .tuple [.char, .unit])
+  mustUse_verified
     rfl (by decide) rfl (by decide) rfl rfl rfl rfl (Or.inl rfl)
 
 private theorem body8_verified :
     BodyVerifiedV2 Captured.program 8 Captured.body_8
       (Spec.specs.safety Captured.body_8.identity) ∧
     Spec.identityBodyPost Captured.program 8 (Spec.mustUseId "(u8, u32)") :=
-  mustUse_verified (t := .tuple [.int .i8 false, .int .i32 false])
+  mustUse_verified
     rfl (by decide) rfl (by decide) rfl rfl rfl rfl (Or.inl rfl)
 
 private theorem body9_verified :
