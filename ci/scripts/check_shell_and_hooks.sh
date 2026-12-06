@@ -1667,24 +1667,54 @@ PY
 # Verify that `githooks/pre-push` invokes every top-level check script in `ci/`
 # and `zerocopy/ci/` (excluding release, formatting-delegate, todo, and heavy
 # packaging scripts), plus waits for `./ci/test_shell_and_hooks.py`.
+#
+# Parity matching ignores full-line `#` comments, so a commented-out entry
+# neither satisfies the forward check nor hides a dangling reference.
+PRE_PUSH_ACTIVE=""
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ "$line" =~ ^[[:space:]]*# ]]; then
+    continue
+  fi
+  PRE_PUSH_ACTIVE+="$line"$'\n'
+done < githooks/pre-push
 shopt -s extglob nullglob
 GLOBIGNORE="./*/@(release_crate_version|check_todo).sh"
 for f in ./ci/*.sh ./ci/*.py; do
-  if ! grep -F "$f" githooks/pre-push >/dev/null; then
+  if [[ "$PRE_PUSH_ACTIVE" != *"$f"* ]]; then
     echo "$f not called from githooks/pre-push" >&2
     exit 1
   fi
 done
 GLOBIGNORE="./zerocopy/ci/@(release_crate_version|check_fmt|check_packaging).sh"
 for f in ./zerocopy/ci/*; do
-  if ! grep -F "$f" githooks/pre-push >/dev/null; then
+  if [[ "$PRE_PUSH_ACTIVE" != *"$f"* ]]; then
     echo "$f not called from githooks/pre-push" >&2
     exit 1
   fi
 done
 unset GLOBIGNORE
 shopt -u extglob nullglob
-if ! grep -F 'wait $SHELL_HOOKS_TEST_PID' githooks/pre-push >/dev/null; then
+if [[ "$PRE_PUSH_ACTIVE" != *'wait $SHELL_HOOKS_TEST_PID'* ]]; then
   echo "githooks/pre-push must wait for SHELL_HOOKS_TEST_PID" >&2
   exit 1
 fi
+
+# Reverse parity: every `./ci/...` path that an active `githooks/pre-push`
+# line references must exist, and directly executed scripts (not those run
+# via `python3`) must be executable, so a half-applied script deletion fails
+# here instead of only when the hook itself runs.
+PRE_PUSH_REF_RE='(python3([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?(\./ci/[A-Za-z0-9_./-]+)'
+rest="$PRE_PUSH_ACTIVE"
+while [[ "$rest" =~ $PRE_PUSH_REF_RE ]]; do
+  via_python="${BASH_REMATCH[1]}"
+  ref="${BASH_REMATCH[3]}"
+  rest="${rest#*"${BASH_REMATCH[0]}"}"
+  if [[ ! -f "$ref" ]]; then
+    echo "githooks/pre-push references missing script $ref" >&2
+    exit 1
+  fi
+  if [[ -z "$via_python" && ! -x "$ref" ]]; then
+    echo "githooks/pre-push references non-executable script $ref" >&2
+    exit 1
+  fi
+done
