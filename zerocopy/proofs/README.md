@@ -10,10 +10,12 @@ those terms. -->
 
 > [!WARNING]
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
-> completed an independent TCB audit. The units below verify **901 distinct
+> completed an independent TCB audit. The units below verify **1,381 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **548
-> byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
+> functions/monomorphizations** (including `HasField` tuple and `::is_trait`
+> sealing markers and extended `maximum_trailing_slice_len` bounds) in
+> `../src/` under Profile v1 and **646 verbatim byte-slice, fieldless-enum,
+> ZST-struct, `AdtEnum` `Clone::clone`, raw-pointer, checked-arithmetic
 > `unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
 > generic array, slice, reference, `Option`, and tuple
 > functions/monomorphizations** under the experimental Profile v2
@@ -22,7 +24,8 @@ those terms. -->
 > other pointer or slice operations (`Ref`, `Ptr`, `transmute!`), Cargo features
 > (`alloc`, `simd`, `derive`), or the `unsafe impl` safety contracts of marker
 > traits such as `FromBytes` (only the empty
-> `only_derive_is_allowed_to_implement_this_trait` sentinel methods are checked
+> `only_derive_is_allowed_to_implement_this_trait` sentinel methods and their
+> `is_trait` helpers are checked
 > today). Treat passing runs as experimental alpha checks under intact-host
 > assumptions and human review of stated specifications (each unit's primary
 > specification module—here `Spec.lean`, or a generated `Specs/zerocopy/*.lean`
@@ -37,15 +40,16 @@ those terms. -->
 
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
-those 901 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 548 verbatim Profile v2
-byte-slice, fieldless-enum, ZST-struct, raw-pointer, checked-arithmetic
-`unsafe`, trailing-slice-bound, `size_of`, `swap`, generic `must_use`, and
-generic array, slice, reference, `Option`, and tuple items in `../src/`.
+those 1,381 distinct Profile v1 items (scalar, unit, layout, generic, and
+marker-sentinel/`is_trait` functions and monomorphizations) and 646 verbatim
+Profile v2 byte-slice, fieldless-enum, ZST-struct, `AdtEnum` `Clone::clone`,
+raw-pointer, checked-arithmetic `unsafe`, trailing-slice-bound, `size_of`,
+`swap`, generic `must_use`, and generic array, slice, reference, `Option`, and
+tuple items in `../src/`.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
 `30_*`, `31_*`, `32_*`, `33_*`, `34_*`, `35_*`, `36_*`, `37_*`, `38_*`,
-`39_*`, `40_*`, `41_*`, `42_*`, `46_*`, and `47_*`) rest on
+`39_*`, `40_*`, `41_*`, `42_*`, `46_*`, `47_*`, `52_*`, and `54_*`) rest on
 additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
@@ -119,6 +123,13 @@ module and `request.json` are what reviewers read.
 | `45_trailing_slice_bounds_wrappers_and_byteorder` | `94` concrete `--instantiate` monomorphizations of `maximum_trailing_slice_len::<T>` (`lib.rs`) across `byteorder::{U16..Isize,F32,F64}<O>` slices, `wrappers::{Unalign,ReadOnly,MaybeUninit}`, `Cell`/`UnsafeCell`, `ManuallyDrop`, `mem::MaybeUninit`, `Wrapping`, `PhantomData`, `Atomic<*>`, `NonZero<*>`, `Option<NonZero<*>>`, `Option<ref/ptr>`, and `4` zero-bound scalar instantiations | Selected 94-body Profile v1 (`UnitTheorem`, 7-shard `BinChunkTree`) contracts verifying safe total execution returning each exact CTFE `usize` bound | `["propext"]` |
 | `46_size_of_ranges_and_ptm_arrays_v2` | `72` concrete `--instantiate` monomorphizations: `12` `<[Range*; 2] as KnownLayout>::pointer_to_metadata` (`Range`, `RangeFrom`, `RangeTo` × `{u8, u16, u32, Order}`) plus `60` `util::macro_util::__size_of::size_of::<T>` instances across `Range*`, `Option<Range*>`, `[Range*; 2]`, and enum/ZST references and mutable raw pointers | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: each `pointer_to_metadata` returns `()` and each `size_of` returns its exact 64-bit `usize` byte size via `CoreCallOp.memSizeOf` with caller memory unchanged | `["propext"]` |
 | `47_must_use_and_swap_extended_v2` | `35` concrete `--instantiate` monomorphizations: `20` `util::macro_util::must_use::<T>` instances across enum/ZST/slice/`Option` references, slices, tuples, arrays, and `Option<&mut [u8]>`, plus `15` tuple-lowering `swap::<T, U>` (`lib.rs`) instances across `&`/`&mut`, slice, array-ref, `Option`, and `(T, U)`/`Range*` pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each `must_use` returns its argument unchanged and each `swap` returns `(b, a)` with caller memory unchanged | `["propext"]` |
+| `48_tuple_has_field_markers_part1` | `117` concrete `--instantiate` trait sealing markers (`impls::tuples`): tuple arities `1..13` `HasField<Client, (), STRUCT_VARIANT_ID, k>::only_derive_is_allowed_to_implement_this_trait` | Selected 117-body Profile v1 (`UnitTheorem`, 22-shard `MarkerCrate` `shapesplit_v2`) sealing-marker contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `49_tuple_has_field_markers_part2` | `117` concrete `--instantiate` trait sealing markers (`impls::tuples`): tuple arities `14..20` `HasField<Client, (), STRUCT_VARIANT_ID, k>::only_derive_is_allowed_to_implement_this_trait` | Selected 117-body Profile v1 (`UnitTheorem`, 29-shard `MarkerCrate` `shapesplit_v2`) sealing-marker contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `50_tuple_has_field_markers_part3` | `117` concrete `--instantiate` trait sealing markers (`impls::tuples`): tuple arities `21..26` `HasField<Client, (), STRUCT_VARIANT_ID, k>::only_derive_is_allowed_to_implement_this_trait` | Selected 117-body Profile v1 (`UnitTheorem`, 30-shard `MarkerCrate` `shapesplit_v2`) sealing-marker contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `51_transmute_from_is_trait_markers` | `60` concrete `--instantiate` monomorphizations of `only_derive_is_allowed_to_implement_this_trait::is_trait` across `Cell`, `UnsafeCell`, `ManuallyDrop`, `Wrapping`, and `Atomic<*>` (`impls.rs`, `impls::atomics`) | Selected 60-body Profile v1 (`UnitTheorem`, 12-shard `MarkerCrate` `shapesplit_v2`) sealing-marker helper contracts (`ReturnsTotal` returning `()` and arbitrary-`MemoryState` preservation) | `["propext"]` |
+| `52_clone_impls_and_known_layout_ptm_v2` | `1` non-generic `AdtEnum` `Clone::clone` (`CastParamsInner` in `layout::cast_from`), `22` `<[T; N] as KnownLayout>::pointer_to_metadata` (`AllocError`/`IdCast`/`Ordering`/`Order`/`CastType`/`Range*`/`bool`/`u8`/nested arrays), and `35` `util::macro_util::__size_of::size_of::<T>` (`Option<Range*>`, wide pointers, ranges, arrays, and 3-tuple) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory: `CastParamsInner::clone` decodes the valid `&self` `AdtEnum` value and returns it identically, each `pointer_to_metadata` returns `()`, and each `size_of` returns its exact 64-bit `usize` byte size via `CoreCallOp.memSizeOf` with caller memory unchanged | `["propext", "Quot.sound"]` |
+| `53_trailing_slice_bounds_extended` | `69` concrete `--instantiate` monomorphizations of `maximum_trailing_slice_len::<T>` (`lib.rs`) completing remaining `LittleEndian`/`BigEndian` `byteorder` scalars and slices, `NonZero`/`Option<NonZero>` slices, `wrappers::{Unalign,ReadOnly,MaybeUninit}`, `Cell`/`UnsafeCell`, `ManuallyDrop`, `mem::MaybeUninit`, `Wrapping`, `PhantomData`, `Option<T>`, and tuple slices | Selected 69-body Profile v1 (`UnitTheorem`, 6-shard `BinChunkTree`) contracts verifying safe total execution returning each exact CTFE `usize` bound | `["propext"]` |
+| `54_must_use_and_swap_compound_v2` | `40` concrete `--instantiate` monomorphizations: `20` `util::macro_util::must_use::<T>` instances across `Option<&T>`/`Option<&mut T>`, `Option` enums/ZSTs, arrays, slices, and compound tuples, plus `20` tuple-lowering `swap::<T, U>` (`lib.rs`) instances across ZST/enum/range references, slices, `Option<ref>`, and heterogeneous tuple pairs | Profile v2 (`UnitTheoremV2`) via `Anneal.MirSymExec.V2` plus span-disjointness commutativity: each `must_use` returns its argument unchanged and each `swap` returns `(b, a)` with caller memory unchanged | `["propext"]` |
 
 ## Reproducing Locally
 
