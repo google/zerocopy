@@ -31,6 +31,14 @@
 //! [`little_endian`], [`network_endian`], and [`native_endian`] submodules.
 //! Note that network-endian is a synonym for big-endian.
 //!
+//! # Layout and padding
+//!
+//! Since these types have alignment 1, a `#[repr(C)]` struct composed entirely
+//! of byteorder types also has alignment 1. It does not contain the internal or
+//! trailing padding that may be present in the equivalent struct using native
+//! integer types. When matching data produced by another program, add explicit
+//! padding fields wherever the original layout requires them.
+//!
 //! # Example
 //!
 //! One use of these types is for representing network packet formats, such as
