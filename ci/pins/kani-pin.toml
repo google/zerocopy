@@ -6,5 +6,5 @@
 # This file may not be copied, modified, or distributed except according to
 # those terms.
 
-version = "0.60.0"
-bundle-sha256 = "6fb6b4dc7cd0c9bdf39f28e31f13bf1d6d005899d1f4d08defe4f4c8280929b1"
+version = "0.68.0"
+bundle-sha256 = "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3"
