@@ -565,27 +565,27 @@
         ]
       },
       {
-        "path": "impls::_::<impl TryFromBytes for core::option::Option<&T>>::only_derive_is_allowed_to_implement_this_trait",
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
         "args": [
-          "u8"
+          "&u8"
         ]
       },
       {
-        "path": "impls::_::<impl FromZeros for core::option::Option<&T>>::only_derive_is_allowed_to_implement_this_trait",
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
         "args": [
-          "u8"
+          "&u8"
         ]
       },
       {
-        "path": "impls::_::<impl TryFromBytes for core::option::Option<core::ptr::NonNull<T>>>::only_derive_is_allowed_to_implement_this_trait",
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
         "args": [
-          "u8"
+          "core::ptr::NonNull<u8>"
         ]
       },
       {
-        "path": "impls::_::<impl FromZeros for core::option::Option<core::ptr::NonNull<T>>>::only_derive_is_allowed_to_implement_this_trait",
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
         "args": [
-          "u8"
+          "core::ptr::NonNull<u8>"
         ]
       }
     ]

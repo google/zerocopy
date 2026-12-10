@@ -24,11 +24,13 @@ Formal specification for the 12 `core::num::NonZero<T>` and 12
 `zerocopy/src/impls.rs`:
 
 1. **Selected MIR sealing markers (`CapturedNicheMatrixSpec`):** Binds the 88
-   selected verbatim `only_derive_is_allowed_to_implement_this_trait` functions
-   in `zerocopy/src/impls.rs:226-295` (`38` for `NonZero<*>` and `50` for
-   `Option<NonZero<*>>`) by exact count, canonical `b.identity` path,
-   `b.isUnsafe = false`, `b.argumentCount = 0`, total `()` return
-   (`ReturnsTotal`), and memory-preserving execution over every `MemoryState`.
+   selected `only_derive_is_allowed_to_implement_this_trait` functions in
+   `zerocopy/src/impls.rs` (`38` verbatim `NonZero<*>` markers in
+   `impls.rs:229-257` and `50` `--instantiate` monomorphizations of the generic
+   `Option<T>` impls in `impls.rs:457-488` at `T = NonZero<*>`) by exact count,
+   canonical `b.identity` path, `b.isUnsafe = false`, `b.argumentCount = 0`,
+   total `()` return (`ReturnsTotal`), and memory-preserving execution over
+   every `MemoryState`.
 2. **Model-side `Trusted.MirSemantics.Bytes` niche contract
    (`NonZeroNicheBitValiditySpec`):** Proves endian- and signedness-parametric
    byte-validity and zero-niche partition properties over `layoutOfTy`,
@@ -54,7 +56,7 @@ Formal specification for the 12 `core::num::NonZero<T>` and 12
 
 /-- Canonical `rust-path-v1` identities of the 88 selected trait sealing markers
 for `core::num::NonZero<*>` and `core::option::Option<core::num::NonZero<*>>`
-in `zerocopy/src/impls.rs:226-295` (canonical SCC shard order). -/
+in `zerocopy/src/impls.rs:229-257,457-488` (canonical SCC shard order). -/
 def nonzeroMarkerIdentities : List String := [
   "rust-path-v1::impls::_::<impl FromBytes for core::option::Option<core::num::nonzero::NonZero<i128>>>::only_derive_is_allowed_to_implement_this_trait",
   "rust-path-v1::impls::_::<impl FromBytes for core::option::Option<core::num::nonzero::NonZero<i16>>>::only_derive_is_allowed_to_implement_this_trait",
