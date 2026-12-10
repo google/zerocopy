@@ -464,22 +464,28 @@ const _: () = unsafe {
     unsafe_impl!(T: HasNullPointerOptimization + Unaligned => Unaligned for Option<T>);
 };
 
-// SAFETY: `T::NonZeroValidity` is `AllValid`, whose `ALL_VALID` is `true`. By
-// the safety invariant of `NonZeroValidity`, every sequence of
-// `size_of::<T>()` initialized bytes other than all zeros is thus a valid `T`.
-// By the argument for `TryFromBytes` above, every sequence of
-// `size_of::<Option<T>>()` initialized bytes is therefore a valid `Option<T>`.
-unsafe impl<T> FromBytes for Option<T>
-where
-    T: HasNullPointerOptimization<NonZeroValidity = AllValid>,
-{
-    #[allow(clippy::missing_inline_in_public_items, dead_code)]
-    #[cfg_attr(
-        all(coverage_nightly, __ZEROCOPY_INTERNAL_USE_ONLY_NIGHTLY_FEATURES_IN_TESTS),
-        coverage(off)
-    )]
-    fn only_derive_is_allowed_to_implement_this_trait() {}
-}
+// Like the impls above, this impl is nested in an anonymous `const` so that
+// its path (`impls::_::<impl FromBytes for core::option::Option<T>>`) matches
+// the convention that the proof units in `zerocopy/proofs` rely on.
+const _: () = {
+    // SAFETY: `T::NonZeroValidity` is `AllValid`, whose `ALL_VALID` is `true`.
+    // By the safety invariant of `NonZeroValidity`, every sequence of
+    // `size_of::<T>()` initialized bytes other than all zeros is thus a valid
+    // `T`. By the argument for `TryFromBytes` above, every sequence of
+    // `size_of::<Option<T>>()` initialized bytes is therefore a valid
+    // `Option<T>`.
+    unsafe impl<T> FromBytes for Option<T>
+    where
+        T: HasNullPointerOptimization<NonZeroValidity = AllValid>,
+    {
+        #[allow(clippy::missing_inline_in_public_items, dead_code)]
+        #[cfg_attr(
+            all(coverage_nightly, __ZEROCOPY_INTERNAL_USE_ONLY_NIGHTLY_FEATURES_IN_TESTS),
+            coverage(off)
+        )]
+        fn only_derive_is_allowed_to_implement_this_trait() {}
+    }
+};
 
 // SAFETY: `[unsafe] [extern "C"] fn()` self-evidently do not contain
 // `UnsafeCell`s. This is not a proof, but we are accepting this as a known risk
