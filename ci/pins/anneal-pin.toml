@@ -10,9 +10,9 @@
 # plus its paired Linux x86-64 toolchain archive release). Rolled weekly by
 # `.github/workflows/roll-anneal-pin.yml`.
 
-version = "0.2.0-alpha.15"
-release-tag = "anneal-v0.2.0-alpha.15"
-crate-sha256 = "ac146e42249902379c8ec2935f0e216c3d720219a3959d21d6ee90fe4cde5106"
-toolchain-tag = "anneal-toolchain-73de4b1f8979-4f6a2996db53b8dd"
+version = "0.2.0-alpha.18"
+release-tag = "anneal-v0.2.0-alpha.18"
+crate-sha256 = "c67e9eb754adedb1c37a4e0078dbf9b57e40aa1671f806921ca2a5b27dd11897"
+toolchain-tag = "anneal-toolchain-f0489d845663-6f5c841a7b2cddad"
 toolchain-asset = "anneal-toolchain-linux-x86_64.tar.zst"
-toolchain-sha256 = "4f6a2996db53b8dd59b8763a9a60b573a227275b8b5c8832bff22436cc7cd1d2"
+toolchain-sha256 = "6f5c841a7b2cddada1d3663f88cf8001212da41b31d082b90ed6f9f8881e63b7"
