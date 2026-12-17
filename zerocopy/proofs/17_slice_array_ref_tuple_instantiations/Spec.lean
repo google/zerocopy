@@ -27,9 +27,9 @@ selected with `scope.instantiations`:
 - The `only_derive_is_allowed_to_implement_this_trait` sealing markers (empty
   bodies) of the generic trait impls for `[T]` (`Immutable`, `TryFromBytes`,
   `FromZeros`, `FromBytes`, `IntoBytes`, and `Unaligned`) at `T = u8`; for
-  `&T` and `&mut T` (`KnownLayout` and `Immutable`), `NonNull<T>`
-  (`Immutable`), and `Option<&mut T>` (`TryFromBytes` and `FromZeros`) at
-  `T = u8`; and for the tuples `(A,)` and `(A, B)` (`Immutable`,
+  `&T` and `&mut T` (`KnownLayout` and `Immutable`) and `NonNull<T>`
+  (`Immutable`) at `T = u8`; for `Option<T>` (`TryFromBytes` and `FromZeros`)
+  at `T = &mut u8`; and for the tuples `(A,)` and `(A, B)` (`Immutable`,
   `TryFromBytes`, `FromZeros`, and `FromBytes`) at `(u8,)` and `(u8, u32)`.
 
 Each body is pinned to its identity and proved to be a safe function that,

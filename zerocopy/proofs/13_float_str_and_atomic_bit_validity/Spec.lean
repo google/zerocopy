@@ -25,8 +25,8 @@ feature-gated `f16`/`f128`/`simd` impls):
 
 1. **Selected MIR sealing markers (`CapturedFloatStrAtomicMatrixSpec`):** Binds
    the 61 selected verbatim `only_derive_is_allowed_to_implement_this_trait`
-   functions in `zerocopy/src/impls.rs` (`10` IEEE float in `impls.rs:81-82`,
-   `5` `str` in `impls.rs:165-180`, and `46` `Atomic*` in `impls.rs:454-609`,
+   functions in `zerocopy/src/impls.rs` (`10` IEEE float in `impls.rs:84-85`,
+   `5` `str` in `impls.rs:168-183`, and `46` `Atomic*` in `impls.rs:567-722`,
    excluding `KnownLayout`, `AtomicPtr<T>`, and feature-gated `f16`/`f128`/
    `simd`) by exact count, canonical `b.identity` path, `b.isUnsafe = false`,
    `b.argumentCount = 0`, total `()` return (`ReturnsTotal`), and
@@ -61,7 +61,7 @@ feature-gated `f16`/`f128`/`simd` impls):
      the `Spec`-local assumed correspondence `atomicBackingMirTy` (reflecting
      `core::sync::atomic`'s documented same-size and bit-validity guarantee,
      with `∀ w : IntWidth` also covering `.i128` even though
-     `core::sync::atomic` has no 128-bit atomic); the `impls.rs:468-492`
+     `core::sync::atomic` has no 128-bit atomic); the `impls.rs:581-605`
      `Unaligned` argument for the 1-byte atomics (a 1-byte layout whose size
      is a multiple of its alignment has alignment 1); and the contrast that
      primitive `.int w s` for `w ≠ .i8` has alignment above 1; paired with an
@@ -460,7 +460,7 @@ def isStrCharBoundary (raw : List UInt8) (idx : Nat) : Bool :=
 
 /-- Exact correspondence between `Trusted.MirSemantics.strSliceUtf8InMem` and
 `IsValidUtf8AllocBytes` (`<str as TryFromBytes>::is_safe` byte contract in
-`zerocopy/src/impls.rs:175-180`) on every in-bounds slice `[off, off + len)`
+`zerocopy/src/impls.rs:178-183`) on every in-bounds slice `[off, off + len)`
 of an `Allocation` in `MemoryState`. -/
 def StrSliceUtf8InMemSound : Prop :=
   ∀ (m : MemoryState) (p : PtrVal) (aid : AllocId) (a : Allocation)
@@ -500,7 +500,7 @@ def atomicIntKind (w : IntWidth) (signed : Bool) : AtomicKind :=
 /-- Spec-local assumed correspondence mapping `AtomicKind` to the primitive
 `Trusted.MirAst.MirTy` (`.bool` or `.int w s`) with the same size and bit
 validity, as `core::sync::atomic` documents for every atomic type
-(`impls.rs:494-626`; `impls` covers `8`/`16`/`32`/`64`/`isize` on `x86_64`,
+(`impls.rs:607-739`; `impls` covers `8`/`16`/`32`/`64`/`isize` on `x86_64`,
 excluding `.i128`). The standard library does not promise matching alignment
 for the wider atomics, so this correspondence carries only byte-validity
 facts (`IsFromZeros`, `IsFromBytes`, `IsIntoBytes`, `BoolTryFromBytesSound`)
@@ -671,7 +671,7 @@ def FloatStrAtomicBitValiditySpec : Prop :=
       IsFromBytes endian (atomicBackingMirTy (atomicIntKind w s)) ∧
       IsIntoBytes endian (atomicBackingMirTy (atomicIntKind w s)))) ∧
   -- 3b. `Unaligned` for `AtomicBool`, `AtomicU8`, and `AtomicI8`
-  --     (`impls.rs:468-492`): the backing scalar is 1 byte, and any 1-byte
+  --     (`impls.rs:581-605`): the backing scalar is 1 byte, and any 1-byte
   --     layout whose size is a multiple of its alignment has alignment 1
   --     (`⟨1, 0⟩` witnesses that the hypotheses are satisfiable)
   layoutOfTy (atomicBackingMirTy atomicBoolKind) = some ⟨1, 0⟩ ∧

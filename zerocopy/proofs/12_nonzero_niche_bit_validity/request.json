@@ -75,57 +75,309 @@
       "impls::_::<impl TryFromBytes for core::num::NonZero<u128>>::only_derive_is_allowed_to_implement_this_trait",
       "impls::_::<impl TryFromBytes for core::num::NonZero<i128>>::only_derive_is_allowed_to_implement_this_trait",
       "impls::_::<impl TryFromBytes for core::num::NonZero<usize>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::num::NonZero<isize>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<u8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<u8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<u8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<u8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl Unaligned for core::option::Option<core::num::NonZero<u8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<i8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<i8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<i8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<i8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl Unaligned for core::option::Option<core::num::NonZero<i8>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<u16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<u16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<u16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<u16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<i16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<i16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<i16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<i16>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<u32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<i32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<i32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<i32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<i32>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<u64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<u64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<u64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<u64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<i64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<i64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<i64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<i64>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<u128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<u128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<u128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<u128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<i128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<i128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<i128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<i128>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<usize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<usize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<usize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<usize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl TryFromBytes for core::option::Option<core::num::NonZero<isize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromZeros for core::option::Option<core::num::NonZero<isize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl FromBytes for core::option::Option<core::num::NonZero<isize>>>::only_derive_is_allowed_to_implement_this_trait",
-      "impls::_::<impl IntoBytes for core::option::Option<core::num::NonZero<isize>>>::only_derive_is_allowed_to_implement_this_trait"
+      "impls::_::<impl TryFromBytes for core::num::NonZero<isize>>::only_derive_is_allowed_to_implement_this_trait"
+    ],
+    "instantiations": [
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl Unaligned for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl Unaligned for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i8>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i16>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i32>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i64>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<u128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<i128>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<usize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<usize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<usize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<usize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl TryFromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<isize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromZeros for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<isize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl FromBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<isize>"
+        ]
+      },
+      {
+        "path": "impls::_::<impl IntoBytes for core::option::Option<T>>::only_derive_is_allowed_to_implement_this_trait",
+        "args": [
+          "core::num::NonZero<isize>"
+        ]
+      }
     ]
   },
   "proof": {

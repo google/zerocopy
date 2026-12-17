@@ -934,7 +934,7 @@ private theorem int_intoBytes (endian : TargetEndian) (w : IntWidth)
         initBytes?_map_init (encodeUInt endian w.byteSize bits.toNat), rfl⟩
       rw [list_length_map, encodeUInt_length, intLayout_size_eq_byteSize w]
 
-/-- The `impls.rs:468-492` argument: a 1-byte layout whose size is a multiple
+/-- The `impls.rs:581-605` argument: a 1-byte layout whose size is a multiple
 of its alignment has alignment 1, since `1 % 2 ^ (a + 1) = 1`. -/
 private theorem one_byte_align_one (l : LayoutData) (hs : l.size = 1)
     (hm : Spec.SizeMultipleOfAlign l) : l.alignLog2 = 0 := by

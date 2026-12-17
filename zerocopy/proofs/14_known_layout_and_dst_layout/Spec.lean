@@ -23,13 +23,13 @@ Formal specification for 41 selected concrete non-generic `KnownLayout` trait
 sealing markers (`zerocopy/src/lib.rs` and `zerocopy/src/impls.rs`) and a
 model-side 64-bit `DstLayout` / `TrailingSliceLayout` / `RoundingAlignAndPhase`
 mathematical specification mirroring `zerocopy/src/layout.rs:58-560`,
-`layout.rs:4030-4067`, and `zerocopy/src/util/mod.rs:156-255`:
+`layout.rs:4030-4067`, and `zerocopy/src/util/mod.rs:192-291`:
 
 1. **Selected MIR sealing markers (`CapturedKnownLayoutMatrixSpec`):** Binds the
    41 selected concrete `only_derive_is_allowed_to_implement_this_trait` bodies
    compiled under this unit's `cfg` (`29` primitive and `NonZero<*>` types in
    `lib.rs:1221-1227`, `1` `str` in `lib.rs:1267-1270`, and `11` concrete
-   `Atomic*` types in `impls.rs:405,463`, excluding generic `impls` such as
+   `Atomic*` types in `impls.rs:518,576`, excluding generic `impls` such as
    `AtomicPtr<T>`, `LAYOUT` constants, `raw_from_ptr_len`/
    `pointer_to_metadata`, and feature-gated `f16`/`f128`/`simd` items) by exact
    count, canonical `b.identity` path, `b.isUnsafe = false`,
@@ -72,7 +72,7 @@ mathematical specification mirroring `zerocopy/src/layout.rs:58-560`,
 -/
 
 /-- Canonical `rust-path-v1` identities of 41 selected concrete `KnownLayout`
-sealing markers in `zerocopy/src/impls.rs:405,463`, `lib.rs:1221-1227`, and
+sealing markers in `zerocopy/src/impls.rs:518,576`, `lib.rs:1221-1227`, and
 `lib.rs:1267-1270` (canonical SCC shard order). -/
 def knownLayoutMarkerIdentities : List String := [
   "rust-path-v1::_::<impl KnownLayout for ()>::only_derive_is_allowed_to_implement_this_trait",
@@ -276,13 +276,13 @@ def roundingAlign64 (encoded : BitVec 64) : BitVec 64 :=
 
 /-- Model-side `util::padding_needed_for(len, align)`
 (`!(len.wrapping_sub(1)) & (align - 1)` in
-`zerocopy/src/util/mod.rs:156-216`). -/
+`zerocopy/src/util/mod.rs:192-252`). -/
 def paddingNeededFor64 (len align : BitVec 64) : BitVec 64 :=
   let mask := align - BitVec.ofNat 64 1
   bv64And (bv64Not (len - BitVec.ofNat 64 1)) mask
 
 /-- Model-side `util::round_down_to_next_multiple_of_alignment(n, align)`
-(`n & !(align - 1)` in `zerocopy/src/util/mod.rs:237-255`). -/
+(`n & !(align - 1)` in `zerocopy/src/util/mod.rs:273-291`). -/
 def roundDown64 (n align : BitVec 64) : BitVec 64 :=
   let mask := bv64Not (align - BitVec.ofNat 64 1)
   bv64And n mask
