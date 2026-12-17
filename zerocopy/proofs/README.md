@@ -12,7 +12,7 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
 > completed an independent TCB audit. The units below verify **530 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **112
+> functions/monomorphizations** in `../src/` under Profile v1 and **114
 > byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
 > trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
 > and tuple functions/monomorphizations** under the experimental Profile v2
@@ -37,7 +37,7 @@ those terms. -->
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
 those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 112 verbatim Profile v2
+marker-sentinel functions and monomorphizations) and 114 verbatim Profile v2
 byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
 trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
 and tuple items in `../src/`.
@@ -45,7 +45,7 @@ Together they cover every non-generic function in `../src/` that whole-crate
 capture currently admits.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
-and `60_*`–`65_*`) rest on additional assumptions, described in
+`60_*`–`65_*`, and `68_*`) rest on additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
 and, for `&mut`, disjoint, and receipts record these as assumptions. Receipts
@@ -53,6 +53,12 @@ also mark `correspondence_provenance` inapplicable, because the `lean-miri`
 correspondence covers only Profile v1 rules.
 
 [profile-v2-doc]: https://github.com/google/anneal/blob/main/docs/alpha.md#experimental-mir-profile-v2-borrowed-slices-and-raw-pointers
+
+Unit `68_*` is the one unit verified under `"panic": "abort"` (set in its
+`request.json`); every other unit uses the default `"unwind"`. Its theorems
+therefore hold only for builds with `panic = "abort"`, where a failed
+`const_assert!` aborts the process. They say nothing about builds with
+`panic = "unwind"`, where the same failure unwinds instead.
 
 `../Cargo.toml` excludes `/proofs` from crates.io packages so downstream
 `zerocopy` users incur zero new dependencies, zero MSRV impact, and zero build
@@ -106,6 +112,7 @@ module and `request.json` are what reviewers read.
 | `63_rounding_align_and_phase` | `layout::RoundingAlignAndPhase::components` and `layout::RoundingAlignAndPhase::align` (`layout.rs:100-147`) | Profile v2 (`UnitTheoremV2`) over all valid entries: matches Kani postconditions (`align = 2^k`, `phase < align`, `align + phase = enc`), proves dead `NonZero::new(1 << shift)` branch unreachable, establishes exact bitwise-OR round-trip inverse `components(align \| phase) = (align, phase)`, and preserves caller memory | `["propext", "Quot.sound"]` |
 | `64_trailing_slice_padding_for_elems` | `layout::TrailingSliceLayout::padding_for_elems` (`layout.rs:423`, plus transitive callees `RoundingAlignAndPhase::components` and `util::padding_needed_for`) | Profile v2 (`UnitTheoremV2`) over all valid entries: compositional `CallSummaryV2` proof that the returned padding satisfies `padding + (offset + elems * elem_size) ≡ size_base + round_up(phase + elems * elem_size, 2^k) (mod 2^64)` with caller memory unchanged | `["propext", "Quot.sound"]` |
 | `65_trailing_slice_size_for_elems_unchecked` | `layout::TrailingSliceLayout::size_for_elems_unchecked` (`unsafe`, `layout.rs:515`, calls `unchecked_mul`, `unchecked_add`, and `padding_for_elems`) | Profile v2 (`UnitTheoremV2`): under its `# Safety` contract (trailing slice `offset..offset + elems * elem_size` and padded total size `size_base + round_up(phase + elems * elem_size, 2^k)` fit in `usize`), proves no overflow UB across all three unchecked operations and exact return of the complete object size with caller memory unchanged | `["propext", "Quot.sound"]` |
+| `68_layout_new_zst_and_rounding_new_abort` | `layout::DstLayout::new_zst` and `layout::RoundingAlignAndPhase::new` (`layout.rs`), verified under `"panic": "abort"` | Profile v2 (`UnitTheoremV2`) over all valid entries, with each safe body pinned to its identity: `new_zst` returns exactly the zero-sized `DstLayout` (alignment `1` for `None`, or `a` for `Some(a)` with `a` a power of two) and otherwise cleanly aborts, and `RoundingAlignAndPhase::new` returns exactly the encoding `align \| phase = align + phase` when `align` is a power of two and `phase < align` and otherwise cleanly aborts, each with caller memory unchanged as its only terminal behavior and matching its Kani contract | `["propext"]` |
 
 ## Reproducing Locally
 
