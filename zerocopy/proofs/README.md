@@ -12,10 +12,10 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
 > completed an independent TCB audit. The units below verify **530 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **100
-> byte-slice, fieldless-enum, raw-pointer, trailing-slice-bound, generic
-> `must_use`, and generic array, slice, reference, and tuple
-> functions/monomorphizations** under the experimental Profile v2
+> functions/monomorphizations** in `../src/` under Profile v1 and **112
+> byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
+> trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
+> and tuple functions/monomorphizations** under the experimental Profile v2
 > (`x86_64-unknown-linux-gnu`, `-C opt-level=0`,
 > `no_zerocopy_allocator_api_1_100_0` only). Passing CI here **does not** verify
 > other pointer or slice operations (`Ref`, `Ptr`, `transmute!`), Cargo features
@@ -37,14 +37,15 @@ those terms. -->
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
 those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 100 verbatim Profile v2
-byte-slice, fieldless-enum, raw-pointer, trailing-slice-bound, generic
-`must_use`, and generic array, slice, reference, and tuple items in `../src/`.
+marker-sentinel functions and monomorphizations) and 112 verbatim Profile v2
+byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
+trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
+and tuple items in `../src/`.
 Together they cover every non-generic function in `../src/` that whole-crate
 capture currently admits.
 
-The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, and
-`29_*`) rest on additional assumptions, described in
+The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
+and `60_*`–`65_*`) rest on additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
 and, for `&mut`, disjoint, and receipts record these as assumptions. Receipts
@@ -99,6 +100,12 @@ module and `request.json` are what reviewers read.
 | `18_must_use_profile_v2_identities` | `12` concrete `--instantiate` monomorphizations of `util::macro_util::must_use<T>` (`util/macro_util.rs:963-968`) at `&[u8; 4]`, `&[u8]`, `&mut u8`, `&str`, `&u8`, `()`, `char`, `core::cmp::Ordering`, `core::ops::Range<usize>`, `core::option::Option<u32>`, `i8`, and `u64` | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory, with each safe body pinned to its identity: each body receives one argument and returns it unchanged, with caller memory unchanged, as its only terminal behavior | `["propext"]` |
 | `19_must_use_profile_v2_aggregates` | `16` concrete `--instantiate` monomorphizations of `util::macro_util::must_use<T>` (`util/macro_util.rs:963-968`) at `&[u32]`, `&bool`, `&char`, `&mut [u8; 4]`, `&mut [u8]`, `&u64`, `core::option::Option<&u8>`, `(bool,)`, `(char, ())`, `(u8, u32)`, `[(); 3]`, `[u32; 2]`, `[u8; 4]`, `core::ops::RangeFrom<usize>`, `core::ops::RangeTo<usize>`, and `core::option::Option<bool>` | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory, with each safe body pinned to its identity: each body receives one argument and returns it unchanged, with caller memory unchanged, as its only terminal behavior | `["propext"]` |
 | `29_array_metadata_and_trailing_slice_bounds` | `24` concrete `--instantiate` monomorphizations: `<[T; N] as KnownLayout>::pointer_to_metadata` (`impl_known_layout!`, `util/macros.rs:476`, `lib.rs:1267`) across 12 array types (`()`, `bool`, `char`, `i32`, `usize`, `core::cmp::Ordering`, `byteorder::Order`, `layout::CastType`, zero-length `N = 0`, and nested `[[u8; 2]; 2]` / `[[error::AllocError; 2]; 3]`), plus `maximum_trailing_slice_len::<T>` (`lib.rs:934`) across 12 types (`*const u8`, zero-sized slices `[error::AllocError]` / `[pointer::cast::IdCast]`, and 9 non-zero bare slices `[E]`) | Profile v2 (`UnitTheoremV2`) over all valid entries and caller memory, with each safe body pinned to its identity: `pointer_to_metadata` returns `()` for any `*mut [T; N]`, and `maximum_trailing_slice_len` returns `0` for `*const u8`, `usize::MAX` for zero-sized slices, or `isize::MAX / elem_size` for non-zero bare slices `[E]`, each with caller memory unchanged as its only terminal behavior | `["propext"]` |
+| `60_unit_size_for_metadata_unchecked` | `<() as PointerMetadata>::size_for_metadata_unchecked` (`unsafe`, `lib.rs:1045`, containing `core::hint::unreachable_unchecked()`) | Profile v2 (`UnitTheoremV2`): under its `# Safety` precondition (`layout.size_info = SizeInfo::Sized { size }`), proves no undefined behavior (`unreachable_unchecked()` unreachable) and exact return `size` with caller memory unchanged | `["propext"]` |
+| `61_unit_size_for_metadata_and_dst_layout_leaf` | `layout::DstLayout::assume_shallow_unpadded`, `layout::DstLayout::requires_static_padding`, and `<() as PointerMetadata>::size_for_metadata` (`layout.rs`, `lib.rs:1031`) | Profile v2 (`UnitTheoremV2`) over all valid entries: `assume_shallow_unpadded` sets `requires_padding = false` preserving `align` and `size_info`, `requires_static_padding` returns `self.requires_padding`, and `size_for_metadata` returns `Some(size)` for `SizeInfo::Sized` and `None` for `SizeInfo::SliceDst`, each with caller memory unchanged | `["propext"]` |
+| `62_util_layout_alignment_math` | `util::padding_needed_for`, `util::round_down_to_next_multiple_of_alignment`, `util::max`, and `util::min` (`util/mod.rs`) | Profile v2 (`UnitTheoremV2`) over all valid entries: exact bitwise return values (`!(len.wrapping_sub(1)) & (align - 1)`, `n & !(align - 1)` with dead `debug_assert!` branch, `max`, `min`), full Kani postconditions and closed-form modular/division laws for power-of-two `align`, and caller memory unchanged | `["propext", "Quot.sound"]` |
+| `63_rounding_align_and_phase` | `layout::RoundingAlignAndPhase::components` and `layout::RoundingAlignAndPhase::align` (`layout.rs:100-147`) | Profile v2 (`UnitTheoremV2`) over all valid entries: matches Kani postconditions (`align = 2^k`, `phase < align`, `align + phase = enc`), proves dead `NonZero::new(1 << shift)` branch unreachable, establishes exact bitwise-OR round-trip inverse `components(align \| phase) = (align, phase)`, and preserves caller memory | `["propext", "Quot.sound"]` |
+| `64_trailing_slice_padding_for_elems` | `layout::TrailingSliceLayout::padding_for_elems` (`layout.rs:423`, plus transitive callees `RoundingAlignAndPhase::components` and `util::padding_needed_for`) | Profile v2 (`UnitTheoremV2`) over all valid entries: compositional `CallSummaryV2` proof that the returned padding satisfies `padding + (offset + elems * elem_size) ≡ size_base + round_up(phase + elems * elem_size, 2^k) (mod 2^64)` with caller memory unchanged | `["propext", "Quot.sound"]` |
+| `65_trailing_slice_size_for_elems_unchecked` | `layout::TrailingSliceLayout::size_for_elems_unchecked` (`unsafe`, `layout.rs:515`, calls `unchecked_mul`, `unchecked_add`, and `padding_for_elems`) | Profile v2 (`UnitTheoremV2`): under its `# Safety` contract (trailing slice `offset..offset + elems * elem_size` and padded total size `size_base + round_up(phase + elems * elem_size, 2^k)` fit in `usize`), proves no overflow UB across all three unchecked operations and exact return of the complete object size with caller memory unchanged | `["propext", "Quot.sound"]` |
 
 ## Reproducing Locally
 
