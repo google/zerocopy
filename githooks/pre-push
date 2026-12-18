@@ -28,6 +28,7 @@ python3 -I -B ./ci/test_script_timeouts.py >/dev/null          & SCRIPT_TIMEOUTS
 python3 -I -B ./ci/test_check_todo_and_job_deps.py >/dev/null &
 TODO_JOB_DEPS_TEST_PID=$!
 python3 -I -B ./ci/test_shell_and_hooks.py >/dev/null          & SHELL_HOOKS_TEST_PID=$!
+python3 -I -B ./ci/test_codeowners.py >/dev/null               & CODEOWNERS_TEST_PID=$!
 ./zerocopy/ci/check_all_toolchains_tested.sh >/dev/null & TOOLCHAINS_PID=$!
 ./zerocopy/ci/check_readme.sh                >/dev/null & README_PID=$!
 ./zerocopy/ci/check_stale_stderr.sh          >/dev/null & STALE_STDERR_PID=$!
@@ -54,6 +55,7 @@ wait $CARGO_HOME_GUARD_TEST_PID
 wait $SCRIPT_TIMEOUTS_TEST_PID
 wait $TODO_JOB_DEPS_TEST_PID
 wait $SHELL_HOOKS_TEST_PID
+wait $CODEOWNERS_TEST_PID
 wait $README_PID
 wait $STALE_STDERR_PID
 wait $VERSIONS_PID

@@ -14,7 +14,6 @@
 /ci/** @joshlf @jswrenn @mdittmer
 /githooks/** @joshlf @jswrenn @mdittmer
 /zerocopy/cargo.sh @joshlf @jswrenn @mdittmer
-**/*.spec-kernel.golden @joshlf @jswrenn @mdittmer
 **/*.spec-surface.golden.json @joshlf @jswrenn @mdittmer
 **/spec-surface.golden.json @joshlf @jswrenn @mdittmer
 /zerocopy/ci/** @joshlf @jswrenn @mdittmer

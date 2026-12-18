@@ -56,7 +56,7 @@ class IssueHygieneTier1Tests(unittest.TestCase):
         snap = ih.RepoSnapshot(
             issues=(
                 _make_issue(10, labels=("zerocopy-derive",)),
-                _make_issue(20, labels=("exocrate",)),
+                _make_issue(20, labels=("anneal",)),
                 _make_issue(30, labels=("zerocopy", "zerocopy-derive")),
             )
         )
@@ -69,9 +69,6 @@ class IssueHygieneTier1Tests(unittest.TestCase):
                     ("zerocopy",),
                     "sub-crate implies primary scope umbrella",
                 ),
-                ih.AddLabels(
-                    20, ("anneal",), "sub-crate implies primary scope umbrella"
-                ),
             ),
         )
         self.assertEqual(rep.diagnostics, ())
@@ -81,22 +78,24 @@ class IssueHygieneTier1Tests(unittest.TestCase):
     ) -> None:
         snap = ih.RepoSnapshot(
             issues=(
-                _make_issue(1, labels=("anneal", "exocrate"), sub_issues=(2,)),
+                _make_issue(
+                    1, labels=("zerocopy", "zerocopy-derive"), sub_issues=(2,)
+                ),
                 _make_issue(2, labels=(), parent_number=1, sub_issues=(3,)),
                 _make_issue(3, labels=("ci",), parent_number=2),
             )
         )
         rep = ih.analyze_repo(snap)
-        # Both #2 and #3 inherit `anneal` directly from #1 (citing #1, never
-        # auto-inheriting sub-crate `exocrate`).
+        # Both #2 and #3 inherit `zerocopy` directly from #1 (citing #1, never
+        # auto-inheriting sub-crate `zerocopy-derive`).
         self.assertEqual(
             rep.actions,
             (
                 ih.AddLabels(
-                    2, ("anneal",), "inherits single-project scope from #1"
+                    2, ("zerocopy",), "inherits single-project scope from #1"
                 ),
                 ih.AddLabels(
-                    3, ("anneal",), "inherits single-project scope from #1"
+                    3, ("zerocopy",), "inherits single-project scope from #1"
                 ),
             ),
         )
@@ -298,8 +297,8 @@ class IssueHygieneTier2Tests(unittest.TestCase):
                 ),
                 _make_issue(
                     3612,
-                    title="Security Advisory: Exocrate staging",
-                    labels=("anneal", "exocrate"),
+                    title="Security Advisory: Anneal proof staging",
+                    labels=("anneal",),
                     issue_type="Bug",
                 ),
                 _make_issue(
@@ -419,7 +418,9 @@ class IssueHygieneTier2Tests(unittest.TestCase):
     def test_json_formatting_and_cli_tracker_disable(self) -> None:
         rep = ih.analyze_repo(
             ih.RepoSnapshot(
-                issues=(_make_issue(1, labels=("exocrate",), issue_type=None),)
+                issues=(
+                    _make_issue(1, labels=("zerocopy-derive",), issue_type=None),
+                )
             )
         )
         parsed = json.loads(ih.format_report(rep, as_json=True))
