@@ -432,6 +432,68 @@ class CheckShellAndHooksTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("unterminated heredoc", res.stderr)
 
+    def test_reverse_and_comment_aware_pre_push_parity(self) -> None:
+        clean_body = "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n"
+        with tempfile.TemporaryDirectory(prefix="zc-shell-rev-") as tmp:
+            repo = self._build_fixture_repo(tmp, clean_body)
+            ok = self._run_check(repo)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="zc-shell-dangle-") as tmp:
+            repo = self._build_fixture_repo(
+                tmp,
+                clean_body,
+                pre_push_body=PRE_PUSH_TEMPLATE
+                + "./ci/deleted_script.sh >/dev/null\n",
+            )
+            res = self._run_check(repo)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "references missing script ./ci/deleted_script.sh", res.stderr
+            )
+
+        with tempfile.TemporaryDirectory(prefix="zc-shell-dangle-py-") as tmp:
+            repo = self._build_fixture_repo(
+                tmp,
+                clean_body,
+                pre_push_body=PRE_PUSH_TEMPLATE
+                + "python3 -I -B ./ci/test_deleted.py >/dev/null\n",
+            )
+            res = self._run_check(repo)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing script ./ci/test_deleted.py", res.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="zc-shell-noexec-") as tmp:
+            repo = self._build_fixture_repo(tmp, clean_body)
+            sample = repo / "ci" / "sample.sh"
+            sample.chmod(0o644)
+            res = self._run_check(repo)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("non-executable script ./ci/sample.sh", res.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="zc-shell-commented-") as tmp:
+            repo = self._build_fixture_repo(
+                tmp,
+                clean_body,
+                pre_push_body=PRE_PUSH_TEMPLATE.replace(
+                    "./ci/sample.sh &\n", "# ./ci/sample.sh &\n"
+                ),
+            )
+            res = self._run_check(repo)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(
+                "./ci/sample.sh not called from githooks/pre-push", res.stderr
+            )
+
+        with tempfile.TemporaryDirectory(prefix="zc-shell-commented-dangle-") as tmp:
+            repo = self._build_fixture_repo(
+                tmp,
+                clean_body,
+                pre_push_body=PRE_PUSH_TEMPLATE + "  # ./ci/retired.sh\n",
+            )
+            res = self._run_check(repo)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
     def test_pipeline_newline_arith_redir_wrapper_heredoc(self) -> None:
         for label, body in (
             (

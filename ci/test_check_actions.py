@@ -274,6 +274,32 @@ class CheckActionsLocalLinksTests(unittest.TestCase):
                 self.assertNotEqual(res_bad.returncode, 0, f"case {idx}: {bad_target}")
                 self.assertIn("invalid path", res_bad.stderr)
 
+    def test_excluded_non_workflow_yaml_is_syntax_checked(self):
+        base = {
+            ".github/dependabot.yml": "version: 2\nupdates: []\n",
+            ".github/ISSUE_TEMPLATE/zerocopy-bug.yml": "name: Bug\nbody: []\n",
+            ".github/workflows/ok.yml": (
+                "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - run: true\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory(prefix="zc-check-actions-yaml-") as tmp:
+            root = Path(tmp)
+            self.write_files(root, base)
+            res = self.run_links_check(root)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            for rel, bad in (
+                (".github/dependabot.yml", ""),
+                (".github/dependabot.yml", "version: 2\nupdates: [\n"),
+                (".github/dependabot.yml", "version: 2\nversion: 3\n"),
+                (".github/ISSUE_TEMPLATE/zerocopy-bug.yml", "name: [unclosed\n"),
+                (".github/ISSUE_TEMPLATE/zerocopy-bug.yml", "name: a\nname: b\n"),
+            ):
+                self.write_files(root, {rel: bad})
+                res_bad = self.run_links_check(root)
+                self.assertNotEqual(res_bad.returncode, 0, f"{rel}: {bad!r}")
+                self.write_files(root, base)
+
     def test_block_scalar_inside_list_item_does_not_swallow_sibling_uses(self):
         with tempfile.TemporaryDirectory(prefix="anneal-check-actions-") as tmp:
             root = Path(tmp)

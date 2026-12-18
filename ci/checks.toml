@@ -761,7 +761,6 @@ inputs = [
     ".github/**",
     "ci/*.py",
     "ci/check_actions.sh",
-    "ci/check_job_dependencies.sh",
     "ci/check_todo.sh",
     "ci/scripts/**",
     "ci/pins/**",
@@ -781,7 +780,6 @@ inputs = [
   { kind = "glob", include = [
     ".github/**",
     "ci/check_actions.sh",
-    "ci/check_job_dependencies.sh",
     "ci/scripts/run_meta_actions.sh",
     "zerocopy/Cargo.toml",
     "zerocopy/zerocopy-derive/Cargo.toml",

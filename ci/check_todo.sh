@@ -47,8 +47,7 @@ if [ "${#resolved_paths[@]}" -gt 0 ]; then
   SEARCH_PATHS=("${resolved_paths[@]}")
 else
   # The no-argument CI mode enforces Zerocopy's strict task-marker policy
-  # over Zerocopy and shared repository machinery. Anneal and exocrate have
-  # their own project norms and existing markers.
+  # over Zerocopy and shared repository machinery.
   SEARCH_PATHS=(ci githooks tools zerocopy)
 fi
 
