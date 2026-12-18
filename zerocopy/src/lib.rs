@@ -1953,13 +1953,34 @@ pub use zerocopy_derive::TryFromBytes;
 ///
 /// # `TryFromBytes` is not symmetrical with [`IntoBytes`]
 ///
-/// There are some types which implement both `TryFromBytes` and [`IntoBytes`],
-/// but for which `TryFromBytes` is not guaranteed to accept all byte sequences
-/// produced by `IntoBytes`. In other words, for some `T: TryFromBytes +
-/// IntoBytes`, there exist values of `t: T` such that
-/// `TryFromBytes::try_ref_from_bytes(t.as_bytes()) == None`. Code should not
-/// generally assume that values produced by `IntoBytes` will necessarily be
-/// accepted as valid by `TryFromBytes`.
+/// [`IntoBytes::as_bytes`] exposes the bytes of a value. Reading those bytes
+/// back with [`try_ref_from_bytes`] runs the type's validation. For example, a
+/// struct with an experimental field invariant requiring a nonzero `u8` can
+/// still be constructed with zero in that field. Calling `as_bytes` succeeds,
+/// but reading those same bytes back as that struct returns `Err`.
+///
+/// The following struct can round-trip through its own bytes. Both `u32`
+/// fields accept every bit pattern, and the slice borrowed from `header`
+/// already has the right size and alignment.
+///
+/// ```
+/// use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
+/// # use zerocopy_derive::*;
+///
+/// #[derive(Debug, PartialEq, Immutable, IntoBytes, KnownLayout, TryFromBytes)]
+/// #[repr(C)]
+/// struct Header {
+///     width: u32,
+///     height: u32,
+/// }
+///
+/// let header = Header { width: 640, height: 480 };
+/// assert_eq!(Header::try_ref_from_bytes(header.as_bytes()).unwrap(), &header);
+/// ```
+///
+/// A type like `Header` that accepts every bit pattern can derive [`FromBytes`]
+/// in place of `TryFromBytes` and use [`FromBytes::ref_from_bytes`] without a
+/// validity check.
 ///
 /// # Safety
 ///
