@@ -30,7 +30,6 @@ non_tcb_workflows = []
 non_tcb_subtrees = ["evals", "skills", "zerocopy/vendor"]
 extra_executable_paths = [
   ".github/release_notes.py",
-  ".github/scripts/**",
   "ci/*.py",
   "ci/*.sh",
   "ci/scripts/**",
@@ -485,7 +484,7 @@ inputs = [
     "zerocopy/testdata/**",
     "zerocopy/tests/**",
     "zerocopy/zerocopy-derive/tests/**",
-    ".github/scripts/run_miri_batched.sh",
+    "ci/scripts/miri_batched_impl.sh",
     "ci/scripts/run_zc_miri.sh",
   ] },
 ]
@@ -520,7 +519,7 @@ inputs = [
     "zerocopy/benches/**",
     "zerocopy/vendor/**",
     "zerocopy/testdata/**",
-    ".github/scripts/run_kani_sharded.sh",
+    "ci/scripts/kani_sharded_impl.sh",
     "ci/scripts/run_zc_kani.sh",
   ] },
 ]
@@ -796,7 +795,6 @@ runner = "ubuntu-24.04"
 shard_group = "meta-fast"
 inputs = [
   { kind = "glob", include = [
-    ".github/scripts/*.sh",
     "ci/*.py",
     "ci/*.sh",
     "ci/scripts/*.sh",

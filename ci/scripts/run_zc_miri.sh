@@ -56,7 +56,7 @@ esac
 # `$CARGO_HOME/config.toml` (`/opt/rust-src-vendor`) rather than
 # `zerocopy/.cargo/config.toml` (`zerocopy/vendor`, which does not contain
 # `rust-src` dependencies). Once populated under `$XDG_CACHE_HOME/miri`,
-# `run_miri_batched.sh` reuses the cached sysroot and resolves zerocopy's own
+# `miri_batched_impl.sh` reuses the cached sysroot and resolves zerocopy's own
 # crate dependencies from `zerocopy/vendor`.
 SCRATCH_ROOT="${HOME:-/scratch}"
 MIRI_CARGO_HOME="${SCRATCH_ROOT}/miri-cargo-home"
@@ -93,7 +93,7 @@ TC="$(./cargo.sh --version nightly)"
   env -u RUSTUP_TOOLCHAIN rustup run "$TC" cargo miri setup --target "$TARGET"
 )
 
-../.github/scripts/run_miri_batched.sh \
+../ci/scripts/miri_batched_impl.sh \
   --toolchain nightly \
   --package "$CRATE" \
   --target "$TARGET" \
