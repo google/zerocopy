@@ -12,7 +12,7 @@ those terms. -->
 > **This is alpha software!** Anneal (`0.2.0-alpha`, Stage 0) has not yet
 > completed an independent TCB audit. The units below verify **530 distinct
 > currently capturable scalar, unit, layout, generic, and sentinel
-> functions/monomorphizations** in `../src/` under Profile v1 and **114
+> functions/monomorphizations** in `../src/` under Profile v1 and **115
 > byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
 > trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
 > and tuple functions/monomorphizations** under the experimental Profile v2
@@ -37,7 +37,7 @@ those terms. -->
 This directory contains Anneal formal specifications (out-of-line, or generated
 from inline attributes in `../src/`) and kernel-checked Lean 4 proofs covering
 those 530 distinct Profile v1 items (scalar, unit, layout, generic, and
-marker-sentinel functions and monomorphizations) and 114 verbatim Profile v2
+marker-sentinel functions and monomorphizations) and 115 verbatim Profile v2
 byte-slice, fieldless-enum, raw-pointer, layout, alignment-math,
 trailing-slice-bound, generic `must_use`, and generic array, slice, reference,
 and tuple items in `../src/`.
@@ -45,7 +45,7 @@ Together they cover every non-generic function in `../src/` that whole-crate
 capture currently admits.
 
 The Profile v2 units (`06_*`, `08_*`, `16_*`, `17_*`, `18_*`, `19_*`, `29_*`,
-`60_*`–`65_*`, and `68_*`) rest on additional assumptions, described in
+`60_*`–`65_*`, `68_*`, and `70_*`) rest on additional assumptions, described in
 [Profile v2][profile-v2-doc]. Profile v2 has no aliasing model: the theorems
 quantify only over entries whose reference arguments are valid, initialized,
 and, for `&mut`, disjoint, and receipts record these as assumptions. Receipts
@@ -113,6 +113,7 @@ module and `request.json` are what reviewers read.
 | `64_trailing_slice_padding_for_elems` | `layout::TrailingSliceLayout::padding_for_elems` (`layout.rs:423`, plus transitive callees `RoundingAlignAndPhase::components` and `util::padding_needed_for`) | Profile v2 (`UnitTheoremV2`) over all valid entries: compositional `CallSummaryV2` proof that the returned padding satisfies `padding + (offset + elems * elem_size) ≡ size_base + round_up(phase + elems * elem_size, 2^k) (mod 2^64)` with caller memory unchanged | `["propext", "Quot.sound"]` |
 | `65_trailing_slice_size_for_elems_unchecked` | `layout::TrailingSliceLayout::size_for_elems_unchecked` (`unsafe`, `layout.rs:515`, calls `unchecked_mul`, `unchecked_add`, and `padding_for_elems`) | Profile v2 (`UnitTheoremV2`): under its `# Safety` contract (trailing slice `offset..offset + elems * elem_size` and padded total size `size_base + round_up(phase + elems * elem_size, 2^k)` fit in `usize`), proves no overflow UB across all three unchecked operations and exact return of the complete object size with caller memory unchanged | `["propext", "Quot.sound"]` |
 | `68_layout_new_zst_and_rounding_new_abort` | `layout::DstLayout::new_zst` and `layout::RoundingAlignAndPhase::new` (`layout.rs`), verified under `"panic": "abort"` | Profile v2 (`UnitTheoremV2`) over all valid entries, with each safe body pinned to its identity: `new_zst` returns exactly the zero-sized `DstLayout` (alignment `1` for `None`, or `a` for `Some(a)` with `a` a power of two) and otherwise cleanly aborts, and `RoundingAlignAndPhase::new` returns exactly the encoding `align \| phase = align + phase` when `align` is a power of two and `phase < align` and otherwise cleanly aborts, each with caller memory unchanged as its only terminal behavior and matching its Kani contract | `["propext"]` |
+| `70_max_elems_for_bytes` | `layout::max_elems_for_bytes` (`layout.rs`, taking a `NonZeroUsize` and containing a `const_unreachable!()` arm) | Profile v2 (`UnitTheoremV2`) over all valid entries: returns exactly `(bytes / elem_size, bytes / elem_size * elem_size)` with caller memory unchanged, so `checked_mul` never overflows and the panicking `const_unreachable!()` arm is never reached, and the result satisfies the Kani postcondition (`elems * elem_size = used`, `used <= bytes`, `bytes - used < elem_size`, and `used + elem_size` overflows or exceeds `bytes`) | `["propext", "Quot.sound"]` |
 
 ## Reproducing Locally
 
