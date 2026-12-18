@@ -694,7 +694,7 @@ inputs = [
 command = ["./zerocopy/ci/check_all_toolchains_tested.sh"]
 
 # ---------------------------------------------------------------------------
-# Per-Domain Formatting, Exocrate, Tools, Skills, and Repo Meta Checks
+# Per-Domain Formatting, Tools, Skills, and Repo Meta Checks
 # ---------------------------------------------------------------------------
 
 [[checks]]
@@ -756,7 +756,6 @@ inputs = [
     "AGENTS.override.md",
     "**/AGENTS.override.md",
     "skills/**",
-    "anneal/README.md",
     "zerocopy/AGENTS.md",
     ".github/**",
     "ci/*.py",

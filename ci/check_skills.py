@@ -65,9 +65,6 @@ MAX_SKILL_LINES = 300
 # Existing repository skills exceeding `MAX_SKILL_LINES` are grandfathered at
 # their current line counts so they cannot bloat further.
 GRANDFATHERED_SKILL_LINE_CAPS: Dict[str, int] = {
-    "anneal/skills/change-review/SKILL.md": 483,
-    "anneal/skills/source-control/SKILL.md": 439,
-    "anneal/skills/trust-review/SKILL.md": 331,
     "skills/architectural-design/SKILL.md": 462,
     "skills/model-refinement/SKILL.md": 307,
     "skills/research-wheel/SKILL.md": 353,
@@ -76,65 +73,8 @@ GRANDFATHERED_SKILL_LINE_CAPS: Dict[str, int] = {
 }
 # Codex reads `AGENTS.md` from repository root down to cwd within a 32 KiB
 # default budget (`project_doc_max_bytes = 32768`), reserving 1024 B for user
-# global instructions (see `anneal/docs/review-policy-design.md`).
+# global instructions.
 CODEX_AGENTS_MD_BUDGET_BYTES = 31744
-AGENTS_SCAN_PRUNE_DIRS = frozenset({".git", ".lake", "target"})
-# The `Code Review Rules` block is mirrored byte-for-byte from
-# `anneal/AGENTS.md` into the reviewer styleguide. `anneal/ci/check_pr_hygiene.py`
-# keeps an identical check for local pre-push runs; keep the two in sync.
-CRR_BEGIN = "<!-- code-review-rules:begin -->"
-CRR_END = "<!-- code-review-rules:end -->"
-CRR_FILES = ("anneal/AGENTS.md", "anneal/.gemini/styleguide.md")
-# `cargo anneal skill <topic>` embeds byte copies of these `anneal/skills/`
-# skills so that a packaged crate needs no repository checkout.
-CARGO_ANNEAL_CRATE_REL = "anneal/trusted/cargo-anneal"
-CARGO_ANNEAL_ASSETS_REL = f"{CARGO_ANNEAL_CRATE_REL}/assets/skills"
-CARGO_ANNEAL_COMPANION_SKILLS = ("spec-authoring", "proof-scaling")
-THEORY_TACTIC_KIND_TO_TOKEN: Dict[str, Optional[str]] = {
-    "Parser.Term.byTactic": None,
-    "Parser.Term.binderTactic": None,
-    "Lean.Parser.Tactic.apply": "apply",
-    "Lean.Parser.Tactic.cases": "cases",
-    "Lean.Parser.Tactic.change": "change",
-    "Lean.Parser.Tactic.constructor": "constructor",
-    "Lean.Parser.Tactic.decide": "decide",
-    "Lean.Parser.Tactic.dsimp": "dsimp",
-    "Lean.Parser.Tactic.elimTarget": None,
-    "Lean.Parser.Tactic.exact": "exact",
-    "Lean.Parser.Tactic.first": "first",
-    "Lean.Parser.Tactic.induction": "induction",
-    "Lean.Parser.Tactic.inductionAlt": None,
-    "Lean.Parser.Tactic.inductionAltLHS": None,
-    "Lean.Parser.Tactic.inductionAlts": None,
-    "Lean.Parser.Tactic.injection": "injection",
-    "Lean.Parser.Tactic.intro": "intro",
-    "Lean.Parser.Tactic.left": "left",
-    "Lean.Parser.Tactic.location": None,
-    "Lean.Parser.Tactic.locationHyp": None,
-    "Lean.Parser.Tactic.optConfig": None,
-    "Lean.Parser.Tactic.paren": None,
-    "Lean.Parser.Tactic.refine": "refine",
-    "Lean.Parser.Tactic.revert": "revert",
-    "Lean.Parser.Tactic.right": "right",
-    "Lean.Parser.Tactic.rwRule": None,
-    "Lean.Parser.Tactic.rwRuleSeq": None,
-    "Lean.Parser.Tactic.rwSeq": "rw",
-    "Lean.Parser.Tactic.simp": "simp",
-    "Lean.Parser.Tactic.simpLemma": None,
-    "Lean.Parser.Tactic.subst": "subst",
-    "Lean.Parser.Tactic.tacticHave__": "have",
-    "Lean.Parser.Tactic.tacticLet__": "let",
-    "Lean.Parser.Tactic.«tacticNomatch_,,»": "nomatch",
-    "Lean.Parser.Tactic.tacticRepeat_": "repeat",
-    "Lean.Parser.Tactic.tacticRfl": "rfl",
-    "Lean.Parser.Tactic.tacticSeq": None,
-    "Lean.Parser.Tactic.tacticSeq1Indented": None,
-    "Lean.Parser.Tactic.«tactic_<;>_»": "<;>",
-    "Lean.Parser.Tactic.unfold": "unfold",
-    "tacticFunext___": "funext",
-}
-ANNEAL_MODULE_RE = re.compile(r"\b(Anneal(?:\.[A-Z][A-Za-z0-9_]*)+)\b")
-BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 
 
 class SkillCheckError(Exception):
@@ -1230,66 +1170,67 @@ def validate_skill_tree(
     return skill_dirs
 
 
-def validate_anneal_skills_json(repo_root: Path) -> None:
-    """Validate `anneal/.agents/skills.json` structure and resolved paths."""
-    cfg_rel = "anneal/.agents/skills.json"
-    cfg_path = repo_root / cfg_rel
-    assert_symlink_free_within_repo(repo_root, cfg_path, cfg_rel)
-    st = cfg_path.lstat()
-    if not stat.S_ISREG(st.st_mode):
-        raise fail(f"{cfg_rel}: expected regular file")
-    if st.st_mode & 0o111:
-        raise fail(f"{cfg_rel}: config file must not be executable")
+def validate_anneal_tombstone(
+    repo_root: Path, git_modes: Optional[Dict[str, str]]
+) -> None:
+    """Allow only the `anneal/README.md` redirect tombstone under `anneal/`.
 
-    text = decode_clean_utf8(cfg_path.read_bytes(), cfg_rel)
-    data = load_strict_json(text, cfg_rel)
-    if not isinstance(data, dict) or set(data.keys()) != {"entries"}:
-        raise fail(f"{cfg_rel}: top-level keys must be exact {{'entries'}}")
-    entries = data["entries"]
-    if not isinstance(entries, list) or not entries:
-        raise fail(f"{cfg_rel}: 'entries' must be a non-empty list")
-
-    resolved_dirs: List[Path] = []
-    for idx, item in enumerate(entries):
-        ctx = f"{cfg_rel} entries[{idx}]"
-        if not isinstance(item, dict) or set(item.keys()) != {"path"}:
-            raise fail(f"{ctx}: entry must have exact key {{'path'}}")
-        raw_path = item["path"]
-        if (
-            not isinstance(raw_path, str)
-            or not raw_path
-            or raw_path.startswith("/")
-            or "\\" in raw_path
-        ):
-            raise fail(f"{ctx}: invalid relative path {raw_path!r}")
-        if any(
-            unicodedata.category(ch) in FORBIDDEN_UNICODE_CATEGORIES
-            for ch in raw_path
-        ):
-            raise fail(f"{ctx}: control/bidi char in path {raw_path!r}")
-        resolved_target = resolve_relative_within_repo(
-            repo_root, cfg_path.parent, raw_path, ctx
+    Anneal moved to https://github.com/google/anneal; re-adding Anneal skills
+    or docs here must fail closed rather than silently escaping validation.
+    In Git worktrees, check Git-tracked paths (matching `query_git_stage_modes`)
+    so untracked/ignored local leftovers such as `anneal/target/` do not break
+    local `githooks/pre-push`, while still rejecting symlinked tombstones.
+    """
+    anneal_dir = repo_root / "anneal"
+    if git_modes is not None:
+        tracked_anneal = sorted(
+            p for p in git_modes if p == "anneal" or p.startswith("anneal/")
         )
-        target_st = resolved_target.lstat()
-        if not stat.S_ISDIR(target_st.st_mode):
-            raise fail(f"{ctx}: resolved path is not a directory: {raw_path!r}")
-        if resolved_target in resolved_dirs:
+        extras = [p for p in tracked_anneal if p != "anneal/README.md"]
+        if extras:
             raise fail(
-                f"{ctx}: duplicate resolved skill directory {raw_path!r}"
+                "anneal/ may only contain the README.md tombstone; "
+                f"found {extras[:10]}"
             )
-        resolved_dirs.append(resolved_target)
+        if anneal_dir.is_symlink() or (
+            anneal_dir.exists() and not anneal_dir.is_dir()
+        ):
+            raise fail("anneal: must be a directory holding only README.md")
+        if "anneal/README.md" in tracked_anneal:
+            tombstone = anneal_dir / "README.md"
+            if tombstone.is_symlink() or (
+                tombstone.exists()
+                and not stat.S_ISREG(tombstone.lstat().st_mode)
+            ):
+                raise fail(
+                    "anneal/ may only contain the README.md tombstone; "
+                    "found ['anneal/README.md']"
+                )
+        return
 
-    expected = [
-        repo_root / "anneal" / "skills",
-        repo_root / "anneal" / "trusted" / "cargo-anneal" / "skills",
-        repo_root / "skills",
-    ]
-    if resolved_dirs != expected:
-        got_rels = [p.relative_to(repo_root).as_posix() for p in resolved_dirs]
-        exp_rels = [p.relative_to(repo_root).as_posix() for p in expected]
+    if not (anneal_dir.exists() or anneal_dir.is_symlink()):
+        return
+    if anneal_dir.is_symlink() or not anneal_dir.is_dir():
+        raise fail("anneal: must be a directory holding only README.md")
+    extras = []
+    for dirpath, dirnames, filenames in os.walk(anneal_dir, followlinks=False):
+        for name in list(dirnames):
+            sub = Path(dirpath) / name
+            if sub.is_symlink():
+                extras.append(sub.relative_to(repo_root).as_posix())
+        for name in filenames:
+            path = Path(dirpath) / name
+            rel = path.relative_to(repo_root).as_posix()
+            if (
+                rel != "anneal/README.md"
+                or path.is_symlink()
+                or not stat.S_ISREG(path.lstat().st_mode)
+            ):
+                extras.append(rel)
+    if extras:
         raise fail(
-            f"{cfg_rel}: expected resolved skill directories {exp_rels}, "
-            f"got {got_rels}"
+            "anneal/ may only contain the README.md tombstone; "
+            f"found {sorted(extras)[:10]}"
         )
 
 
@@ -1297,30 +1238,11 @@ def check_repository(repo_root: Path) -> None:
     """Run all skill, provenance lockfile, link, and discovery checks."""
     resolved_root = repo_root.resolve()
     skills_dir = resolved_root / "skills"
-    anneal_skills_dir = resolved_root / "anneal" / "skills"
-    cargo_anneal_skills_dir = (
-        resolved_root / "anneal" / "trusted" / "cargo-anneal" / "skills"
-    )
-    has_anneal_skills = (
-        anneal_skills_dir.exists()
-        or anneal_skills_dir.is_symlink()
-        or cargo_anneal_skills_dir.exists()
-        or cargo_anneal_skills_dir.is_symlink()
-    )
+
+    git_modes = query_git_stage_modes(resolved_root, ["skills", "anneal"])
+    validate_anneal_tombstone(resolved_root, git_modes)
 
     root_files, root_empty_dirs = scan_tree(resolved_root, skills_dir)
-    stage_prefixes = ["skills"]
-    if has_anneal_skills:
-        anneal_files, anneal_empty_dirs = scan_tree(
-            resolved_root, anneal_skills_dir
-        )
-        cargo_anneal_files, cargo_anneal_empty_dirs = scan_tree(
-            resolved_root, cargo_anneal_skills_dir
-        )
-        stage_prefixes.extend(
-            ["anneal/skills", "anneal/trusted/cargo-anneal/skills"]
-        )
-    git_modes = query_git_stage_modes(resolved_root, stage_prefixes)
 
     locked_skills = validate_vendor_lock(
         resolved_root, skills_dir, root_files, root_empty_dirs, git_modes
@@ -1336,28 +1258,6 @@ def check_repository(repo_root: Path) -> None:
         git_modes=git_modes,
         slug_cache=slug_cache,
     )
-    anneal_skill_names: Set[str] = set()
-    cargo_anneal_skill_names: Set[str] = set()
-    if has_anneal_skills:
-        anneal_skill_names = validate_skill_tree(
-            resolved_root,
-            anneal_skills_dir,
-            anneal_files,
-            anneal_empty_dirs,
-            allowed_top_files={"README.md"},
-            git_modes=git_modes,
-            slug_cache=slug_cache,
-        )
-        cargo_anneal_skill_names = validate_skill_tree(
-            resolved_root,
-            cargo_anneal_skills_dir,
-            cargo_anneal_files,
-            cargo_anneal_empty_dirs,
-            allowed_top_files=set(),
-            git_modes=git_modes,
-            slug_cache=slug_cache,
-            require_readme=False,
-        )
 
     missing_locks = sorted(root_skill_names - REPO_OWNED_ROOT_SKILLS - locked_skills)
     if missing_locks:
@@ -1370,403 +1270,31 @@ def check_repository(repo_root: Path) -> None:
             f"skills/vendor-lock.json: repository-owned skills are locked: {owned_with_locks}"
         )
 
-    if has_anneal_skills:
-        skill_roots = (
-            ("skills/", root_skill_names),
-            ("anneal/skills/", anneal_skill_names),
-            ("anneal/trusted/cargo-anneal/skills/", cargo_anneal_skill_names),
-        )
-        for idx, (label_a, names_a) in enumerate(skill_roots):
-            for label_b, names_b in skill_roots[idx + 1 :]:
-                overlap = sorted(names_a & names_b)
-                if overlap:
-                    raise fail(
-                        f"duplicate skill name(s) across {label_a} and "
-                        f"{label_b}: {overlap}"
-                    )
-        validate_anneal_skills_json(resolved_root)
-
     validate_agents_docs(resolved_root, slug_cache)
-    if has_anneal_skills:
-        validate_code_review_rules_parity(resolved_root)
-        validate_cargo_anneal_companion_assets(resolved_root)
-        validate_proof_scaling_sync(
-            resolved_root, anneal_skill_names, cargo_anneal_skill_names
-        )
-
-
-def _extract_marked_block(text: str, label: str, repo_rel: str) -> str:
-    begin = f"<!-- {label}:begin -->"
-    end = f"<!-- {label}:end -->"
-    if text.count(begin) != 1 or text.count(end) != 1:
-        raise fail(
-            f"{repo_rel}: expected exactly one {begin!r} and {end!r} marker"
-        )
-    start = text.find(begin)
-    stop = text.find(end)
-    if stop < start + len(begin):
-        raise fail(f"{repo_rel}: {end!r} appears before {begin!r}")
-    return text[start + len(begin) : stop]
-
-
-LEAN_NAME_TOKEN_RE = re.compile(
-    r"`+((?:[A-Za-z0-9_]+|«[^»]+»)(?:\.(?:[A-Za-z0-9_]+|«[^»]+»))*)"
-)
-
-
-ALLOWED_THEORY_TACTIC_START_RE = re.compile(
-    r"\bdef\s+allowedTheoryTacticKinds\s*:\s*List\s+Name\s*:=\s*\["
-)
-
-
-def _strip_lean_comments(text: str, tb_rel: str) -> str:
-    """Replace Lean `--` and nested `/- ... -/` comments with spaces, preserving newlines."""
-    out: List[str] = []
-    i = 0
-    n = len(text)
-    block_depth = 0
-    in_string = False
-    in_guillemet = False
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if block_depth > 0:
-            if ch == "/" and nxt == "-":
-                block_depth += 1
-                out.extend((" ", " "))
-                i += 2
-            elif ch == "-" and nxt == "/":
-                block_depth -= 1
-                out.extend((" ", " "))
-                i += 2
-            elif ch == "\n":
-                out.append("\n")
-                i += 1
-            else:
-                out.append(" ")
-                i += 1
-            continue
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if in_guillemet:
-            out.append(ch)
-            if ch == "»":
-                in_guillemet = False
-            i += 1
-            continue
-        if ch == "-" and nxt == "-":
-            out.extend((" ", " "))
-            i += 2
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "-":
-            block_depth = 1
-            out.extend((" ", " "))
-            i += 2
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch == "'" and (
-            i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_?!")
-        ):
-            # Lex Lean Char literals like `'"'` or `'\''` without confusing `rfl'`.
-            if nxt == "\\" and i + 3 < n and text[i + 3] == "'":
-                out.extend(text[i : i + 4])
-                i += 4
-                continue
-            if nxt not in ("", "\n") and i + 2 < n and text[i + 2] == "'":
-                out.extend(text[i : i + 3])
-                i += 3
-                continue
-        elif ch == "«":
-            in_guillemet = True
-        out.append(ch)
-        i += 1
-    if block_depth != 0:
-        raise fail(f"{tb_rel}: unterminated Lean block comment")
-    return "".join(out)
-
-
-def parse_allowed_theory_tactics(tb_path: Path, tb_rel: str) -> Set[str]:
-    """Parse `allowedTheoryTacticKinds` from `TrustedBoundary.lean`."""
-    tb_text = _strip_lean_comments(
-        decode_clean_utf8(tb_path.read_bytes(), tb_rel), tb_rel
-    )
-    match = ALLOWED_THEORY_TACTIC_START_RE.search(tb_text)
-    if match is None:
-        raise fail(f"{tb_rel}: missing def allowedTheoryTacticKinds")
-    body_start = match.end()
-    body_end = tb_text.find("]", body_start)
-    if body_end == -1:
-        raise fail(f"{tb_rel}: unterminated allowedTheoryTacticKinds list")
-    raw_block = tb_text[body_start:body_end]
-    leftover = LEAN_NAME_TOKEN_RE.sub("", raw_block).replace(",", "").strip()
-    if leftover:
-        raise fail(
-            f"{tb_rel}: unparsed token(s) in allowedTheoryTacticKinds: {leftover!r}"
-        )
-    tokens: Set[str] = set()
-    for kind in LEAN_NAME_TOKEN_RE.findall(raw_block):
-        if kind not in THEORY_TACTIC_KIND_TO_TOKEN:
-            raise fail(
-                f"{tb_rel}: unmapped allowedTheoryTacticKinds entry {kind!r}; "
-                "update THEORY_TACTIC_KIND_TO_TOKEN in ci/check_skills.py"
-            )
-        mapped = THEORY_TACTIC_KIND_TO_TOKEN[kind]
-        if mapped is not None:
-            tokens.add(mapped)
-    if not tokens:
-        raise fail(f"{tb_rel}: parsed empty allowedTheoryTacticKinds set")
-    return tokens
-
-
-def load_bundled_anneal_modules(
-    repo_root: Path, manifest_path: Path, rel: str
-) -> Set[str]:
-    """Load `Anneal.*` module names from `theory/bundle-manifest.json`."""
-    data = load_strict_json(decode_clean_utf8(manifest_path.read_bytes(), rel), rel)
-    if not isinstance(data, dict) or not isinstance(data.get("modules"), list):
-        raise fail(f"{rel}: expected JSON object with 'modules' list")
-    modules: Set[str] = set()
-    for entry in data["modules"]:
-        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-            raise fail(f"{rel}: malformed module entry {entry!r}")
-        raw_path = entry["path"]
-        posix_path = check_safe_path_string(raw_path, f"{rel}: module path")
-        posix_str = posix_path.as_posix()
-        if not posix_str.startswith("theory/") or not posix_str.endswith(".lean"):
-            raise fail(f"{rel}: unexpected module path {raw_path!r}")
-        mod_rel = f"anneal/{posix_str}"
-        mod_path = repo_root / mod_rel
-        if not (mod_path.exists() or mod_path.is_symlink()):
-            raise fail(f"{rel}: bundled module file missing at {mod_rel}")
-        assert_symlink_free_within_repo(repo_root, mod_path, mod_rel)
-        if not mod_path.is_file():
-            raise fail(f"{rel}: bundled module path is not a file: {mod_rel}")
-        mod = posix_str[len("theory/") : -len(".lean")].replace("/", ".")
-        modules.add(mod)
-    return modules
 
 
 def validate_agents_docs(repo_root: Path, slug_cache: Dict[Path, Set[str]]) -> None:
     """Validate root/subtree `AGENTS.md` links, overrides, and Codex size budget."""
-    for rel_agents in ("AGENTS.md", "zerocopy/AGENTS.md", "anneal/AGENTS.md"):
+    total_bytes = 0
+    for rel_agents in ("AGENTS.md", "zerocopy/AGENTS.md"):
         agents_path = repo_root / rel_agents
         if agents_path.exists() or agents_path.is_symlink():
             assert_symlink_free_within_repo(repo_root, agents_path, rel_agents)
             agents_text = decode_clean_utf8(agents_path.read_bytes(), rel_agents)
             slug_cache[agents_path] = github_heading_slugs(agents_text, rel_agents)
             validate_markdown_links(repo_root, agents_path, agents_text, slug_cache)
+            total_bytes += agents_path.lstat().st_size
 
-    anneal_dir = repo_root / "anneal"
-    anneal_agents_paths: List[Path] = []
-    if anneal_dir.exists() or anneal_dir.is_symlink():
-        assert_symlink_free_within_repo(repo_root, anneal_dir, "anneal")
-        for dirpath, dirnames, filenames in os.walk(anneal_dir, followlinks=False):
-            cur = Path(dirpath)
-            kept_dirs: List[str] = []
-            for d in sorted(dirnames):
-                sub = cur / d
-                rel_sub = sub.relative_to(repo_root).as_posix()
-                if d in AGENTS_SCAN_PRUNE_DIRS:
-                    if sub.is_symlink():
-                        assert_symlink_free_within_repo(repo_root, sub, rel_sub)
-                    continue
-                assert_symlink_free_within_repo(repo_root, sub, rel_sub)
-                kept_dirs.append(d)
-            dirnames[:] = kept_dirs
-            for name in sorted(filenames):
-                if name == "AGENTS.override.md":
-                    rel = (cur / name).relative_to(repo_root).as_posix()
-                    raise fail(
-                        f"{rel}: AGENTS.override.md is forbidden under anneal/"
-                    )
-                if name == "AGENTS.md":
-                    p = cur / name
-                    rel = p.relative_to(repo_root).as_posix()
-                    assert_symlink_free_within_repo(repo_root, p, rel)
-                    anneal_agents_paths.append(p)
+    for rel_override in ("AGENTS.override.md", "zerocopy/AGENTS.override.md"):
+        override = repo_root / rel_override
+        if override.exists() or override.is_symlink():
+            raise fail(f"{rel_override}: override is forbidden")
 
-    root_override = repo_root / "AGENTS.override.md"
-    if root_override.exists() or root_override.is_symlink():
-        raise fail("AGENTS.override.md: repository-root override is forbidden")
-
-    root_agents = repo_root / "AGENTS.md"
-    if not (root_agents.exists() or anneal_agents_paths):
-        return
-
-    total_bytes = 0
-    if root_agents.exists():
-        total_bytes += root_agents.lstat().st_size
-    for p in anneal_agents_paths:
-        total_bytes += p.lstat().st_size
     if total_bytes >= CODEX_AGENTS_MD_BUDGET_BYTES:
         raise fail(
             f"combined AGENTS.md size {total_bytes} B reaches or exceeds "
             f"Codex budget of {CODEX_AGENTS_MD_BUDGET_BYTES} B"
         )
-
-
-def _code_review_rules_block(text: str, repo_rel: str) -> str:
-    lines = text.split("\n")
-    begins = [i for i, line in enumerate(lines) if CRR_BEGIN in line]
-    ends = [i for i, line in enumerate(lines) if CRR_END in line]
-    if len(begins) != 1 or len(ends) != 1 or ends[0] <= begins[0]:
-        raise fail(
-            f"{repo_rel}: code-review-rules-parity: expected one "
-            f"`{CRR_BEGIN}` followed by one `{CRR_END}`"
-        )
-    return "\n".join(lines[begins[0] : ends[0] + 1])
-
-
-def validate_code_review_rules_parity(repo_root: Path) -> None:
-    """Require the `Code Review Rules` block to match across `CRR_FILES`.
-
-    Reads the working tree rather than Git so it also runs in hermetic
-    `ci-core` checks, which have no `.git`. Applies whenever `anneal/` exists so
-    deleting either mirror fails closed.
-    """
-    anneal_dir = repo_root / "anneal"
-    if not (anneal_dir.exists() or anneal_dir.is_symlink()):
-        return
-    blocks: List[str] = []
-    for repo_rel in CRR_FILES:
-        path = repo_root / repo_rel
-        assert_symlink_free_within_repo(repo_root, path, repo_rel)
-        if not path.is_file():
-            raise fail(f"{repo_rel}: code-review-rules-parity: not a file")
-        text = decode_clean_utf8(path.read_bytes(), repo_rel)
-        blocks.append(_code_review_rules_block(text, repo_rel))
-    if blocks[0] != blocks[1]:
-        a, b = blocks[0].split("\n"), blocks[1].split("\n")
-        first = next(
-            (i for i in range(min(len(a), len(b))) if a[i] != b[i]),
-            min(len(a), len(b)),
-        )
-        raise fail(
-            f"{CRR_FILES[1]}: code-review-rules-parity: `Code Review Rules` "
-            f"block differs from `{CRR_FILES[0]}` at block line {first + 1}; "
-            "keep the mirrors byte-identical"
-        )
-
-
-
-def validate_cargo_anneal_companion_assets(repo_root: Path) -> None:
-    """Require packaged companion skills to match `anneal/skills/` byte-for-byte.
-
-    Applies whenever the `cargo-anneal` crate manifest exists, so deleting
-    either copy, adding an unlisted asset, or letting a copy drift fails
-    closed. Reads the working tree so it also runs without `.git`.
-    """
-    manifest_rel = f"{CARGO_ANNEAL_CRATE_REL}/Cargo.toml"
-    manifest = repo_root / manifest_rel
-    if not (manifest.exists() or manifest.is_symlink()):
-        return
-    assert_symlink_free_within_repo(repo_root, manifest, manifest_rel)
-    files, empty_dirs = scan_tree(repo_root, repo_root / CARGO_ANNEAL_ASSETS_REL)
-    expected = {f"{name}/SKILL.md" for name in CARGO_ANNEAL_COMPANION_SKILLS}
-    unexpected = sorted(set(files) - expected) + sorted(empty_dirs)
-    if unexpected:
-        raise fail(
-            f"{CARGO_ANNEAL_ASSETS_REL}: unexpected entries {unexpected}; only "
-            f"{sorted(expected)} are packaged"
-        )
-    for name in CARGO_ANNEAL_COMPANION_SKILLS:
-        asset_rel = f"{CARGO_ANNEAL_ASSETS_REL}/{name}/SKILL.md"
-        canonical_rel = f"anneal/skills/{name}/SKILL.md"
-        if f"{name}/SKILL.md" not in files:
-            raise fail(f"{asset_rel}: missing packaged copy of {canonical_rel}")
-        canonical = repo_root / canonical_rel
-        assert_symlink_free_within_repo(repo_root, canonical, canonical_rel)
-        if not stat.S_ISREG(canonical.lstat().st_mode):
-            raise fail(f"{canonical_rel}: expected a regular file")
-        if files[f"{name}/SKILL.md"][0].read_bytes() != canonical.read_bytes():
-            raise fail(
-                f"{asset_rel}: stale packaged copy; copy {canonical_rel} over it"
-            )
-
-
-def validate_proof_scaling_sync(
-    repo_root: Path,
-    anneal_skill_names: Set[str],
-    cargo_anneal_skill_names: Set[str],
-) -> None:
-    """Keep `proof-scaling` & `cargo-anneal` synced with `TrustedBoundary.lean` and `bundle-manifest.json`."""
-    tb_rel = "anneal/trusted/audit/TrustedBoundary.lean"
-    manifest_rel = "anneal/theory/bundle-manifest.json"
-    tb_path = repo_root / tb_rel
-    manifest_path = repo_root / manifest_rel
-
-    bundled_modules: Optional[Set[str]] = None
-    if manifest_path.exists() or manifest_path.is_symlink():
-        assert_symlink_free_within_repo(repo_root, manifest_path, manifest_rel)
-        bundled_modules = load_bundled_anneal_modules(
-            repo_root, manifest_path, manifest_rel
-        )
-
-    if "cargo-anneal" in cargo_anneal_skill_names:
-        ca_rel = "anneal/trusted/cargo-anneal/skills/cargo-anneal/SKILL.md"
-        ca_text = decode_clean_utf8((repo_root / ca_rel).read_bytes(), ca_rel)
-        ca_mods = sorted(set(ANNEAL_MODULE_RE.findall(ca_text)))
-        if ca_mods and bundled_modules is None:
-            raise fail(f"{ca_rel}: missing {manifest_rel} to verify bundled modules")
-        for mod in ca_mods:
-            if mod not in bundled_modules:
-                raise fail(
-                    f"{ca_rel}: cited {mod!r} is missing from {manifest_rel}"
-                )
-
-    if "proof-scaling" not in anneal_skill_names:
-        return
-
-    ps_rel = "anneal/skills/proof-scaling/SKILL.md"
-    ps_text = decode_clean_utf8((repo_root / ps_rel).read_bytes(), ps_rel)
-
-    if not (tb_path.exists() or tb_path.is_symlink()):
-        raise fail(f"{ps_rel}: missing {tb_rel} to verify Pass-1 tactics")
-    assert_symlink_free_within_repo(repo_root, tb_path, tb_rel)
-    expected_tactics = parse_allowed_theory_tactics(tb_path, tb_rel)
-    tactic_block = _extract_marked_block(ps_text, "pass1-tactic-allowlist", ps_rel)
-    skill_tactics = set(BACKTICK_TOKEN_RE.findall(tactic_block))
-    missing = sorted(expected_tactics - skill_tactics)
-    extra = sorted(skill_tactics - expected_tactics)
-    if missing or extra:
-        raise fail(
-            f"{ps_rel}: Pass-1 tactic allowlist out of sync with {tb_rel} "
-            f"(missing={missing}, extra={extra})"
-        )
-
-    if bundled_modules is None:
-        raise fail(f"{ps_rel}: missing {manifest_rel} to verify bundled modules")
-    bundled_block = _extract_marked_block(ps_text, "pass1-bundled-modules", ps_rel)
-    block_mods = set(ANNEAL_MODULE_RE.findall(bundled_block))
-    if not block_mods:
-        raise fail(f"{ps_rel}: pass1-bundled-modules block cites no Anneal.* modules")
-    bad_bundled = sorted(block_mods - bundled_modules)
-    if bad_bundled:
-        raise fail(
-            f"{ps_rel}: bundled modules missing from {manifest_rel}: {bad_bundled}"
-        )
-    for mod in sorted(set(ANNEAL_MODULE_RE.findall(ps_text))):
-        if mod in bundled_modules:
-            continue
-        mod_rel = f"anneal/theory/{mod.replace('.', '/')}.lean"
-        mod_path = repo_root / mod_rel
-        if not (mod_path.exists() or mod_path.is_symlink()):
-            raise fail(f"{ps_rel}: cited {mod!r} missing at {mod_rel}")
-        assert_symlink_free_within_repo(repo_root, mod_path, mod_rel)
-        if not mod_path.is_file():
-            raise fail(f"{ps_rel}: cited {mod!r} missing at {mod_rel}")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
