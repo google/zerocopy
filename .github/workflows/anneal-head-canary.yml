@@ -64,7 +64,7 @@ jobs:
             "$zerocopy_sha" "$anneal_sha" >> "$GITHUB_OUTPUT"
 
       - name: Install Nix
-        uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
+        uses: DeterminateSystems/determinate-nix-action@dc616ff0f765e3d16f5719801515cdfbddd37cd2 # v3.24.4
         env:
           ACTIONS_CACHE_URL: ''
           ACTIONS_RESULTS_URL: ''
