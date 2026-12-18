@@ -10,6 +10,7 @@
 #![deny(unexpected_cfgs)]
 
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsStr,
     fs,
@@ -303,6 +304,7 @@ impl UiTestRunner {
         let mut static_assertions_path = None;
         let mut static_assertions_rmeta_path = None;
         let mut zerocopy_features = None;
+        let mut dependency_dirs = BTreeSet::new();
 
         let mut command = Command::new("cargo");
         command.current_dir(workspace_root.clone());
@@ -413,6 +415,12 @@ impl UiTestRunner {
                     continue;
                 }
 
+                // Newer Cargo versions write each package to its own directory.
+                // Give the fixture compiler every directory, as Cargo does, so that it can load the transitive dependencies of zerocopy (e.g., `serde`).
+                for file in &artifact.filenames {
+                    dependency_dirs.extend(file.parent().map(|dir| dir.to_path_buf()));
+                }
+
                 if artifact.target.name == "zerocopy"
                     && artifact.target.kind.iter().any(|k| k == "lib")
                 {
@@ -487,6 +495,10 @@ impl UiTestRunner {
         // closure. Give each fixture exactly the cfgs Cargo gave zerocopy.
         for feature in &zerocopy_features {
             command.arg(format!("--rustc-arg=--cfg=feature={:?}", feature));
+        }
+
+        for dir in &dependency_dirs {
+            command.arg(format!("--rustc-arg=-Ldependency={}", dir));
         }
 
         command.env("ZEROCOPY_RLIB_PATH", rlib_path);
