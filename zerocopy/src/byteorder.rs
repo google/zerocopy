@@ -31,6 +31,10 @@
 //! [`little_endian`], [`network_endian`], and [`native_endian`] submodules.
 //! Note that network-endian is a synonym for big-endian.
 //!
+//! Aliases such as [`big_endian::BEU32`], [`little_endian::LEU32`], and
+//! [`native_endian::NEU32`] make the byte order explicit when the types are
+//! imported directly.
+//!
 //! # Layout and padding
 //!
 //! Since these types have alignment 1, a `#[repr(C)]` struct composed entirely
@@ -980,7 +984,10 @@ define_type!(
 );
 
 macro_rules! module {
-    ($name:ident, $trait:ident, $endianness_str:expr) => {
+    (
+        $name:ident, $trait:ident, $endianness_str:expr
+        $(, $original:ident as $alias:ident)* $(,)?
+    ) => {
         /// Numeric primitives stored in
         #[doc = $endianness_str]
         /// byte order.
@@ -997,6 +1004,11 @@ macro_rules! module {
             module!(@ty I128, $trait, "128-bit signed integer", $endianness_str);
             module!(@ty F32,  $trait, "32-bit floating point number", $endianness_str);
             module!(@ty F64,  $trait, "64-bit floating point number", $endianness_str);
+
+            $(
+                #[doc(inline)]
+                pub use self::$original as $alias;
+            )*
         }
     };
     (@ty $ty:ident, $trait:ident, $desc_str:expr, $endianness_str:expr) => {
@@ -1009,10 +1021,52 @@ macro_rules! module {
     };
 }
 
-module!(big_endian, BigEndian, "big-endian");
-module!(little_endian, LittleEndian, "little-endian");
+module!(
+    big_endian,
+    BigEndian,
+    "big-endian",
+    U16 as BEU16,
+    U32 as BEU32,
+    U64 as BEU64,
+    U128 as BEU128,
+    I16 as BEI16,
+    I32 as BEI32,
+    I64 as BEI64,
+    I128 as BEI128,
+    F32 as BEF32,
+    F64 as BEF64,
+);
+module!(
+    little_endian,
+    LittleEndian,
+    "little-endian",
+    U16 as LEU16,
+    U32 as LEU32,
+    U64 as LEU64,
+    U128 as LEU128,
+    I16 as LEI16,
+    I32 as LEI32,
+    I64 as LEI64,
+    I128 as LEI128,
+    F32 as LEF32,
+    F64 as LEF64,
+);
 module!(network_endian, NetworkEndian, "network-endian");
-module!(native_endian, NativeEndian, "native-endian");
+module!(
+    native_endian,
+    NativeEndian,
+    "native-endian",
+    U16 as NEU16,
+    U32 as NEU32,
+    U64 as NEU64,
+    U128 as NEU128,
+    I16 as NEI16,
+    I32 as NEI32,
+    I64 as NEI64,
+    I128 as NEI128,
+    F32 as NEF32,
+    F64 as NEF64,
+);
 
 #[cfg(any(test, kani))]
 mod tests {
@@ -1061,6 +1115,23 @@ mod tests {
     }
 
     use compatibility::*;
+
+    #[test]
+    fn test_prefixed_aliases() {
+        use static_assertions::assert_type_eq_all;
+
+        assert_type_eq_all!(big_endian::BEU128, big_endian::U128, U128<BigEndian>);
+        assert_type_eq_all!(big_endian::BEI32, big_endian::I32, I32<BigEndian>);
+        assert_type_eq_all!(big_endian::BEF64, big_endian::F64, F64<BigEndian>);
+
+        assert_type_eq_all!(little_endian::LEU16, little_endian::U16, U16<LittleEndian>);
+        assert_type_eq_all!(little_endian::LEI128, little_endian::I128, I128<LittleEndian>);
+        assert_type_eq_all!(little_endian::LEF32, little_endian::F32, F32<LittleEndian>);
+
+        assert_type_eq_all!(native_endian::NEU128, native_endian::U128, U128<NativeEndian>);
+        assert_type_eq_all!(native_endian::NEI64, native_endian::I64, I64<NativeEndian>);
+        assert_type_eq_all!(native_endian::NEF64, native_endian::F64, F64<NativeEndian>);
+    }
 
     // A native integer type (u16, i32, etc).
     trait Native: Arbitrary + FromBytes + IntoBytes + Immutable + Copy + PartialEq + Debug {
