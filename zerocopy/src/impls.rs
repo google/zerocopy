@@ -1229,6 +1229,13 @@ mod tuples {
 
 // SIMD support
 //
+// The types in `core::arch` for which we implement traits are of two kinds:
+// packed SIMD vectors, such as `__m128` and `int8x8_t`, and tuple structs of
+// packed SIMD vectors, such as `int8x8x2_t`. This comment justifies the impls
+// for the former. The impls for the latter are justified where
+// `simd_arch_mod!` emits them; this comment bears on them only insofar as
+// their fields are packed SIMD vectors.
+//
 // Per the Unsafe Code Guidelines Reference [1]:
 //
 //   Packed SIMD vector types are `repr(simd)` homogeneous tuple-structs
@@ -1295,6 +1302,193 @@ mod tuples {
 #[cfg(feature = "simd")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "simd")))]
 mod simd {
+    /// Asserts at compile time that `$name` is a tuple struct with no padding
+    /// whose fields are all visible at the call site and have the types
+    /// `$field_ty`, each of which is `Immutable`, `FromBytes`, and `IntoBytes`,
+    /// and that safe code can make a `$name` from any values of those types.
+    ///
+    /// `$name` and every `$field_ty` must be in scope at the call site, and
+    /// `$name` must have at most four fields.
+    ///
+    /// The comments in this macro justify its checks by the documentation of
+    /// Rust 1.100.0. A caller which relies on these checks on an earlier
+    /// release must justify doing so.
+    ///
+    /// This macro expands to no `unsafe` code. In dev mode, it is exported so
+    /// that `doctests.rs` can test which invocations it rejects.
+    #[allow(unused_macros)] // Not every target emits impls using this macro.
+    #[cfg_attr(__ZEROCOPY_INTERNAL_USE_ONLY_DEV_MODE, macro_export)] // Used in `doctests.rs`
+    #[doc(hidden)]
+    macro_rules! static_assert_tuple_struct {
+        ($name:ident($($field_ty:ident),+)) => {
+            static_assert_tuple_struct!(@fields $name [] [0 1 2 3] [$($field_ty)+]);
+        };
+        // Pairs each `$field_ty` with the index of its field.
+        (
+            @fields $name:ident [$($fields:tt)*]
+            [$index:tt $($indices:tt)*] [$field_ty:ident $($field_tys:ident)*]
+        ) => {
+            static_assert_tuple_struct!(
+                @fields $name [$($fields)* ($index: $field_ty)] [$($indices)*] [$($field_tys)*]
+            );
+        };
+        (@fields $name:ident [$(($index:tt: $field_ty:ident))+] [$($indices:tt)*] []) => {
+            const _: () = {
+                use $crate::util::macro_util::core_reexport::ptr::addr_of_mut;
+
+                // Check that `$name` is a tuple struct which safe code can make
+                // from any values of the types `$($field_ty),+`, that all of
+                // its fields are visible at the call site, and that it has no
+                // fields but `$($index),+`, which have those types
+                // respectively:
+                // - `$name` is the return type of a function pointer type, so
+                //   it is a type. The struct expression thus makes a struct or
+                //   a union [1], and not an enum variant, which cannot be used
+                //   as a type [2]. It names its fields by index, which only a
+                //   tuple struct's fields are [3], so `$name` is a tuple
+                //   struct, all of whose fields are visible at the call site
+                //   [4]. No part of the closure is `unsafe`, so safe code makes
+                //   that `$name`.
+                // - The struct pattern does not use `..`, so it specifies every
+                //   field of `$name` [5].
+                // - `value.$index` is the place of the field `$index` [6], to
+                //   which `addr_of_mut!` creates a pointer of the type `*mut
+                //   T`, where `T` is the type of that field [7][8]. A `let`
+                //   statement only accepts that pointer as a `*mut $field_ty`
+                //   if `T` is `$field_ty`: `*mut T` is invariant in `T` [9],
+                //   and only coerces, directly or transitively, to a `*const`
+                //   pointer or, by an unsized coercion, to a pointer to an
+                //   unsized type [10], which `$field_ty` is not, as it is a
+                //   type argument of `assert_impls` below [11].
+                //
+                // [1] Per https://doc.rust-lang.org/1.100.0/reference/expressions/struct-expr.html#r-expr.struct.intro:
+                //
+                //   A struct expression creates a struct, enum, or union value.
+                //   It consists of a path to a struct, enum variant, or union
+                //   item followed by the values for the fields of the item.
+                //
+                // [2] Per https://doc.rust-lang.org/1.100.0/reference/items/enumerations.html#r-items.enum.constructor-namespace:
+                //
+                //   Each variant defines its type in the type namespace, though
+                //   that type cannot be used as a type specifier.
+                //
+                // [3] Per https://doc.rust-lang.org/1.100.0/reference/expressions/struct-expr.html#r-expr.struct.tuple-field:
+                //
+                //   The field names can be decimal integer values to specify
+                //   indices for constructing tuple structs.
+                //
+                // [4] Per https://doc.rust-lang.org/1.100.0/reference/expressions/struct-expr.html#r-expr.struct.update.visibility-constraint:
+                //
+                //   As with all struct expressions, all of the fields of the
+                //   struct must be visible, even those not explicitly named.
+                //
+                // [5] Per https://doc.rust-lang.org/1.100.0/reference/patterns.html#r-patterns.struct.constraint-struct:
+                //
+                //   If `..` is not used, a struct pattern used to match a
+                //   struct is required to specify all fields
+                //
+                // [6] Per https://doc.rust-lang.org/1.100.0/reference/expressions/tuple-expr.html#r-expr.tuple-index.result:
+                //
+                //   As a place expression, it evaluates to the location of the
+                //   field of the tuple operand with the same name as the tuple
+                //   index.
+                //
+                // [7] Per https://doc.rust-lang.org/1.100.0/core/ptr/macro.addr_of_mut.html:
+                //
+                //   `addr_of_mut!(expr)` is equivalent to `&raw mut expr`.
+                //
+                // [8] Per https://doc.rust-lang.org/1.100.0/reference/expressions/operator-expr.html#r-expr.borrow.raw.result:
+                //
+                //   `&raw mut expr` creates a mutable raw pointer of type `*mut
+                //   T`.
+                //
+                // [9] Per the table in https://doc.rust-lang.org/1.100.0/reference/subtyping.html#r-subtyping.variance.builtin-types,
+                // `*mut T` is invariant in `T`.
+                //
+                // [10] Per https://doc.rust-lang.org/1.100.0/reference/type-coercions.html#r-coerce.types:
+                //
+                //   Coercion is allowed between the following types:
+                //
+                // Of the coercions listed, these are the ones from `*mut T` to
+                // a type other than itself:
+                //
+                //   `*mut T` to `*const T`
+                //
+                //   TyCtor(`T`) to TyCtor(`U`), where TyCtor(`T`) is one of
+                //   [...] `*mut T` [...] and where `U` can be obtained from `T`
+                //   by unsized coercion.
+                //
+                // Per https://doc.rust-lang.org/1.100.0/reference/type-coercions.html#r-coerce.unsize.intro:
+                //
+                //   The following coercions are called `unsized coercions`,
+                //   since they relate to converting types to unsized types
+                //
+                // [11] Per https://doc.rust-lang.org/1.100.0/reference/special-types-and-traits.html#r-lang-types.sized.implicit-sized:
+                //
+                //   Type parameters (except `Self` in traits) are `Sized` by
+                //   default
+                const _: fn(($($field_ty,)+)) -> $name = |fields| {
+                    let mut value = $name { $($index: fields.$index),+ };
+                    let $name { $($index: _),+ } = value;
+                    $(let _: *mut $field_ty = addr_of_mut!(value.$index);)+
+                    value
+                };
+
+                // Check that every field of `$name` is `Immutable`,
+                // `FromBytes`, and `IntoBytes`.
+                const _: fn() = || {
+                    fn assert_impls<T>()
+                    where
+                        T: $crate::Immutable + $crate::FromBytes + $crate::IntoBytes,
+                    {
+                    }
+                    $(assert_impls::<$field_ty>();)+
+                };
+
+                // Check that `$name` has no padding: its size is the sum of
+                // the sizes of its fields, and its fields do not overlap, so
+                // every byte of a `$name` is a byte of exactly one of its
+                // fields. The fields of a struct do not overlap in the `Rust`
+                // representation [1], nor in the `C` representation, which
+                // lays them out one after another [2]. The only other
+                // representation of a struct, `transparent`, permits at most
+                // one field whose size is not zero [3].
+                //
+                // `struct_padding!` expands to arithmetic which is evaluated at
+                // compile time, where overflow is a compilation error.
+                //
+                // [1] Per https://doc.rust-lang.org/1.100.0/reference/type-layout.html#r-layout.repr.rust.struct:
+                //
+                //   For structs, it is further guaranteed that the fields do
+                //   not overlap.
+                //
+                // [2] Per https://doc.rust-lang.org/1.100.0/reference/type-layout.html#r-layout.repr.c.struct.size-field-offset:
+                //
+                //   The offset for the field is what the current offset is now.
+                //   Then increase the current offset by the size of the field.
+                //
+                // [3] Per https://doc.rust-lang.org/1.100.0/reference/type-layout.html#r-layout.repr.transparent.constraint-field:
+                //
+                //   The `transparent` representation can only be used on a
+                //   `struct` or an `enum` with a single variant that has:
+                //   - any number of fields with size 0 and alignment 1 (e.g.
+                //     `PhantomData<T>`), and
+                //   - at most one other field.
+                #[allow(clippy::arithmetic_side_effects)]
+                const _: fn() = || {
+                    fn assert_padding_free<const PADDING_BYTES: usize>()
+                    where
+                        (): $crate::util::macro_util::PaddingFree<$name, PADDING_BYTES>,
+                    {
+                    }
+                    assert_padding_free::<
+                        { $crate::struct_padding!($name, None, None, [$($field_ty),+]) },
+                    >();
+                };
+            };
+        };
+    }
+
     /// Defines a module which implements `TryFromBytes`, `FromZeros`,
     /// `FromBytes`, and `IntoBytes` for a set of types from a module in
     /// `core::arch`.
@@ -1302,16 +1496,29 @@ mod simd {
     /// `$arch` is both the name of the defined module and the name of the
     /// module in `core::arch`, and `$typ` is the list of items from that module
     /// to implement `FromZeros`, `FromBytes`, and `IntoBytes` for.
+    ///
+    /// The justification in the comment on this module only covers packed SIMD
+    /// vectors. Nothing checks that a `$typ` is one, so whoever adds a `$typ`
+    /// must confirm that it is. A tuple struct of such vectors is instead
+    /// listed, after a `;`, as `$name($field_ty, ...)`, where each `$field_ty`
+    /// is the type of one of its fields. Its impls are justified by its
+    /// fields, which `static_assert_tuple_struct!` checks. That justification
+    /// only covers Rust 1.59.0 and later, so whoever lists a tuple struct for
+    /// which impls are emitted on an earlier release must extend it.
     #[allow(unused_macros)] // `allow(unused_macros)` is needed because some
                             // target/feature combinations don't emit any impls
                             // and thus don't use this macro.
     macro_rules! simd_arch_mod {
-        ($(#[cfg $cfg:tt])* $(#[cfg_attr $cfg_attr:tt])? $arch:ident, $mod:ident, $($typ:ident),*) => {
+        (
+            $(#[cfg $cfg:tt])* $(#[cfg_attr $cfg_attr:tt])?
+            $arch:ident, $mod:ident, $($typ:ident),*
+            $(; $($name:ident($($field_ty:ident),+)),+)?
+        ) => {
             $(#[cfg $cfg])*
             #[cfg_attr(doc_cfg, doc(cfg $($cfg)*))]
             $(#[cfg_attr $cfg_attr])?
             mod $mod {
-                use core::arch::$arch::{$($typ),*};
+                use core::arch::$arch::{$($typ),* $(, $($name),+)?};
 
                 use crate::*;
                 impl_known_layout!($($typ),*);
@@ -1320,6 +1527,53 @@ mod simd {
                 const _: () = unsafe {
                     $( unsafe_impl!($typ: Immutable, TryFromBytes, FromZeros, FromBytes, IntoBytes); )*
                 };
+
+                $($(
+                    static_assert_tuple_struct!($name($($field_ty),+));
+                    impl_known_layout!($name);
+                    // SAFETY: By `static_assert_tuple_struct!`, `$name` is a
+                    // tuple struct with no padding whose fields are visible
+                    // here and have the types `$($field_ty),+`, each of which
+                    // is `Immutable`, `FromBytes`, and `IntoBytes`, and safe
+                    // code can make a `$name` from any values of those types.
+                    // Every byte of a `$name` is thus a byte of exactly one of
+                    // its fields, and:
+                    // - `Immutable`: No field permits interior mutation, so
+                    //   `$name` does not either.
+                    // - `IntoBytes`: Every byte of each field is initialized.
+                    // - `TryFromBytes`, `FromZeros`, and `FromBytes`: Any
+                    //   sequence of `size_of::<$name>()` initialized bytes,
+                    //   including zeroed bytes, consists of a valid value of
+                    //   each of its fields. Safe code can make a `$name` from
+                    //   such values, so they make up a bit-valid `$name`.
+                    //
+                    //   `$name` is defined in `core::arch`, so fields which are
+                    //   visible here are public: any code can already make a
+                    //   `$name` from such values. Every such `$name` is thus
+                    //   safe, so `is_safe` unconditionally returns `true`.
+                    //
+                    // `static_assert_tuple_struct!` justifies its checks by the
+                    // documentation of Rust 1.100.0, but on aarch64, these
+                    // impls are emitted on releases as early as 1.59.0. The
+                    // documentation of every release from 1.59.0 to 1.100.0
+                    // states each rule which that macro cites, in the same
+                    // words or in words which state or imply it, with three
+                    // exceptions. We assume that these three rules also hold on
+                    // the releases whose Reference does not state them:
+                    // - That the type of an enum variant cannot be used as a
+                    //   type specifier. The Reference states this as of 1.82.0.
+                    // - That `addr_of_mut!` creates a pointer of the type `*mut
+                    //   T` to a place of the type `T`. The Reference states
+                    //   this as of 1.64.0.
+                    // - That the fields of a struct which has the `Rust`
+                    //   representation do not overlap. The Reference states
+                    //   this as of 1.66.0; before that, it states that this
+                    //   representation makes no guarantees of data layout.
+                    #[allow(clippy::multiple_unsafe_ops_per_block)]
+                    const _: () = unsafe {
+                        unsafe_impl!($name: Immutable, TryFromBytes, FromZeros, FromBytes, IntoBytes);
+                    };
+                )+)?
             }
         };
     }
@@ -1378,13 +1632,31 @@ mod simd {
                     rust = "1.87.0",
                 ))))
             )]
-            aarch64, aarch64, float32x2_t, float32x4_t, float64x1_t, float64x2_t, int8x8_t, int8x8x2_t,
-            int8x8x3_t, int8x8x4_t, int8x16_t, int8x16x2_t, int8x16x3_t, int8x16x4_t, int16x4_t,
-            int16x8_t, int32x2_t, int32x4_t, int64x1_t, int64x2_t, poly8x8_t, poly8x8x2_t, poly8x8x3_t,
-            poly8x8x4_t, poly8x16_t, poly8x16x2_t, poly8x16x3_t, poly8x16x4_t, poly16x4_t, poly16x8_t,
-            poly64x1_t, poly64x2_t, uint8x8_t, uint8x8x2_t, uint8x8x3_t, uint8x8x4_t, uint8x16_t,
-            uint8x16x2_t, uint8x16x3_t, uint8x16x4_t, uint16x4_t, uint16x4x2_t, uint16x4x3_t,
-            uint16x4x4_t, uint16x8_t, uint32x2_t, uint32x4_t, uint64x1_t, uint64x2_t
+            aarch64, aarch64, float32x2_t, float32x4_t, float64x1_t, float64x2_t, int8x8_t,
+            int8x16_t, int16x4_t, int16x8_t, int32x2_t, int32x4_t, int64x1_t, int64x2_t, poly8x8_t,
+            poly8x16_t, poly16x4_t, poly16x8_t, poly64x1_t, poly64x2_t, uint8x8_t, uint8x16_t,
+            uint16x4_t, uint16x8_t, uint32x2_t, uint32x4_t, uint64x1_t, uint64x2_t;
+            int8x8x2_t(int8x8_t, int8x8_t),
+            int8x8x3_t(int8x8_t, int8x8_t, int8x8_t),
+            int8x8x4_t(int8x8_t, int8x8_t, int8x8_t, int8x8_t),
+            int8x16x2_t(int8x16_t, int8x16_t),
+            int8x16x3_t(int8x16_t, int8x16_t, int8x16_t),
+            int8x16x4_t(int8x16_t, int8x16_t, int8x16_t, int8x16_t),
+            poly8x8x2_t(poly8x8_t, poly8x8_t),
+            poly8x8x3_t(poly8x8_t, poly8x8_t, poly8x8_t),
+            poly8x8x4_t(poly8x8_t, poly8x8_t, poly8x8_t, poly8x8_t),
+            poly8x16x2_t(poly8x16_t, poly8x16_t),
+            poly8x16x3_t(poly8x16_t, poly8x16_t, poly8x16_t),
+            poly8x16x4_t(poly8x16_t, poly8x16_t, poly8x16_t, poly8x16_t),
+            uint8x8x2_t(uint8x8_t, uint8x8_t),
+            uint8x8x3_t(uint8x8_t, uint8x8_t, uint8x8_t),
+            uint8x8x4_t(uint8x8_t, uint8x8_t, uint8x8_t, uint8x8_t),
+            uint8x16x2_t(uint8x16_t, uint8x16_t),
+            uint8x16x3_t(uint8x16_t, uint8x16_t, uint8x16_t),
+            uint8x16x4_t(uint8x16_t, uint8x16_t, uint8x16_t, uint8x16_t),
+            uint16x4x2_t(uint16x4_t, uint16x4_t),
+            uint16x4x3_t(uint16x4_t, uint16x4_t, uint16x4_t),
+            uint16x4x4_t(uint16x4_t, uint16x4_t, uint16x4_t, uint16x4_t)
         );
     };
 }
