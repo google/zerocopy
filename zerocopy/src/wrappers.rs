@@ -111,6 +111,16 @@ use crate::pointer::{invariant::Safe, SizeEq, TransmuteFrom};
 // [1] https://github.com/rust-lang/rust/issues/54148#issuecomment-420529646
 // [2] https://github.com/google/zerocopy/pull/126#discussion_r1018512323
 // [3] https://github.com/google/zerocopy/issues/209
+//
+// NOTE: The `SharedCompatible` impls between `T` and `Unalign<T>` in
+// `pointer::transmute` rely on the following properties of this type, which
+// changes to it must preserve:
+// - `Unalign<T>` has no library safety invariant of its own: a value is a safe
+//   `Unalign<T>` exactly when the `T` which it wraps is a safe `T`.
+// - Given a `&Unalign<T>`, the API of this type does to the wrapped `T` only
+//   what safe code could do to it given a `&T`.
+// - `Unalign` does not implement `Send` or `Sync` manually, so `Unalign<T>`
+//   implements each of them exactly when `T` does.
 #[allow(missing_debug_implementations)]
 #[derive(Default, Copy)]
 #[cfg_attr(any(feature = "derive", test), derive(Immutable, FromBytes, IntoBytes, Unaligned))]
@@ -237,11 +247,14 @@ impl<T> Unalign<T> {
     /// The caller must guarantee that `self` satisfies `align_of::<T>()`.
     #[inline(always)]
     pub const unsafe fn deref_unchecked(&self) -> &T {
-        // SAFETY: `Unalign<T>` is `repr(transparent)`, so there is a valid `T`
-        // at the same memory location as `self`. It has no alignment guarantee,
-        // but the caller has promised that `self` is properly aligned, so we
-        // know that it is sound to create a reference to `T` at this memory
-        // location.
+        // SAFETY: Since `Unalign` is `#[repr(C, packed)]` and its only field
+        // is a `T`, it has the same size and bit validity as `T`, and has
+        // `UnsafeCell`s covering the same byte ranges as `T`. Thus, there is a
+        // valid `T` at the same memory location as `self`, and a reference to
+        // that `T` permits the same interior mutation as `self` does.
+        // `Unalign<T>` has no alignment guarantee, but the caller has promised
+        // that `self` is properly aligned, so we know that it is sound to
+        // create a reference to `T` at this memory location.
         //
         // We use `mem::transmute` instead of `&*self.get_ptr()` because
         // dereferencing pointers is not stable in `const` on our current MSRV
