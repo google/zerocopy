@@ -168,3 +168,208 @@ enum TransmuteRefMutDstElemSizeNotMultiple {}
 /// };
 /// ```
 enum InvalidImplOrVerify {}
+
+/// `static_assert_tuple_struct!` accepts a tuple struct which has no padding,
+/// and whose fields are listed with their types.
+///
+/// ```
+/// use zerocopy::*;
+///
+/// struct Pair(u8, u8);
+/// static_assert_tuple_struct!(Pair(u8, u8));
+///
+/// struct Quad(u8, [u8; 2], u8, [u8; 4]);
+/// type Two = [u8; 2];
+/// type Four = [u8; 4];
+/// static_assert_tuple_struct!(Quad(u8, Two, u8, Four));
+/// ```
+///
+/// It rejects a list which omits a field.
+///
+/// ```compile_fail,E0063
+/// use zerocopy::*;
+///
+/// struct Pair(u8, ());
+/// static_assert_tuple_struct!(Pair(u8));
+/// ```
+///
+/// It rejects a list which has more types than the struct has fields.
+///
+/// ```compile_fail,E0026
+/// use zerocopy::*;
+///
+/// struct Pair(u8, u8);
+/// static_assert_tuple_struct!(Pair(u8, u8, u8));
+/// ```
+///
+/// It rejects a list which gives a field the wrong type.
+///
+/// ```compile_fail,E0308
+/// use zerocopy::*;
+///
+/// struct Pair(u8, u8);
+/// static_assert_tuple_struct!(Pair(u8, i8));
+/// ```
+///
+/// It rejects a field whose type only dereferences to the listed type.
+///
+/// ```compile_fail,E0308
+/// use core::ops::{Deref, DerefMut};
+///
+/// use zerocopy::*;
+///
+/// struct Wrapper(u8);
+/// impl Deref for Wrapper {
+///     type Target = u8;
+///     fn deref(&self) -> &u8 {
+///         &self.0
+///     }
+/// }
+/// impl DerefMut for Wrapper {
+///     fn deref_mut(&mut self) -> &mut u8 {
+///         &mut self.0
+///     }
+/// }
+///
+/// struct Pair(u8, Wrapper);
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects a field whose type is only a subtype of the listed type.
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+///
+/// use zerocopy::*;
+///
+/// type Subtype = PhantomData<for<'a> fn(&'a ())>;
+/// type Supertype = PhantomData<fn(&'static ())>;
+///
+/// struct Pair(u8, Subtype);
+/// static_assert_tuple_struct!(Pair(u8, Supertype));
+/// ```
+///
+/// It rejects a listed type which is only a subtype of its field's type.
+///
+/// ```compile_fail,E0308
+/// use core::marker::PhantomData;
+///
+/// use zerocopy::*;
+///
+/// type Subtype = PhantomData<for<'a> fn(&'a ())>;
+/// type Supertype = PhantomData<fn(&'static ())>;
+///
+/// struct Pair(u8, Supertype);
+/// static_assert_tuple_struct!(Pair(u8, Subtype));
+/// ```
+///
+/// It rejects a field which is not `Immutable`, `FromBytes`, and `IntoBytes`.
+///
+/// ```compile_fail,E0277
+/// use zerocopy::*;
+///
+/// struct Pair(u8, bool);
+/// static_assert_tuple_struct!(Pair(u8, bool));
+/// ```
+///
+/// It rejects a struct which has padding.
+///
+/// ```compile_fail,E0277
+/// use zerocopy::*;
+///
+/// struct Pair(u8, u16);
+/// static_assert_tuple_struct!(Pair(u8, u16));
+/// ```
+///
+/// It rejects a struct which has a field that is not visible.
+///
+/// ```compile_fail,E0616
+/// use zerocopy::*;
+///
+/// mod inner {
+///     pub struct Pair(pub u8, u8);
+/// }
+/// use inner::Pair;
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects such a struct even if it dereferences to a tuple.
+///
+/// ```compile_fail,E0451
+/// use zerocopy::*;
+///
+/// mod inner {
+///     pub struct Pair(pub u8, u8);
+///
+///     impl core::ops::Deref for Pair {
+///         type Target = (u8, u8);
+///         fn deref(&self) -> &(u8, u8) {
+///             &(0, 0)
+///         }
+///     }
+///     impl core::ops::DerefMut for Pair {
+///         fn deref_mut(&mut self) -> &mut (u8, u8) {
+///             unimplemented!()
+///         }
+///     }
+/// }
+/// use inner::Pair;
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects a struct which is not a tuple struct.
+///
+/// ```compile_fail,E0026
+/// use zerocopy::*;
+///
+/// struct Pair {
+///     a: u8,
+///     b: u8,
+/// }
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects a tuple.
+///
+/// ```compile_fail,E0071
+/// use zerocopy::*;
+///
+/// type Pair = (u8, u8);
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects a union.
+///
+/// ```compile_fail,E0609
+/// use zerocopy::*;
+///
+/// union Pair {
+///     a: [u8; 2],
+/// }
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects an enum, even if one of its variants has its name and fields.
+///
+/// ```compile_fail,E0574
+/// use zerocopy::*;
+///
+/// enum Pair {
+///     Pair(u8, u8),
+/// }
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+///
+/// It rejects an enum variant.
+///
+/// ```compile_fail,E0573
+/// use zerocopy::*;
+///
+/// enum Enum {
+///     Pair(u8, u8),
+/// }
+/// use Enum::Pair;
+/// static_assert_tuple_struct!(Pair(u8, u8));
+/// ```
+#[cfg(feature = "simd")]
+enum StaticAssertTupleStruct {}
