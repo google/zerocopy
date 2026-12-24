@@ -93,7 +93,20 @@ use super::*;
 ///
 /// [`U32<BigEndian>`]: U32
 pub trait ByteOrder:
-    Copy + Clone + Debug + Display + Eq + PartialEq + Ord + PartialOrd + Hash + private::Sealed
+    Copy
+    + Clone
+    + Debug
+    + Display
+    + Eq
+    + PartialEq
+    + Ord
+    + PartialOrd
+    + Hash
+    + Send
+    + Sync
+    + Unpin
+    + private::Sealed
+    + 'static
 {
     /// A value-level representation of byte order.
     const ORDER: Order;
