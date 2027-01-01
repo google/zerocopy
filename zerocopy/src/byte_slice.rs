@@ -157,7 +157,7 @@ impl<B: SplitByteSlice + ByteSliceMut> SplitByteSliceMut for B {}
 ///
 /// [`Ref`]: core::cell::Ref
 pub unsafe trait IntoByteSlice<'a>: ByteSlice {
-    /// Coverts `self` into a `&[u8]`.
+    /// Converts `self` into a `&[u8]`.
     ///
     /// # Safety
     ///
@@ -182,7 +182,7 @@ pub unsafe trait IntoByteSlice<'a>: ByteSlice {
 ///
 /// [`RefMut`]: core::cell::RefMut
 pub unsafe trait IntoByteSliceMut<'a>: IntoByteSlice<'a> + ByteSliceMut {
-    /// Coverts `self` into a `&mut [u8]`.
+    /// Converts `self` into a `&mut [u8]`.
     ///
     /// # Safety
     ///
