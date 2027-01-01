@@ -229,7 +229,7 @@ impl<T> Unalign<T> {
 
     /// Returns a reference to the wrapped `T` without checking alignment.
     ///
-    /// If `T: Unaligned`, then `Unalign<T>` implements[ `Deref`], and callers
+    /// If `T: Unaligned`, then `Unalign<T>` implements [`Deref`], and callers
     /// may prefer [`Deref::deref`], which is safe.
     ///
     /// # Safety
@@ -237,11 +237,11 @@ impl<T> Unalign<T> {
     /// The caller must guarantee that `self` satisfies `align_of::<T>()`.
     #[inline(always)]
     pub const unsafe fn deref_unchecked(&self) -> &T {
-        // SAFETY: `Unalign<T>` is `repr(transparent)`, so there is a valid `T`
-        // at the same memory location as `self`. It has no alignment guarantee,
-        // but the caller has promised that `self` is properly aligned, so we
-        // know that it is sound to create a reference to `T` at this memory
-        // location.
+        // SAFETY: `Unalign<T>` is `repr(C, packed)` wrapping a single `T`, so
+        // there is a valid `T` at the same memory location as `self`. It has no
+        // alignment guarantee, but the caller has promised that `self` is properly
+        // aligned, so we know that it is sound to create a reference to `T` at
+        // this memory location.
         //
         // We use `mem::transmute` instead of `&*self.get_ptr()` because
         // dereferencing pointers is not stable in `const` on our current MSRV
@@ -252,7 +252,7 @@ impl<T> Unalign<T> {
     /// Returns a mutable reference to the wrapped `T` without checking
     /// alignment.
     ///
-    /// If `T: Unaligned`, then `Unalign<T>` implements[ `DerefMut`], and
+    /// If `T: Unaligned`, then `Unalign<T>` implements [`DerefMut`], and
     /// callers may prefer [`DerefMut::deref_mut`], which is safe.
     ///
     /// # Safety

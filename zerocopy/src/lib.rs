@@ -995,13 +995,10 @@ pub trait PointerMetadata: Copy + Eq + Debug + Ord {
     /// Computes the size of the object with the given layout and pointer
     /// metadata without overflow checks.
     ///
-    /// # Panics
+    /// # Safety
     ///
     /// If `Self = ()`, `layout` must describe a sized type. If `Self = usize`,
-    /// `layout` must describe a slice DST. Otherwise, `size_for_metadata_unchecked`
-    /// may panic.
-    ///
-    /// # Safety
+    /// `layout` must describe a slice DST.
     ///
     /// The resulting size must fit in a `usize`. If `Self = usize`, the trailing
     /// slice's byte range (`offset..offset + elems * elem_size`) must be
